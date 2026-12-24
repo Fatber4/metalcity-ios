@@ -82,7 +82,7 @@ struct ContentView: View {
                     Text(streamSummary)
                         .font(.subheadline)
                         .textSelection(.enabled)
-                    Text("The selected test streams 1 MiB chunks from the SSD while a simple Metal clear loop renders. The quick test runs for 30 seconds; the stability test runs for 5 minutes. Neither measures electrical power margin directly.")
+                    Text("The selected test reads random 1 MiB chunks from the SSD into a 256 MiB rolling cache, replacing the oldest chunk as new data arrives. The quick test runs for 30 seconds; the stability test runs for 5 minutes. A simple Metal clear loop renders alongside the reads.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -229,7 +229,7 @@ struct ContentView: View {
                 isStreamingTest = true
                 defer { isStreamingTest = false }
                 let streamResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024) { bytes in
+                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024) { bytes in
                         DispatchQueue.main.async {
                             streamBytes = bytes
                             if bytes - lastMemoryLogBytes >= 256 * 1024 * 1024 {
@@ -243,13 +243,13 @@ struct ContentView: View {
                     }
                 }.value
                 streamSummary = String(
-                    format: "Read %.1f MiB in %.1f s (%.1f MiB/s); Metal clear-loop %.1f FPS at finish.",
+                    format: "Random-streamed %.1f MiB in %.1f s (%.1f MiB/s); 256 MiB rolling cache; Metal %.1f FPS.",
                     Double(streamResult.bytes) / 1_048_576,
                     streamResult.seconds,
                     Double(streamResult.bytes) / streamResult.seconds / 1_048_576,
                     renderFPS
                 )
-                log("SSD + Metal soak completed: \(String(format: "%.1f", Double(streamResult.bytes) / 1_048_576)) MiB, \(String(format: "%.1f", Double(streamResult.bytes) / streamResult.seconds / 1_048_576)) MiB/s, Metal \(String(format: "%.1f", renderFPS)) FPS")
+                log("Random SSD stream completed: \(String(format: "%.1f", Double(streamResult.bytes) / 1_048_576)) MiB, 256 MiB rolling cache, \(String(format: "%.1f", Double(streamResult.bytes) / streamResult.seconds / 1_048_576)) MiB/s, Metal \(String(format: "%.1f", renderFPS)) FPS")
                 status = "SSD stream test finished without an early read error. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
@@ -316,7 +316,6 @@ struct ContentView: View {
         _ url: URL,
         seconds: TimeInterval,
         chunkSize: Int,
-        skipBytes: Int64,
         progress: @escaping @Sendable (Int64) -> Void
     ) throws -> (bytes: Int64, seconds: TimeInterval) {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
@@ -326,8 +325,11 @@ struct ContentView: View {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
 
-        let startOffset = fileSize > skipBytes + Int64(chunkSize) ? skipBytes : 0
-        try handle.seek(toOffset: UInt64(startOffset))
+        let actualChunkSize = Int(min(Int64(chunkSize), fileSize))
+        let maxOffset = UInt64(fileSize - Int64(actualChunkSize))
+        var randomState: UInt64 = 0x5353445354524541
+        var cache = [Data?](repeating: nil, count: 256)
+        var cacheIndex = 0
         let clock = ContinuousClock()
         let start = clock.now
         let deadline = start.advanced(by: .seconds(Int64(seconds)))
@@ -336,11 +338,16 @@ struct ContentView: View {
 
         while clock.now < deadline {
             try Task.checkCancellation()
-            let chunkCount = try autoreleasepool {
-                try handle.read(upToCount: chunkSize)?.count ?? 0
+            randomState = randomState &* 6_364_136_223_846_793_005 &+ 1
+            let offset = maxOffset == 0 ? 0 : randomState % (maxOffset + 1)
+            try handle.seek(toOffset: offset)
+            let chunk = try autoreleasepool { () throws -> Data in
+                try handle.read(upToCount: actualChunkSize) ?? Data()
             }
-            if chunkCount == 0 { throw ProbeError.unexpectedEndOfFile }
-            total += Int64(chunkCount)
+            guard chunk.count == actualChunkSize else { throw ProbeError.unexpectedEndOfFile }
+            total += Int64(chunk.count)
+            cache[cacheIndex] = chunk
+            cacheIndex = (cacheIndex + 1) % cache.count
             let now = clock.now
             if lastProgress.duration(to: now) >= .milliseconds(500) {
                 progress(total)
