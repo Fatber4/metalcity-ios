@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 struct ContentView: View {
     @State private var showingFolderPicker = false
@@ -39,12 +40,23 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("SSD Probe")
-            .fileImporter(
-                isPresented: $showingFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false,
-                onCompletion: handleFolderSelection
-            )
+            .sheet(isPresented: $showingFolderPicker) {
+                ExternalFolderPicker(
+                    onPick: { folderURL in
+                        showingFolderPicker = false
+                        selectedName = folderURL.lastPathComponent
+                        status = "Folder selected. Finding a readable file…"
+                        bytesRead = 0
+                        readRate = "—"
+                        Task { await probe(folderURL) }
+                    },
+                    onCancel: {
+                        showingFolderPicker = false
+                        status = "Folder selection cancelled."
+                    }
+                )
+                .ignoresSafeArea()
+            }
             .alert("Read failed", isPresented: Binding(
                 get: { errorText != nil },
                 set: { if !$0 { errorText = nil } }
@@ -53,21 +65,6 @@ struct ContentView: View {
             } message: {
                 Text(errorText ?? "Unknown error")
             }
-        }
-    }
-
-    private func handleFolderSelection(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let folderURL = urls.first else { return }
-            selectedName = folderURL.lastPathComponent
-            status = "Folder selected. Finding a readable file…"
-            bytesRead = 0
-            readRate = "—"
-            Task { await probe(folderURL) }
-        case .failure(let error):
-            status = "Folder selection cancelled or failed."
-            errorText = error.localizedDescription
         }
     }
 
@@ -154,6 +151,46 @@ struct ContentView: View {
             case .folderUnavailable: return "The selected folder is no longer available."
             case .noReadableFile: return "No non-empty readable file was found in the selected folder."
             }
+        }
+    }
+}
+
+private struct ExternalFolderPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onPick: (URL) -> Void
+        private let onCancel: () -> Void
+
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let folderURL = urls.first else {
+                onCancel()
+                return
+            }
+            onPick(folderURL)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
         }
     }
 }
