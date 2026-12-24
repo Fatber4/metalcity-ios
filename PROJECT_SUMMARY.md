@@ -6,17 +6,22 @@ Explore whether a legitimate Xbox Series X|S copy of *Grand Theft Auto VI* can b
 
 This is a research and feasibility project. Native, playable GTA VI on an iPhone is an ambitious long-term target, not something existing projects establish as currently achievable.
 
-## What the reference projects suggest
+## Reference projects and research direction
 
-- **VODKA** is an Xbox Series compatibility layer for Windows x64. Its approach provides useful reference points for loading a user-supplied title and translating console graphics and system interfaces, but it does not directly provide an iOS runtime.
-- **MetalVI** is explicitly aimed at running Xbox Series titles on Mac, translating D3D12.X graphics work to Metal. Its architecture and shader translation work may inform a future Apple GPU backend, but macOS support does not imply an iOS port.
-- **Larp** is a project to study for reusable concepts and implementation details. Confirm its current scope, license, maturity, and platform assumptions before basing dependencies or milestones on it.
+- **MetalVI** is the primary Apple-platform reference. Its public source describes a macOS Apple Silicon runtime with a native Metal backend for D3D12.X and notes iPad/iPhone as future work. It is not currently an iOS runtime, so use it to study architecture, shader translation, memory handling, and graphics backend design rather than assuming it can be dropped into this app. Its current reported performance and incomplete iOS work should inform feasibility estimates.
+- **larp-more-better** is a useful Xbox Series GDK reference for loader/runtime behavior, console API handling, and graphics translation. Its published project is Windows x64 focused and licensed GPL-3.0; it is not an iOS port. Review the license and dependency boundaries before copying or linking any code.
+- **Portwatch VI** can serve as a discovery list for other community projects. Treat each entry as a lead: verify the canonical source, current platform scope, license, and provenance independently before using it. The Portwatch site itself is not a software dependency or source of binaries. ThreatDown currently flags the domain as riskware, so do not download or run files from the tracker; follow candidate links to their canonical project sources and verify them there.
+- **VODKA correction:** the earlier `vodkawindows.com` link was not the genuine project and is removed. Per the project owner's correction, the real VODKA site was `vodka.build`, and its site and GitHub were shut down. MetalCity will not depend on the fake site or treat it as a current source.
 
-The Xbox Series environment is based on x86-64, while iPhone 17 uses Apple silicon (ARM64). A practical design would need to address CPU instruction translation, Xbox system APIs, D3D12.X graphics and shader translation to Metal, storage and package loading, input, audio, memory limits, and thermal behavior. A graphics translation layer alone would not be enough.
+The Xbox Series environment is based on x86-64, while iPhone 17 uses Apple silicon (ARM64). MetalVI and larp-more-better solve different host-platform problems and neither supplies a ready-made iPhone runtime. A practical design would need to address CPU instruction translation, Xbox system APIs, D3D12.X graphics and shader translation to Metal, storage and package loading, input, audio, memory limits, and thermal behavior. A graphics translation layer alone would not be enough.
 
 ## Build strategy without a Mac
 
 GitHub-hosted macOS runners can provide a remote Apple build environment for CI, compilation, and packaging. They do not replace a physical iPhone for device testing, and signing or installation still needs an appropriate Apple development and provisioning setup. Plan for a minimal iOS app shell and CI pipeline first, then add translation components incrementally. Keep signing credentials in protected CI secrets and avoid committing them to the repository.
+
+## Current SSD Probe status
+
+The SSD Probe prototype selects the title folder through Files and reads from the selected external location without copying the full folder into the app. It has a 30-second SSD stream test and a five-minute mixed memory test. The mixed test is designed to retain random SSD-read chunks in a rolling CPU cache, allocate shared Metal buffers in stages, and repeatedly run a small synthetic compute shader against one buffer. Its requested budget is capped at 5 GiB total and at the starting reported headroom minus a 1 GiB reserve. This exercises memory pressure and the SSD/Metal path; it does not emulate GTA VI assets, shaders, or console translation behavior. The mixed-test changes still need a GitHub macOS build and on-device validation before treating the test as verified.
 
 ## External SSD storage requirement
 
@@ -57,8 +62,11 @@ GitHub runners solve the missing-Mac build problem well enough to begin. They do
 
 ## References
 
-- [VODKA compatibility layer guide](https://vodkawindows.com/en/guides/xbox-series-compatibility-layer/)
+- [MetalVI source repository](https://github.com/Aoody743/MetalVI)
 - [MetalVI architecture](https://github.com/Aoody743/MetalVI/blob/main/docs/architecture.md)
+- [larp-more-better source repository and license](https://github.com/larp-more-better/larp-more-better)
+- [Portwatch VI project tracker](https://portwatch-vi.xyz/)
+- [Portwatch VI domain riskware report](https://www.threatdown.com/threat-detections/portwatch-vi-xyz/)
 - [Apple App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/)
 - [Apple: Connect external storage devices to iPhone](https://support.apple.com/en-euro/guide/iphone/iph95baac91f/ios)
 - [Apple: Providing access to directories](https://developer.apple.com/documentation/uikit/providing-access-to-directories)

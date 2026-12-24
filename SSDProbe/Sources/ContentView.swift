@@ -1,6 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+import Metal
+import Darwin
 
 struct ContentView: View {
     @State private var showingFolderPicker = false
@@ -15,6 +17,7 @@ struct ContentView: View {
     @State private var streamBytes = Int64(0)
     @State private var lastMemoryLogBytes = Int64(0)
     @State private var selectedStreamDuration: TimeInterval = 30
+    @State private var selectedMixedMemoryTest = false
     @State private var streamSummary = "Not run yet"
     @State private var errorText: String?
     @State private var debugLines: [String] = []
@@ -57,7 +60,7 @@ struct ContentView: View {
                     HStack {
                         Button("Quick test · 30 sec") { beginTest(streamSeconds: 30) }
                             .buttonStyle(.borderedProminent)
-                        Button("5-minute test") { beginTest(streamSeconds: 300) }
+                        Button("5-minute mixed test") { beginTest(streamSeconds: 300, mixedMemory: true) }
                             .buttonStyle(.bordered)
                     }
                     .disabled(isReading)
@@ -78,11 +81,11 @@ struct ContentView: View {
                         .textSelection(.enabled)
                 }
 
-                Section("Metal + SSD soak") {
+                Section("SSD + memory stress") {
                     Text(streamSummary)
                         .font(.subheadline)
                         .textSelection(.enabled)
-                    Text("The quick test uses a 256 MiB rolling cache. The 5-minute test grows a rolling cache toward 5 GiB while reserving about 1 GiB of current app-limit headroom. Both read random 1 MiB chunks and replace old chunks as new data arrives, alongside a simple Metal clear loop.")
+                    Text("The quick test keeps its 256 MiB SSD rolling cache and Metal clear loop. The 5-minute mixed test targets up to 5 GiB total: about 80% SSD-backed CPU cache and 20% Metal buffers, while reserving about 1 GiB of current app-limit headroom. A small compute shader repeatedly updates a buffer. Allocation is staged and can stop early if headroom gets low.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -127,7 +130,7 @@ struct ContentView: View {
                         bytesRead = 0
                         readRate = "—"
             randomReadSummary = "Not run yet"
-                        Task { await probe(folderURL, streamSeconds: selectedStreamDuration) }
+                        Task { await probe(folderURL, streamSeconds: selectedStreamDuration, mixedMemory: selectedMixedMemoryTest) }
                     },
                     onCancel: {
                         log("Picker cancellation callback received")
@@ -158,15 +161,16 @@ struct ContentView: View {
         UserDefaults.standard.set(debugLines, forKey: "SSDProbe.debugLines")
     }
 
-    private func beginTest(streamSeconds: TimeInterval) {
+    private func beginTest(streamSeconds: TimeInterval, mixedMemory: Bool = false) {
         selectedStreamDuration = streamSeconds
+        selectedMixedMemoryTest = mixedMemory
         streamSummary = "Waiting for SSD folder selection…"
-        log("Starting \(Int(streamSeconds))-second test; opening folder picker")
+        log("Starting \(Int(streamSeconds))-second \(mixedMemory ? "mixed CPU + Metal" : "SSD") test; opening folder picker")
         showingFolderPicker = true
     }
 
     @MainActor
-    private func probe(_ folderURL: URL, streamSeconds: TimeInterval) async {
+    private func probe(_ folderURL: URL, streamSeconds: TimeInterval, mixedMemory: Bool) async {
         var currentStage = "folder scan"
         log("Checking security-scoped access")
         guard folderURL.startAccessingSecurityScopedResource() else {
@@ -238,13 +242,15 @@ struct ContentView: View {
                 let availableAtStart = Int64(MemorySnapshot.current().availableBytes)
                 let requestedCacheBytes: Int64 = streamSeconds >= 300 ? 5 * 1024 * 1024 * 1024 : 256 * 1024 * 1024
                 let safetyReserve: Int64 = 1024 * 1024 * 1024
-                let cacheLimitBytes = min(requestedCacheBytes, max(0, availableAtStart - safetyReserve))
+                let totalLimitBytes = min(requestedCacheBytes, max(0, availableAtStart - safetyReserve))
+                let cacheLimitBytes = mixedMemory ? totalLimitBytes * 4 / 5 : totalLimitBytes
+                let metalLimitBytes = mixedMemory ? totalLimitBytes - cacheLimitBytes : 0
                 guard cacheLimitBytes >= 1024 * 1024 else { throw ProbeError.insufficientMemoryHeadroom }
-                log("Rolling cache target: \(ByteCountFormatter.string(fromByteCount: cacheLimitBytes, countStyle: .memory)); reserving at least 1 GiB app-limit headroom")
+                log("Memory target: CPU SSD cache \(ByteCountFormatter.string(fromByteCount: cacheLimitBytes, countStyle: .memory)), Metal buffers \(ByteCountFormatter.string(fromByteCount: metalLimitBytes, countStyle: .memory)); reserving at least 1 GiB app-limit headroom")
                 isStreamingTest = true
                 defer { isStreamingTest = false }
                 let streamResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024, cacheLimitBytes: cacheLimitBytes) { bytes in
+                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024, cacheLimitBytes: cacheLimitBytes, metalLimitBytes: metalLimitBytes) { bytes in
                         DispatchQueue.main.async {
                             streamBytes = bytes
                             if bytes - lastMemoryLogBytes >= 256 * 1024 * 1024 {
@@ -260,8 +266,9 @@ struct ContentView: View {
                 let cacheMiB = Double(streamResult.cacheBytes) / 1_048_576
                 let streamMiB = Double(streamResult.bytes) / 1_048_576
                 let streamRate = streamMiB / streamResult.seconds
-                streamSummary = "Random-streamed \(String(format: "%.1f", streamMiB)) MiB in \(String(format: "%.1f", streamResult.seconds)) s (\(String(format: "%.1f", streamRate)) MiB/s); \(String(format: "%.0f", cacheMiB)) MiB cache, \(streamResult.replacements) replacements; Metal \(String(format: "%.1f", renderFPS)) FPS."
-                log("Random SSD stream completed: \(String(format: "%.1f", streamMiB)) MiB, \(String(format: "%.0f", cacheMiB)) MiB cache, \(streamResult.replacements) replacements, \(String(format: "%.1f", streamRate)) MiB/s, Metal \(String(format: "%.1f", renderFPS)) FPS")
+                let metalMiB = Double(streamResult.metalBytes) / 1_048_576
+                streamSummary = "Random-streamed \(String(format: "%.1f", streamMiB)) MiB in \(String(format: "%.1f", streamResult.seconds)) s (\(String(format: "%.1f", streamRate)) MiB/s); CPU cache \(String(format: "%.0f", cacheMiB)) MiB, Metal buffers \(String(format: "%.0f", metalMiB)) MiB, \(streamResult.replacements) replacements; clear loop \(String(format: "%.1f", renderFPS)) FPS."
+                log("Random SSD stream completed: \(String(format: "%.1f", streamMiB)) MiB, CPU cache \(String(format: "%.0f", cacheMiB)) MiB, Metal buffers \(String(format: "%.0f", metalMiB)) MiB, \(streamResult.replacements) replacements, \(String(format: "%.1f", streamRate)) MiB/s, clear loop \(String(format: "%.1f", renderFPS)) FPS")
                 status = "SSD stream test finished without an early read error. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
@@ -270,7 +277,7 @@ struct ContentView: View {
                 let headroom = ByteCountFormatter.string(fromByteCount: Int64(memory.availableBytes), countStyle: .memory)
                 log("Memory at failure: footprint \(footprint), app-limit headroom \(headroom)")
                 log("Probe failed during \(currentStage): \(error.localizedDescription)")
-                status = "Probe stopped during \(currentStage) because a file read failed."
+                status = "Test stopped during \(currentStage): \(error.localizedDescription)"
             }
         } catch {
             log("Probe error: \(error.localizedDescription)")
@@ -329,14 +336,20 @@ struct ContentView: View {
         seconds: TimeInterval,
         chunkSize: Int,
         cacheLimitBytes: Int64,
+        metalLimitBytes: Int64,
         progress: @escaping @Sendable (Int64) -> Void
-    ) throws -> (bytes: Int64, seconds: TimeInterval, cacheBytes: Int64, replacements: Int) {
+    ) throws -> (bytes: Int64, seconds: TimeInterval, cacheBytes: Int64, metalBytes: Int64, replacements: Int) {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         let fileSize = Int64(values.fileSize ?? 0)
         guard fileSize > 0 else { throw ProbeError.noReadableFile }
 
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
+
+        let metalStress = metalLimitBytes > 0 ? try MetalMemoryStress(targetBytes: metalLimitBytes, minimumHeadroomBytes: 1024 * 1024 * 1024) : nil
+        if let metalStress {
+            print("[SSDProbe] Allocated and initialized \(metalStress.allocatedBytes) bytes of staged Metal buffers")
+        }
 
         let actualChunkSize = Int(min(Int64(chunkSize), fileSize))
         let maxOffset = UInt64(fileSize - Int64(actualChunkSize))
@@ -365,6 +378,9 @@ struct ContentView: View {
             if cache[cacheIndex] != nil { replacements += 1 }
             cache[cacheIndex] = chunk
             cacheIndex = (cacheIndex + 1) % cache.count
+            if let metalStress, total % (64 * 1024 * 1024) < Int64(actualChunkSize) {
+                try metalStress.runComputePass()
+            }
             let now = clock.now
             if lastProgress.duration(to: now) >= .milliseconds(500) {
                 progress(total)
@@ -374,7 +390,7 @@ struct ContentView: View {
 
         let duration = start.duration(to: clock.now)
         let elapsed = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
-        return (total, max(elapsed, 0.001), cacheBytes, replacements)
+        return (total, max(elapsed, 0.001), cacheBytes, metalStress?.allocatedBytes ?? 0, replacements)
     }
 
     nonisolated private static func readRandomly(
@@ -437,6 +453,87 @@ struct ContentView: View {
             case .unexpectedEndOfFile: return "The file returned fewer bytes than requested during a random read."
             case .insufficientMemoryHeadroom: return "There is not enough app-limit headroom to start the selected rolling-cache test safely."
             }
+        }
+    }
+}
+
+private final class MetalMemoryStress {
+    private static let allocationChunkBytes = 32 * 1024 * 1024
+    private let buffers: [MTLBuffer]
+    private let pipeline: MTLComputePipelineState
+    private let commandQueue: MTLCommandQueue
+    private let activeBuffer: MTLBuffer
+    let allocatedBytes: Int64
+
+    init(targetBytes: Int64, minimumHeadroomBytes: UInt64) throws {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let commandQueue = device.makeCommandQueue() else {
+            throw MetalMemoryError.deviceUnavailable
+        }
+        let shaderSource = """
+        #include <metal_stdlib>
+        using namespace metal;
+        kernel void memoryTouch(device uint *words [[buffer(0)]], uint index [[thread_position_in_grid]]) {
+            words[index] = words[index] * 1664525u + 1013904223u;
+        }
+        """
+        let library = try device.makeLibrary(source: shaderSource, options: nil)
+        guard let function = library.makeFunction(name: "memoryTouch") else {
+            throw MetalMemoryError.shaderUnavailable
+        }
+        let pipeline = try device.makeComputePipelineState(function: function)
+        var allocated: [MTLBuffer] = []
+        var remaining = targetBytes
+        while remaining > 0 {
+            let memory = MemorySnapshot.current()
+            guard memory.availableBytes > minimumHeadroomBytes else {
+                throw MetalMemoryError.headroomReached
+            }
+            let length = Int(min(Int64(Self.allocationChunkBytes), remaining))
+            guard let buffer = device.makeBuffer(length: length, options: .storageModeShared) else {
+                throw MetalMemoryError.allocationFailed
+            }
+            memset(buffer.contents(), 0, length)
+            allocated.append(buffer)
+            remaining -= Int64(length)
+        }
+        guard let activeBuffer = allocated.first else { throw MetalMemoryError.allocationFailed }
+        self.buffers = allocated
+        self.pipeline = pipeline
+        self.commandQueue = commandQueue
+        self.activeBuffer = activeBuffer
+        self.allocatedBytes = targetBytes
+    }
+
+    func runComputePass() throws {
+        guard let commandBuffer = commandQueue.makeCommandBuffer(),
+              let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalMemoryError.commandUnavailable
+        }
+        encoder.setComputePipelineState(pipeline)
+        encoder.setBuffer(activeBuffer, offset: 0, index: 0)
+        let words = activeBuffer.length / MemoryLayout<UInt32>.size
+        let width = max(1, pipeline.threadExecutionWidth)
+        let groups = (words + width - 1) / width
+        encoder.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: width, height: 1, depth: 1))
+        encoder.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        if let error = commandBuffer.error { throw error }
+    }
+}
+
+private enum MetalMemoryError: LocalizedError {
+    case deviceUnavailable, shaderUnavailable, allocationFailed, headroomReached, commandUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .deviceUnavailable: return "Metal device or command queue is unavailable."
+        case .shaderUnavailable: return "The synthetic Metal compute shader could not be created."
+        case .allocationFailed: return "Metal could not allocate the next staged memory buffer."
+        case .headroomReached: return "Metal allocation stopped to preserve the 1 GiB memory headroom reserve."
+        case .commandUnavailable: return "Metal could not create a compute command."
         }
     }
 }
