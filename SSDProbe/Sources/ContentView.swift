@@ -32,6 +32,20 @@ struct ContentView: View {
                         Text("UI heartbeat: \(context.date.formatted(date: .omitted, time: .standard))")
                             .font(.caption.monospaced())
                     }
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let memory = MemorySnapshot.current()
+                        LabeledContent(
+                            "App memory footprint",
+                            value: memory.footprintBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) } ?? "Unavailable"
+                        )
+                        LabeledContent(
+                            "Headroom under app limit",
+                            value: ByteCountFormatter.string(fromByteCount: Int64(memory.availableBytes), countStyle: .memory)
+                        )
+                    }
+                    Text("In LiveContainer these values describe the LiveContainer process, not an isolated SSD Probe process. Headroom is advisory and is not total free iPhone RAM.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("External storage") {

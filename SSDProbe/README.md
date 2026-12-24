@@ -2,6 +2,10 @@
 
 A small iOS proof of concept for selecting a folder on an external SSD and reading a file directly from that folder. It streams up to 256 MiB from the largest non-empty regular file it finds in 4 MiB chunks, then performs 256 scattered reads each at 4 KiB, 64 KiB, and 1 MiB across that file. It finishes with a five-minute sequential SSD read while a simple Metal clear loop renders. An early EOF or read error fails the stability check. It reports read throughput, random-read latency, and the renderer's approximate FPS. OS and device caching can affect the random-read figures. It does not create an app-container copy.
 
+The live diagnostics show the current process's physical memory footprint and the remaining memory headroom under its current app limit. In LiveContainer, these values describe LiveContainer's process rather than an isolated guest-app process. The available-memory value is advisory and is not the phone's total free RAM.
+
+The project requests Apple's increased-memory-limit entitlement for a future signed standalone build. The current GitHub workflow disables code signing, so it cannot grant the entitlement. A provisioning profile must authorize it, the device must support it, and LiveContainer may continue to enforce the host process's limit.
+
 ## Build
 
 GitHub Actions generates the Xcode project with XcodeGen and builds an unsigned iPhone app artifact. The artifact proves the project compiles; it is not signed and cannot be installed on an iPhone as-is. Device testing needs a signing and installation path, plus the physical SSD and iPhone.
