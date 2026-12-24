@@ -224,7 +224,7 @@ struct ContentView: View {
         }
     }
 
-    private static func findLargestReadableFile(in folderURL: URL) throws -> URL {
+    nonisolated private static func findLargestReadableFile(in folderURL: URL) throws -> URL {
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
         guard let enumerator = FileManager.default.enumerator(
             at: folderURL,
@@ -249,7 +249,7 @@ struct ContentView: View {
         return largest.url
     }
 
-    private static func readSequentially(_ url: URL, maxBytes: Int64) throws -> (bytes: Int64, seconds: TimeInterval) {
+    nonisolated private static func readSequentially(_ url: URL, maxBytes: Int64) throws -> (bytes: Int64, seconds: TimeInterval) {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let start = ContinuousClock.now
@@ -267,7 +267,7 @@ struct ContentView: View {
         return (total, max(seconds, 0.001))
     }
 
-    private static func streamForDuration(
+    nonisolated private static func streamForDuration(
         _ url: URL,
         seconds: TimeInterval,
         chunkSize: Int,
@@ -309,7 +309,7 @@ struct ContentView: View {
         return (total, max(elapsed, 0.001))
     }
 
-    private static func readRandomly(
+    nonisolated private static func readRandomly(
         _ url: URL,
         readSize: Int,
         readCount: Int
