@@ -157,6 +157,7 @@ struct ContentView: View {
 
     @MainActor
     private func probe(_ folderURL: URL, streamSeconds: TimeInterval) async {
+        var currentStage = "folder scan"
         log("Checking security-scoped access")
         guard folderURL.startAccessingSecurityScopedResource() else {
             log("startAccessingSecurityScopedResource returned false")
@@ -179,6 +180,7 @@ struct ContentView: View {
             isReading = true
             defer { isReading = false }
 
+            currentStage = "sequential read"
             let result = try await Task.detached(priority: .userInitiated) {
                 try Self.readSequentially(fileURL, maxBytes: 256 * 1024 * 1024)
             }.value
@@ -196,6 +198,7 @@ struct ContentView: View {
                 var resultLines: [String] = []
                 for blockSize in blockSizes {
                     do {
+                        currentStage = "random \(blockSize)-byte reads"
                         let randomResult = try await Task.detached(priority: .userInitiated) {
                             try Self.readRandomly(fileURL, readSize: blockSize, readCount: 256)
                         }.value
@@ -219,6 +222,7 @@ struct ContentView: View {
                 
                 status = "Starting \(Int(streamSeconds))-second SSD stream test…"
                 log("Starting \(Int(streamSeconds))-second SSD stream with the Metal clear loop active")
+                currentStage = "sustained SSD stream"
                 streamBytes = 0
                 isStreamingTest = true
                 defer { isStreamingTest = false }
@@ -238,8 +242,8 @@ struct ContentView: View {
                 status = "SSD stream test finished without an early read error. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
-                log("Random-read error: \(error.localizedDescription)")
-                status = "Sequential sample finished, but random reads failed."
+                log("Probe failed during \(currentStage): \(error.localizedDescription)")
+                status = "Probe stopped during \(currentStage) because a file read failed."
             }
         } catch {
             log("Probe error: \(error.localizedDescription)")
