@@ -1,0 +1,33 @@
+name: Build SSD Probe
+
+on:
+  push:
+    paths:
+      - "SSDProbe/**"
+      - ".github/workflows/ssd-probe.yml"
+  pull_request:
+    paths:
+      - "SSDProbe/**"
+      - ".github/workflows/ssd-probe.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: SSDProbe
+        run: xcodegen generate
+      - name: Build unsigned device app
+        working-directory: SSDProbe
+        run: xcodebuild -project SSDProbe.xcodeproj -scheme SSDProbe -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Package app artifact
+        run: ditto -c -k --sequesterRsrc --keepParent SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app SSDProbe-app.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssd-probe-unsigned-app
+          path: SSDProbe-app.zip
+          if-no-files-found: error
