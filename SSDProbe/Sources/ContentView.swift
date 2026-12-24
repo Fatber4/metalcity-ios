@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var randomReadSummary = "Not run yet"
     @State private var isStreamingTest = false
     @State private var renderFPS = 0.0
+    @State private var streamBytes = Int64(0)
     @State private var streamSummary = "Not run yet"
     @State private var errorText: String?
     @State private var debugLines: [String] = []
@@ -19,6 +20,20 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Live responsiveness") {
+                    MetalClearView(isActive: isStreamingTest) { fps in
+                        renderFPS = fps
+                    }
+                    .frame(height: 130)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    LabeledContent("Metal clear-loop rate", value: String(format: "%.1f FPS", renderFPS))
+                    LabeledContent("Streamed during soak", value: ByteCountFormatter.string(fromByteCount: streamBytes, countStyle: .file))
+                    TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                        Text("UI heartbeat: \(context.date.formatted(date: .omitted, time: .standard))")
+                            .font(.caption.monospaced())
+                    }
+                }
+
                 Section("External storage") {
                     Text(selectedName)
                         .font(.subheadline)
@@ -46,12 +61,6 @@ struct ContentView: View {
                 }
 
                 Section("Metal + SSD soak") {
-                    MetalClearView(isActive: isStreamingTest) { fps in
-                        renderFPS = fps
-                    }
-                    .frame(height: 130)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    LabeledContent("Metal clear-loop rate", value: String(format: "%.1f FPS", renderFPS))
                     Text(streamSummary)
                         .font(.subheadline)
                         .textSelection(.enabled)
@@ -186,10 +195,13 @@ struct ContentView: View {
                 
                 status = "Starting 30-second SSD + Metal soak test…"
                 log("Starting 30-second SSD stream with the Metal clear loop active")
+                streamBytes = 0
                 isStreamingTest = true
                 defer { isStreamingTest = false }
                 let streamResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.streamForDuration(fileURL, seconds: 30, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024)
+                    try Self.streamForDuration(fileURL, seconds: 30, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024) { bytes in
+                        DispatchQueue.main.async { streamBytes = bytes }
+                    }
                 }.value
                 streamSummary = String(
                     format: "Read %.1f MiB in %.1f s (%.1f MiB/s); Metal clear-loop %.1f FPS at finish.",
@@ -259,7 +271,8 @@ struct ContentView: View {
         _ url: URL,
         seconds: TimeInterval,
         chunkSize: Int,
-        skipBytes: Int64
+        skipBytes: Int64,
+        progress: @escaping @Sendable (Int64) -> Void
     ) throws -> (bytes: Int64, seconds: TimeInterval) {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         let fileSize = Int64(values.fileSize ?? 0)
@@ -274,6 +287,7 @@ struct ContentView: View {
         let start = clock.now
         let deadline = start.advanced(by: .seconds(Int64(seconds)))
         var total: Int64 = 0
+        var lastProgress = start
 
         while clock.now < deadline {
             try Task.checkCancellation()
@@ -283,6 +297,11 @@ struct ContentView: View {
                 continue
             }
             total += Int64(chunk.count)
+            let now = clock.now
+            if lastProgress.duration(to: now) >= .milliseconds(500) {
+                progress(total)
+                lastProgress = now
+            }
         }
 
         let duration = start.duration(to: clock.now)
