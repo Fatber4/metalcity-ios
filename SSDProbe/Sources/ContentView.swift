@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var status = "Choose a folder on the external SSD. The probe reads files in place."
     @State private var bytesRead: Int64 = 0
     @State private var readRate = "—"
+    @State private var randomReadSummary = "Not run yet"
     @State private var errorText: String?
     @State private var debugLines: [String] = []
 
@@ -33,6 +34,12 @@ struct ContentView: View {
                     if isReading {
                         ProgressView()
                     }
+                }
+
+                Section("Random-read probe") {
+                    Text(randomReadSummary)
+                        .font(.subheadline)
+                        .textSelection(.enabled)
                 }
 
                 Section("Debug log") {
@@ -66,6 +73,7 @@ struct ContentView: View {
                         status = "Folder selected. Finding a readable file…"
                         bytesRead = 0
                         readRate = "—"
+            randomReadSummary = "Not run yet"
                         Task { await probe(folderURL) }
                     },
                     onCancel: {
@@ -129,6 +137,30 @@ struct ContentView: View {
             let mibPerSecond = Double(result.bytes) / result.seconds / 1_048_576
             readRate = String(format: "%.1f MiB/s", mibPerSecond)
             status = "Read sample from \(name). No app-container copy was made."
+
+            status = "Testing scattered reads from \(name)…"
+            log("Starting 1024 random reads of up to 64 KiB within the first 256 MiB")
+            do {
+                let randomResult = try await Task.detached(priority: .userInitiated) {
+                    try Self.readRandomly(fileURL, sampleLimit: 256 * 1024 * 1024, readSize: 64 * 1024, readCount: 1024)
+                }.value
+                randomReadSummary = String(
+                    format: "1,024 × 64 KiB reads: %.1f MiB/s; median %.2f ms; p95 %.2f ms",
+                    randomResult.mibPerSecond,
+                    randomResult.medianMilliseconds,
+                    randomResult.p95Milliseconds
+                )
+                log("Random read completed: \(String(format: "%.1f", randomResult.mibPerSecond)) MiB/s, median \(String(format: "%.2f", randomResult.medianMilliseconds)) ms, p95 \(String(format: "%.2f", randomResult.p95Milliseconds)) ms")
+                status = "Sequential and random-read samples finished. No app-container copy was made."
+            } catch ProbeError.fileTooSmall {
+                randomReadSummary = "Skipped: file is smaller than one 64 KiB read block."
+                log("Random-read test skipped because the file is smaller than 64 KiB")
+                status = "Sequential sample finished. Random read skipped for this small file."
+            } catch {
+                randomReadSummary = "Failed: \(error.localizedDescription)"
+                log("Random-read error: \(error.localizedDescription)")
+                status = "Sequential sample finished, but random reads failed."
+            }
         } catch {
             log("Probe error: \(error.localizedDescription)")
             status = "Read stopped. Check that the SSD is connected and select its folder again."
@@ -179,14 +211,63 @@ struct ContentView: View {
         return (total, max(seconds, 0.001))
     }
 
+    private static func readRandomly(
+        _ url: URL,
+        sampleLimit: Int64,
+        readSize: Int,
+        readCount: Int
+    ) throws -> (mibPerSecond: Double, medianMilliseconds: Double, p95Milliseconds: Double) {
+        let values = try url.resourceValues(forKeys: [.fileSizeKey])
+        let fileSize = Int64(values.fileSize ?? 0)
+        let sampleSize = min(fileSize, sampleLimit)
+        guard readSize > 0, sampleSize >= Int64(readSize) else { throw ProbeError.fileTooSmall }
+
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        var state: UInt64 = 0x4D4554414C
+        let maxOffset = UInt64(sampleSize - Int64(readSize))
+        let overallStart = ContinuousClock.now
+        var totalBytes: Int64 = 0
+        var latencies: [Double] = []
+        latencies.reserveCapacity(readCount)
+
+        for _ in 0..<readCount {
+            try Task.checkCancellation()
+            state = state &* 6_364_136_223_846_793_005 &+ 1
+            let offset = maxOffset == 0 ? 0 : state % (maxOffset + 1)
+            try handle.seek(toOffset: offset)
+
+            let readStart = ContinuousClock.now
+            let data = try handle.read(upToCount: readSize) ?? Data()
+            let duration = readStart.duration(to: ContinuousClock.now)
+            let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+            guard data.count == readSize else { throw ProbeError.unexpectedEndOfFile }
+            totalBytes += Int64(data.count)
+            latencies.append(seconds * 1000)
+        }
+
+        let elapsed = overallStart.duration(to: ContinuousClock.now)
+        let totalSeconds = max(Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18, 0.001)
+        latencies.sort()
+        let median = latencies[latencies.count / 2]
+        let p95 = latencies[min(Int(Double(latencies.count - 1) * 0.95), latencies.count - 1)]
+        let mibPerSecond = Double(totalBytes) / totalSeconds / 1_048_576
+        return (mibPerSecond, median, p95)
+    }
+
     private enum ProbeError: LocalizedError {
         case folderUnavailable
         case noReadableFile
+        case fileTooSmall
+        case unexpectedEndOfFile
 
         var errorDescription: String? {
             switch self {
             case .folderUnavailable: return "The selected folder is no longer available."
             case .noReadableFile: return "No non-empty readable file was found in the selected folder."
+            case .fileTooSmall: return "The file is smaller than one random-read block."
+            case .unexpectedEndOfFile: return "The file returned fewer bytes than requested during a random read."
             }
         }
     }
