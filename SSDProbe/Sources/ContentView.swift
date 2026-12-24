@@ -82,7 +82,7 @@ struct ContentView: View {
                     Text(streamSummary)
                         .font(.subheadline)
                         .textSelection(.enabled)
-                    Text("The selected test reads random 1 MiB chunks from the SSD into a 256 MiB rolling cache, replacing the oldest chunk as new data arrives. The quick test runs for 30 seconds; the stability test runs for 5 minutes. A simple Metal clear loop renders alongside the reads.")
+                    Text("The quick test uses a 256 MiB rolling cache. The 5-minute test grows a rolling cache toward 5 GiB while reserving about 1 GiB of current app-limit headroom. Both read random 1 MiB chunks and replace old chunks as new data arrives, alongside a simple Metal clear loop.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -97,7 +97,10 @@ struct ContentView: View {
                             UIPasteboard.general.string = debugLines.joined(separator: "\n")
                             log("Diagnostic log copied")
                         }
-                        Button("Clear") { debugLines.removeAll() }
+                        Button("Clear") {
+                            debugLines.removeAll()
+                            UserDefaults.standard.removeObject(forKey: "SSDProbe.debugLines")
+                        }
                     }
                 }
 
@@ -108,6 +111,11 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("SSD Probe")
+            .onAppear {
+                if debugLines.isEmpty {
+                    debugLines = UserDefaults.standard.stringArray(forKey: "SSDProbe.debugLines") ?? []
+                }
+            }
             .background {
                 ExternalFolderPicker(
                     isPresented: $showingFolderPicker,
@@ -147,6 +155,7 @@ struct ContentView: View {
         print("[SSDProbe] \(line)")
         debugLines.append(line)
         if debugLines.count > 80 { debugLines.removeFirst(debugLines.count - 80) }
+        UserDefaults.standard.set(debugLines, forKey: "SSDProbe.debugLines")
     }
 
     private func beginTest(streamSeconds: TimeInterval) {
@@ -226,10 +235,16 @@ struct ContentView: View {
                 currentStage = "sustained SSD stream"
                 streamBytes = 0
                 lastMemoryLogBytes = 0
+                let availableAtStart = Int64(MemorySnapshot.current().availableBytes)
+                let requestedCacheBytes: Int64 = streamSeconds >= 300 ? 5 * 1024 * 1024 * 1024 : 256 * 1024 * 1024
+                let safetyReserve: Int64 = 1024 * 1024 * 1024
+                let cacheLimitBytes = min(requestedCacheBytes, max(0, availableAtStart - safetyReserve))
+                guard cacheLimitBytes >= 1024 * 1024 else { throw ProbeError.insufficientMemoryHeadroom }
+                log("Rolling cache target: \(ByteCountFormatter.string(fromByteCount: cacheLimitBytes, countStyle: .memory)); reserving at least 1 GiB app-limit headroom")
                 isStreamingTest = true
                 defer { isStreamingTest = false }
                 let streamResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024) { bytes in
+                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024, cacheLimitBytes: cacheLimitBytes) { bytes in
                         DispatchQueue.main.async {
                             streamBytes = bytes
                             if bytes - lastMemoryLogBytes >= 256 * 1024 * 1024 {
@@ -242,14 +257,11 @@ struct ContentView: View {
                         }
                     }
                 }.value
-                streamSummary = String(
-                    format: "Random-streamed %.1f MiB in %.1f s (%.1f MiB/s); 256 MiB rolling cache; Metal %.1f FPS.",
-                    Double(streamResult.bytes) / 1_048_576,
-                    streamResult.seconds,
-                    Double(streamResult.bytes) / streamResult.seconds / 1_048_576,
-                    renderFPS
-                )
-                log("Random SSD stream completed: \(String(format: "%.1f", Double(streamResult.bytes) / 1_048_576)) MiB, 256 MiB rolling cache, \(String(format: "%.1f", Double(streamResult.bytes) / streamResult.seconds / 1_048_576)) MiB/s, Metal \(String(format: "%.1f", renderFPS)) FPS")
+                let cacheMiB = Double(streamResult.cacheBytes) / 1_048_576
+                let streamMiB = Double(streamResult.bytes) / 1_048_576
+                let streamRate = streamMiB / streamResult.seconds
+                streamSummary = "Random-streamed \(String(format: "%.1f", streamMiB)) MiB in \(String(format: "%.1f", streamResult.seconds)) s (\(String(format: "%.1f", streamRate)) MiB/s); \(String(format: "%.0f", cacheMiB)) MiB cache, \(streamResult.replacements) replacements; Metal \(String(format: "%.1f", renderFPS)) FPS."
+                log("Random SSD stream completed: \(String(format: "%.1f", streamMiB)) MiB, \(String(format: "%.0f", cacheMiB)) MiB cache, \(streamResult.replacements) replacements, \(String(format: "%.1f", streamRate)) MiB/s, Metal \(String(format: "%.1f", renderFPS)) FPS")
                 status = "SSD stream test finished without an early read error. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
@@ -316,8 +328,9 @@ struct ContentView: View {
         _ url: URL,
         seconds: TimeInterval,
         chunkSize: Int,
+        cacheLimitBytes: Int64,
         progress: @escaping @Sendable (Int64) -> Void
-    ) throws -> (bytes: Int64, seconds: TimeInterval) {
+    ) throws -> (bytes: Int64, seconds: TimeInterval, cacheBytes: Int64, replacements: Int) {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         let fileSize = Int64(values.fileSize ?? 0)
         guard fileSize > 0 else { throw ProbeError.noReadableFile }
@@ -328,8 +341,11 @@ struct ContentView: View {
         let actualChunkSize = Int(min(Int64(chunkSize), fileSize))
         let maxOffset = UInt64(fileSize - Int64(actualChunkSize))
         var randomState: UInt64 = 0x5353445354524541
-        var cache = [Data?](repeating: nil, count: 256)
+        let cacheSlotCount = max(1, Int(cacheLimitBytes / Int64(actualChunkSize)))
+        let cacheBytes = Int64(cacheSlotCount) * Int64(actualChunkSize)
+        var cache = [Data?](repeating: nil, count: cacheSlotCount)
         var cacheIndex = 0
+        var replacements = 0
         let clock = ContinuousClock()
         let start = clock.now
         let deadline = start.advanced(by: .seconds(Int64(seconds)))
@@ -346,6 +362,7 @@ struct ContentView: View {
             }
             guard chunk.count == actualChunkSize else { throw ProbeError.unexpectedEndOfFile }
             total += Int64(chunk.count)
+            if cache[cacheIndex] != nil { replacements += 1 }
             cache[cacheIndex] = chunk
             cacheIndex = (cacheIndex + 1) % cache.count
             let now = clock.now
@@ -357,7 +374,7 @@ struct ContentView: View {
 
         let duration = start.duration(to: clock.now)
         let elapsed = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
-        return (total, max(elapsed, 0.001))
+        return (total, max(elapsed, 0.001), cacheBytes, replacements)
     }
 
     nonisolated private static func readRandomly(
@@ -410,6 +427,7 @@ struct ContentView: View {
         case noReadableFile
         case fileTooSmall
         case unexpectedEndOfFile
+        case insufficientMemoryHeadroom
 
         var errorDescription: String? {
             switch self {
@@ -417,6 +435,7 @@ struct ContentView: View {
             case .noReadableFile: return "No non-empty readable file was found in the selected folder."
             case .fileTooSmall: return "The file is smaller than one random-read block."
             case .unexpectedEndOfFile: return "The file returned fewer bytes than requested during a random read."
+            case .insufficientMemoryHeadroom: return "There is not enough app-limit headroom to start the selected rolling-cache test safely."
             }
         }
     }
