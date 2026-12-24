@@ -50,16 +50,15 @@ struct ContentView: View {
                 }
 
                 Section {
-                    Text("The probe opens one file at a time and reads 4 MiB chunks directly from the selected folder. It does not copy the file into the app. Keep the SSD connected until the read finishes.")
+                    Text("The probe reads up to 256 MiB from one file in 4 MiB chunks directly on the SSD. It does not copy the file into the app or read the whole game file. Keep the SSD connected until the sample finishes.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("SSD Probe")
-            .sheet(isPresented: $showingFolderPicker, onDismiss: {
-                log("Picker sheet dismissed")
-            }) {
+            .background {
                 ExternalFolderPicker(
+                    isPresented: $showingFolderPicker,
                     onPick: { folderURL in
                         log("Picker returned folder URL: \(folderURL.lastPathComponent)")
                         showingFolderPicker = false
@@ -76,8 +75,7 @@ struct ContentView: View {
                     },
                     onLog: { message in log(message) }
                 )
-                .ignoresSafeArea()
-                .onAppear { log("Picker view appeared") }
+                .frame(width: 1, height: 1)
             }
             .alert("Read failed", isPresented: Binding(
                 get: { errorText != nil },
@@ -118,19 +116,19 @@ struct ContentView: View {
 
             let name = fileURL.lastPathComponent
             log("Selected file: \(name)")
-            status = "Reading \(name) directly from the selected folder…"
+            status = "Reading up to 256 MiB from \(name) directly on the SSD…"
             isReading = true
             defer { isReading = false }
 
             let result = try await Task.detached(priority: .userInitiated) {
-                try Self.readSequentially(fileURL)
+                try Self.readSequentially(fileURL, maxBytes: 256 * 1024 * 1024)
             }.value
 
             bytesRead = result.bytes
             log("Read completed: \(result.bytes) bytes in \(String(format: "%.2f", result.seconds)) seconds")
             let mibPerSecond = Double(result.bytes) / result.seconds / 1_048_576
             readRate = String(format: "%.1f MiB/s", mibPerSecond)
-            status = "Finished reading \(name). No app-container copy was made."
+            status = "Read sample from \(name). No app-container copy was made."
         } catch {
             log("Probe error: \(error.localizedDescription)")
             status = "Read stopped. Check that the SSD is connected and select its folder again."
@@ -163,14 +161,16 @@ struct ContentView: View {
         return largest.url
     }
 
-    private static func readSequentially(_ url: URL) throws -> (bytes: Int64, seconds: TimeInterval) {
+    private static func readSequentially(_ url: URL, maxBytes: Int64) throws -> (bytes: Int64, seconds: TimeInterval) {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let start = ContinuousClock.now
         var total: Int64 = 0
-        while true {
+        while total < maxBytes {
             try Task.checkCancellation()
-            let chunk = try handle.read(upToCount: 4 * 1024 * 1024) ?? Data()
+            let bytesRemaining = maxBytes - total
+            let chunkSize = Int(min(Int64(4 * 1024 * 1024), bytesRemaining))
+            let chunk = try handle.read(upToCount: chunkSize) ?? Data()
             if chunk.isEmpty { break }
             total += Int64(chunk.count)
         }
@@ -193,6 +193,7 @@ struct ContentView: View {
 }
 
 private struct ExternalFolderPicker: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
     let onPick: (URL) -> Void
     let onCancel: () -> Void
     let onLog: (String) -> Void
@@ -201,22 +202,66 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
         Coordinator(onPick: onPick, onCancel: onCancel, onLog: onLog)
     }
 
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        context.coordinator.log("Creating UIDocumentPickerViewController for folder")
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        picker.allowsMultipleSelection = false
-        picker.delegate = context.coordinator
-        return picker
+    func makeUIViewController(context: Context) -> PickerHostController {
+        let host = PickerHostController()
+        host.onLog = { context.coordinator.log($0) }
+        return host
     }
 
-    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+    func updateUIViewController(_ controller: PickerHostController, context: Context) {
+        context.coordinator.update(onPick: onPick, onCancel: onCancel, onLog: onLog)
+        controller.update(shouldPresent: isPresented, coordinator: context.coordinator)
+    }
+
+    final class PickerHostController: UIViewController, UIAdaptivePresentationControllerDelegate {
+        var onLog: ((String) -> Void)?
+        private var coordinator: Coordinator?
+        private var wantsPicker = false
+        private var pickerIsPresented = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            presentIfReady()
+        }
+
+        func update(shouldPresent: Bool, coordinator: Coordinator) {
+            self.coordinator = coordinator
+            wantsPicker = shouldPresent
+            if shouldPresent { presentIfReady() }
+        }
+
+        private func presentIfReady() {
+            guard wantsPicker, !pickerIsPresented, view.window != nil, let coordinator else { return }
+            onLog?("Creating and presenting UIDocumentPickerViewController for folder")
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+            picker.allowsMultipleSelection = false
+            picker.delegate = coordinator
+            pickerIsPresented = true
+            present(picker, animated: true) { [weak self] in
+                picker.presentationController?.delegate = self
+                self?.onLog?("System document picker presentation completed")
+            }
+        }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            pickerIsPresented = false
+            wantsPicker = false
+            onLog?("System document picker dismissed")
+        }
+    }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        private let onPick: (URL) -> Void
-        private let onCancel: () -> Void
-        private let onLog: (String) -> Void
+        private var onPick: (URL) -> Void
+        private var onCancel: () -> Void
+        private var onLog: (String) -> Void
 
         init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void, onLog: @escaping (String) -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+            self.onLog = onLog
+        }
+
+        func update(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void, onLog: @escaping (String) -> Void) {
             self.onPick = onPick
             self.onCancel = onCancel
             self.onLog = onLog
