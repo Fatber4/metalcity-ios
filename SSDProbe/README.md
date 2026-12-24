@@ -1,6 +1,6 @@
 # SSD Probe
 
-A small iOS proof of concept for selecting a folder on an external SSD and reading a file directly from that folder. It streams up to 256 MiB from the largest non-empty regular file it finds in 4 MiB chunks, then performs 256 scattered reads each at 4 KiB, 64 KiB, and 1 MiB across that file. It finishes with a five-minute sequential SSD read while a simple Metal clear loop renders. An early EOF or read error fails the stability check. It reports read throughput, random-read latency, and the renderer's approximate FPS. OS and device caching can affect the random-read figures. It does not create an app-container copy.
+A small iOS proof of concept for selecting a folder on an external SSD and reading a file directly from that folder. It streams up to 256 MiB from the largest non-empty regular file it finds in 4 MiB chunks, then performs 256 scattered reads each at 4 KiB, 64 KiB, and 1 MiB across that file. Choose either a 30-second quick stream or a five-minute stability stream, both concurrent with a simple Metal clear loop. An early EOF or read error fails the stream check. It reports read throughput, random-read latency, and the renderer's approximate FPS. OS and device caching can affect the random-read figures. It does not create an app-container copy.
 
 The live diagnostics show the current process's physical memory footprint and the remaining memory headroom under its current app limit. In LiveContainer, these values describe LiveContainer's process rather than an isolated guest-app process. The available-memory value is advisory and is not the phone's total free RAM.
 
@@ -16,6 +16,6 @@ GitHub Actions generates the Xcode project with XcodeGen and builds an unsigned 
 2. Connect the SSD to the iPhone and open SSD Probe.
 3. Tap **Choose SSD folder…** and select that folder in the Files picker.
 4. Keep the drive connected while the app scans and reads the largest non-empty file.
-5. Record the sequential result, three random-read block-size results, and the five-minute SSD stability result. Repeat after reconnecting the SSD.
+5. Choose the Quick test or 5-minute test, then record the sequential result, three random-read block-size results, and stream result. Repeat after reconnecting the SSD.
 
 The probe reads bounded samples, not a whole game file. The Metal workload only clears a frame; it is not representative of game rendering and cannot establish game compatibility or playable performance. The five-minute run checks for sustained read continuity, not electrical power margin. iOS file-provider access and throughput must be verified on the target iPhone and drive. If access fails or the drive is removed during a read, the probe reports the error and asks for the folder to be selected again.

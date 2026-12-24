@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var isStreamingTest = false
     @State private var renderFPS = 0.0
     @State private var streamBytes = Int64(0)
+    @State private var selectedStreamDuration: TimeInterval = 30
     @State private var streamSummary = "Not run yet"
     @State private var errorText: String?
     @State private var debugLines: [String] = []
@@ -52,9 +53,11 @@ struct ContentView: View {
                     Text(selectedName)
                         .font(.subheadline)
                         .textSelection(.enabled)
-                    Button("Choose SSD folder…") {
-                        log("Folder picker requested")
-                        showingFolderPicker = true
+                    HStack {
+                        Button("Quick test · 30 sec") { beginTest(streamSeconds: 30) }
+                            .buttonStyle(.borderedProminent)
+                        Button("5-minute test") { beginTest(streamSeconds: 300) }
+                            .buttonStyle(.bordered)
                     }
                     .disabled(isReading)
                 }
@@ -78,7 +81,7 @@ struct ContentView: View {
                     Text(streamSummary)
                         .font(.subheadline)
                         .textSelection(.enabled)
-                    Text("The 5-minute stability test streams 1 MiB chunks from the SSD while a simple Metal clear loop renders. It checks for read interruptions; it cannot measure electrical power margin.")
+                    Text("The selected test streams 1 MiB chunks from the SSD while a simple Metal clear loop renders. The quick test runs for 30 seconds; the stability test runs for 5 minutes. Neither measures electrical power margin directly.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -115,7 +118,7 @@ struct ContentView: View {
                         bytesRead = 0
                         readRate = "—"
             randomReadSummary = "Not run yet"
-                        Task { await probe(folderURL) }
+                        Task { await probe(folderURL, streamSeconds: selectedStreamDuration) }
                     },
                     onCancel: {
                         log("Picker cancellation callback received")
@@ -145,8 +148,15 @@ struct ContentView: View {
         if debugLines.count > 80 { debugLines.removeFirst(debugLines.count - 80) }
     }
 
+    private func beginTest(streamSeconds: TimeInterval) {
+        selectedStreamDuration = streamSeconds
+        streamSummary = "Waiting for SSD folder selection…"
+        log("Starting \(Int(streamSeconds))-second test; opening folder picker")
+        showingFolderPicker = true
+    }
+
     @MainActor
-    private func probe(_ folderURL: URL) async {
+    private func probe(_ folderURL: URL, streamSeconds: TimeInterval) async {
         log("Checking security-scoped access")
         guard folderURL.startAccessingSecurityScopedResource() else {
             log("startAccessingSecurityScopedResource returned false")
@@ -207,13 +217,13 @@ struct ContentView: View {
                 }
                 randomReadSummary = resultLines.joined(separator: "\n") + "\nCache-sensitive; each size uses 256 reads across the file."
                 
-                status = "Starting 5-minute SSD stability test…"
-                log("Starting 5-minute SSD stream with the Metal clear loop active")
+                status = "Starting \(Int(streamSeconds))-second SSD stream test…"
+                log("Starting \(Int(streamSeconds))-second SSD stream with the Metal clear loop active")
                 streamBytes = 0
                 isStreamingTest = true
                 defer { isStreamingTest = false }
                 let streamResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.streamForDuration(fileURL, seconds: 300, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024) { bytes in
+                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024) { bytes in
                         DispatchQueue.main.async { streamBytes = bytes }
                     }
                 }.value
@@ -225,7 +235,7 @@ struct ContentView: View {
                     renderFPS
                 )
                 log("SSD + Metal soak completed: \(String(format: "%.1f", Double(streamResult.bytes) / 1_048_576)) MiB, \(String(format: "%.1f", Double(streamResult.bytes) / streamResult.seconds / 1_048_576)) MiB/s, Metal \(String(format: "%.1f", renderFPS)) FPS")
-                status = "Five-minute SSD stability test finished without an early read error. No app-container copy was made."
+                status = "SSD stream test finished without an early read error. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
                 log("Random-read error: \(error.localizedDescription)")
