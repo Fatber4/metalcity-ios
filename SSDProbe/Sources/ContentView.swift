@@ -139,13 +139,13 @@ struct ContentView: View {
             status = "Read sample from \(name). No app-container copy was made."
 
             status = "Testing scattered reads from \(name)…"
-            log("Starting 1024 random reads of up to 64 KiB within the first 256 MiB")
+            log("Starting 1024 scattered 64 KiB reads across the selected file; results may include OS/device cache")
             do {
                 let randomResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.readRandomly(fileURL, sampleLimit: 256 * 1024 * 1024, readSize: 64 * 1024, readCount: 1024)
+                    try Self.readRandomly(fileURL, readSize: 64 * 1024, readCount: 1024)
                 }.value
                 randomReadSummary = String(
-                    format: "1,024 × 64 KiB reads: %.1f MiB/s; median %.2f ms; p95 %.2f ms",
+                    format: "1,024 × 64 KiB reads across file: %.1f MiB/s; median %.2f ms; p95 %.2f ms (cache-sensitive)",
                     randomResult.mibPerSecond,
                     randomResult.medianMilliseconds,
                     randomResult.p95Milliseconds
@@ -213,20 +213,18 @@ struct ContentView: View {
 
     private static func readRandomly(
         _ url: URL,
-        sampleLimit: Int64,
         readSize: Int,
         readCount: Int
     ) throws -> (mibPerSecond: Double, medianMilliseconds: Double, p95Milliseconds: Double) {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         let fileSize = Int64(values.fileSize ?? 0)
-        let sampleSize = min(fileSize, sampleLimit)
-        guard readSize > 0, sampleSize >= Int64(readSize) else { throw ProbeError.fileTooSmall }
+        guard readSize > 0, fileSize >= Int64(readSize) else { throw ProbeError.fileTooSmall }
 
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
 
         var state: UInt64 = 0x4D4554414C
-        let maxOffset = UInt64(sampleSize - Int64(readSize))
+        let maxOffset = UInt64(fileSize - Int64(readSize))
         let overallStart = ContinuousClock.now
         var totalBytes: Int64 = 0
         var latencies: [Double] = []
