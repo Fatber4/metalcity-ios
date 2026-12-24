@@ -301,9 +301,11 @@ struct ContentView: View {
             try Task.checkCancellation()
             let bytesRemaining = maxBytes - total
             let chunkSize = Int(min(Int64(4 * 1024 * 1024), bytesRemaining))
-            let chunk = try handle.read(upToCount: chunkSize) ?? Data()
-            if chunk.isEmpty { break }
-            total += Int64(chunk.count)
+            let chunkCount = try autoreleasepool {
+                try handle.read(upToCount: chunkSize)?.count ?? 0
+            }
+            if chunkCount == 0 { break }
+            total += Int64(chunkCount)
         }
         let duration = start.duration(to: ContinuousClock.now)
         let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
@@ -334,9 +336,11 @@ struct ContentView: View {
 
         while clock.now < deadline {
             try Task.checkCancellation()
-            let chunk = try handle.read(upToCount: chunkSize) ?? Data()
-            if chunk.isEmpty { throw ProbeError.unexpectedEndOfFile }
-            total += Int64(chunk.count)
+            let chunkCount = try autoreleasepool {
+                try handle.read(upToCount: chunkSize)?.count ?? 0
+            }
+            if chunkCount == 0 { throw ProbeError.unexpectedEndOfFile }
+            total += Int64(chunkCount)
             let now = clock.now
             if lastProgress.duration(to: now) >= .milliseconds(500) {
                 progress(total)
@@ -375,11 +379,13 @@ struct ContentView: View {
             try handle.seek(toOffset: offset)
 
             let readStart = ContinuousClock.now
-            let data = try handle.read(upToCount: readSize) ?? Data()
+            let bytesRead = try autoreleasepool {
+                try handle.read(upToCount: readSize)?.count ?? 0
+            }
             let duration = readStart.duration(to: ContinuousClock.now)
             let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
-            guard data.count == readSize else { throw ProbeError.unexpectedEndOfFile }
-            totalBytes += Int64(data.count)
+            guard bytesRead == readSize else { throw ProbeError.unexpectedEndOfFile }
+            totalBytes += Int64(bytesRead)
             latencies.append(seconds * 1000)
         }
 
