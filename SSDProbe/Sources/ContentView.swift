@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var isStreamingTest = false
     @State private var renderFPS = 0.0
     @State private var streamBytes = Int64(0)
+    @State private var lastMemoryLogBytes = Int64(0)
     @State private var selectedStreamDuration: TimeInterval = 30
     @State private var streamSummary = "Not run yet"
     @State private var errorText: String?
@@ -224,11 +225,21 @@ struct ContentView: View {
                 log("Starting \(Int(streamSeconds))-second SSD stream with the Metal clear loop active")
                 currentStage = "sustained SSD stream"
                 streamBytes = 0
+                lastMemoryLogBytes = 0
                 isStreamingTest = true
                 defer { isStreamingTest = false }
                 let streamResult = try await Task.detached(priority: .userInitiated) {
                     try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024) { bytes in
-                        DispatchQueue.main.async { streamBytes = bytes }
+                        DispatchQueue.main.async {
+                            streamBytes = bytes
+                            if bytes - lastMemoryLogBytes >= 256 * 1024 * 1024 {
+                                lastMemoryLogBytes = bytes
+                                let memory = MemorySnapshot.current()
+                                let footprint = memory.footprintBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) } ?? "unavailable"
+                                let headroom = ByteCountFormatter.string(fromByteCount: Int64(memory.availableBytes), countStyle: .memory)
+                                log("Streaming memory: footprint \(footprint), app-limit headroom \(headroom)")
+                            }
+                        }
                     }
                 }.value
                 streamSummary = String(
@@ -242,6 +253,10 @@ struct ContentView: View {
                 status = "SSD stream test finished without an early read error. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
+                let memory = MemorySnapshot.current()
+                let footprint = memory.footprintBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) } ?? "unavailable"
+                let headroom = ByteCountFormatter.string(fromByteCount: Int64(memory.availableBytes), countStyle: .memory)
+                log("Memory at failure: footprint \(footprint), app-limit headroom \(headroom)")
                 log("Probe failed during \(currentStage): \(error.localizedDescription)")
                 status = "Probe stopped during \(currentStage) because a file read failed."
             }
