@@ -24,10 +24,14 @@ jobs:
       - name: Build unsigned device app
         working-directory: SSDProbe
         run: xcodebuild -project SSDProbe.xcodeproj -scheme SSDProbe -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-      - name: Package app artifact
-        run: ditto -c -k --sequesterRsrc --keepParent SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app SSDProbe-app.zip
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p ipa/Payload
+          ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
+          cd ipa
+          zip -qr ../SSDProbe-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: ssd-probe-unsigned-app
-          path: SSDProbe-app.zip
+          name: ssd-probe-unsigned-ipa
+          path: SSDProbe-unsigned.ipa
           if-no-files-found: error
