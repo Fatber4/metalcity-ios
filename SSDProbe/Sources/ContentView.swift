@@ -235,6 +235,11 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
             onPick(folderURL)
         }
 
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentAt url: URL) {
+            log("Deprecated single-URL selection callback received: \(url.lastPathComponent)")
+            onPick(url)
+        }
+
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
             log("Delegate documentPickerWasCancelled called")
             onCancel()
