@@ -139,23 +139,34 @@ struct ContentView: View {
             status = "Read sample from \(name). No app-container copy was made."
 
             status = "Testing scattered reads from \(name)…"
-            log("Starting 1024 scattered 64 KiB reads across the selected file; results may include OS/device cache")
+                log("Starting 256 scattered reads each at 4 KiB, 64 KiB, and 1 MiB across the selected file; results may include OS/device cache")
             do {
-                let randomResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.readRandomly(fileURL, readSize: 64 * 1024, readCount: 1024)
-                }.value
-                randomReadSummary = String(
-                    format: "1,024 × 64 KiB reads across file: %.1f MiB/s; median %.2f ms; p95 %.2f ms (cache-sensitive)",
-                    randomResult.mibPerSecond,
-                    randomResult.medianMilliseconds,
-                    randomResult.p95Milliseconds
-                )
-                log("Random read completed: \(String(format: "%.1f", randomResult.mibPerSecond)) MiB/s, median \(String(format: "%.2f", randomResult.medianMilliseconds)) ms, p95 \(String(format: "%.2f", randomResult.p95Milliseconds)) ms")
+                let blockSizes = [4 * 1024, 64 * 1024, 1024 * 1024]
+                var resultLines: [String] = []
+                for blockSize in blockSizes {
+                    do {
+                        let randomResult = try await Task.detached(priority: .userInitiated) {
+                            try Self.readRandomly(fileURL, readSize: blockSize, readCount: 256)
+                        }.value
+                        let sizeLabel = blockSize >= 1024 * 1024 ? "1 MiB" : "\(blockSize / 1024) KiB"
+                        let line = String(
+                            format: "%@: %.1f MiB/s; median %.2f ms; p95 %.2f ms",
+                            sizeLabel,
+                            randomResult.mibPerSecond,
+                            randomResult.medianMilliseconds,
+                            randomResult.p95Milliseconds
+                        )
+                        resultLines.append(line)
+                        log("Random \(sizeLabel) completed: \(String(format: "%.1f", randomResult.mibPerSecond)) MiB/s, median \(String(format: "%.2f", randomResult.medianMilliseconds)) ms, p95 \(String(format: "%.2f", randomResult.p95Milliseconds)) ms")
+                    } catch ProbeError.fileTooSmall {
+                        let sizeLabel = blockSize >= 1024 * 1024 ? "1 MiB" : "\(blockSize / 1024) KiB"
+                        resultLines.append("\(sizeLabel): skipped; file is smaller than one block")
+                        log("Random \(sizeLabel) test skipped because the file is smaller than one block")
+                    }
+                }
+                randomReadSummary = resultLines.joined(separator: "\n") + "\nCache-sensitive; each size uses 256 reads across the file."
+                
                 status = "Sequential and random-read samples finished. No app-container copy was made."
-            } catch ProbeError.fileTooSmall {
-                randomReadSummary = "Skipped: file is smaller than one 64 KiB read block."
-                log("Random-read test skipped because the file is smaller than 64 KiB")
-                status = "Sequential sample finished. Random read skipped for this small file."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
                 log("Random-read error: \(error.localizedDescription)")
