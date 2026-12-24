@@ -10,6 +10,9 @@ struct ContentView: View {
     @State private var bytesRead: Int64 = 0
     @State private var readRate = "—"
     @State private var randomReadSummary = "Not run yet"
+    @State private var isStreamingTest = false
+    @State private var renderFPS = 0.0
+    @State private var streamSummary = "Not run yet"
     @State private var errorText: String?
     @State private var debugLines: [String] = []
 
@@ -40,6 +43,21 @@ struct ContentView: View {
                     Text(randomReadSummary)
                         .font(.subheadline)
                         .textSelection(.enabled)
+                }
+
+                Section("Metal + SSD soak") {
+                    MetalClearView(isActive: isStreamingTest) { fps in
+                        renderFPS = fps
+                    }
+                    .frame(height: 130)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    LabeledContent("Metal clear-loop rate", value: String(format: "%.1f FPS", renderFPS))
+                    Text(streamSummary)
+                        .font(.subheadline)
+                        .textSelection(.enabled)
+                    Text("The 30-second test streams 1 MiB chunks while a simple Metal clear loop renders. It checks I/O and rendering together, not game-level GPU performance.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Debug log") {
@@ -166,7 +184,22 @@ struct ContentView: View {
                 }
                 randomReadSummary = resultLines.joined(separator: "\n") + "\nCache-sensitive; each size uses 256 reads across the file."
                 
-                status = "Sequential and random-read samples finished. No app-container copy was made."
+                status = "Starting 30-second SSD + Metal soak test…"
+                log("Starting 30-second SSD stream with the Metal clear loop active")
+                isStreamingTest = true
+                defer { isStreamingTest = false }
+                let streamResult = try await Task.detached(priority: .userInitiated) {
+                    try Self.streamForDuration(fileURL, seconds: 30, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024)
+                }.value
+                streamSummary = String(
+                    format: "Read %.1f MiB in %.1f s (%.1f MiB/s); Metal clear-loop %.1f FPS at finish.",
+                    Double(streamResult.bytes) / 1_048_576,
+                    streamResult.seconds,
+                    Double(streamResult.bytes) / streamResult.seconds / 1_048_576,
+                    renderFPS
+                )
+                log("SSD + Metal soak completed: \(String(format: "%.1f", Double(streamResult.bytes) / 1_048_576)) MiB, \(String(format: "%.1f", Double(streamResult.bytes) / streamResult.seconds / 1_048_576)) MiB/s, Metal \(String(format: "%.1f", renderFPS)) FPS")
+                status = "Sequential, random-read, and SSD + Metal tests finished. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
                 log("Random-read error: \(error.localizedDescription)")
@@ -220,6 +253,41 @@ struct ContentView: View {
         let duration = start.duration(to: ContinuousClock.now)
         let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
         return (total, max(seconds, 0.001))
+    }
+
+    private static func streamForDuration(
+        _ url: URL,
+        seconds: TimeInterval,
+        chunkSize: Int,
+        skipBytes: Int64
+    ) throws -> (bytes: Int64, seconds: TimeInterval) {
+        let values = try url.resourceValues(forKeys: [.fileSizeKey])
+        let fileSize = Int64(values.fileSize ?? 0)
+        guard fileSize > 0 else { throw ProbeError.noReadableFile }
+
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        let startOffset = min(skipBytes, max(0, fileSize - 1))
+        try handle.seek(toOffset: UInt64(startOffset))
+        let clock = ContinuousClock()
+        let start = clock.now
+        let deadline = start.advanced(by: .seconds(Int64(seconds)))
+        var total: Int64 = 0
+
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            let chunk = try handle.read(upToCount: chunkSize) ?? Data()
+            if chunk.isEmpty {
+                try handle.seek(toOffset: UInt64(startOffset))
+                continue
+            }
+            total += Int64(chunk.count)
+        }
+
+        let duration = start.duration(to: clock.now)
+        let elapsed = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        return (total, max(elapsed, 0.001))
     }
 
     private static func readRandomly(
