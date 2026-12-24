@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var bytesRead: Int64 = 0
     @State private var readRate = "—"
     @State private var errorText: String?
+    @State private var debugLines: [String] = []
 
     var body: some View {
         NavigationStack {
@@ -19,6 +20,7 @@ struct ContentView: View {
                         .font(.subheadline)
                         .textSelection(.enabled)
                     Button("Choose SSD folder…") {
+                        log("Folder picker requested")
                         showingFolderPicker = true
                     }
                     .disabled(isReading)
@@ -33,6 +35,20 @@ struct ContentView: View {
                     }
                 }
 
+                Section("Debug log") {
+                    Text(debugLines.isEmpty ? "No events yet." : debugLines.joined(separator: "\n"))
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack {
+                        Button("Copy log") {
+                            UIPasteboard.general.string = debugLines.joined(separator: "\n")
+                            log("Diagnostic log copied")
+                        }
+                        Button("Clear") { debugLines.removeAll() }
+                    }
+                }
+
                 Section {
                     Text("The probe opens one file at a time and reads 4 MiB chunks directly from the selected folder. It does not copy the file into the app. Keep the SSD connected until the read finishes.")
                         .font(.footnote)
@@ -40,9 +56,12 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("SSD Probe")
-            .sheet(isPresented: $showingFolderPicker) {
+            .sheet(isPresented: $showingFolderPicker, onDismiss: {
+                log("Picker sheet dismissed")
+            }) {
                 ExternalFolderPicker(
                     onPick: { folderURL in
+                        log("Picker returned folder URL: \(folderURL.lastPathComponent)")
                         showingFolderPicker = false
                         selectedName = folderURL.lastPathComponent
                         status = "Folder selected. Finding a readable file…"
@@ -51,11 +70,14 @@ struct ContentView: View {
                         Task { await probe(folderURL) }
                     },
                     onCancel: {
+                        log("Picker cancellation callback received")
                         showingFolderPicker = false
                         status = "Folder selection cancelled."
-                    }
+                    },
+                    onLog: { message in log(message) }
                 )
                 .ignoresSafeArea()
+                .onAppear { log("Picker view appeared") }
             }
             .alert("Read failed", isPresented: Binding(
                 get: { errorText != nil },
@@ -68,21 +90,34 @@ struct ContentView: View {
         }
     }
 
+    private func log(_ message: String) {
+        let timestamp = Date.now.formatted(date: .omitted, time: .standard)
+        let line = "[\(timestamp)] \(message)"
+        print("[SSDProbe] \(line)")
+        debugLines.append(line)
+        if debugLines.count > 80 { debugLines.removeFirst(debugLines.count - 80) }
+    }
+
     @MainActor
     private func probe(_ folderURL: URL) async {
+        log("Checking security-scoped access")
         guard folderURL.startAccessingSecurityScopedResource() else {
+            log("startAccessingSecurityScopedResource returned false")
             status = "Could not get access to this folder. Select it again in Files."
             errorText = "iOS did not grant security-scoped access to the selected folder."
             return
         }
+        log("Security-scoped access granted")
         defer { folderURL.stopAccessingSecurityScopedResource() }
 
         do {
+            log("Scanning selected folder for largest non-empty file")
             let fileURL = try await Task.detached(priority: .userInitiated) {
                 try Self.findLargestReadableFile(in: folderURL)
             }.value
 
             let name = fileURL.lastPathComponent
+            log("Selected file: \(name)")
             status = "Reading \(name) directly from the selected folder…"
             isReading = true
             defer { isReading = false }
@@ -92,10 +127,12 @@ struct ContentView: View {
             }.value
 
             bytesRead = result.bytes
+            log("Read completed: \(result.bytes) bytes in \(String(format: "%.2f", result.seconds)) seconds")
             let mibPerSecond = Double(result.bytes) / result.seconds / 1_048_576
             readRate = String(format: "%.1f MiB/s", mibPerSecond)
             status = "Finished reading \(name). No app-container copy was made."
         } catch {
+            log("Probe error: \(error.localizedDescription)")
             status = "Read stopped. Check that the SSD is connected and select its folder again."
             errorText = error.localizedDescription
         }
@@ -158,12 +195,14 @@ struct ContentView: View {
 private struct ExternalFolderPicker: UIViewControllerRepresentable {
     let onPick: (URL) -> Void
     let onCancel: () -> Void
+    let onLog: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick, onCancel: onCancel)
+        Coordinator(onPick: onPick, onCancel: onCancel, onLog: onLog)
     }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        context.coordinator.log("Creating UIDocumentPickerViewController for folder")
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
         picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
@@ -175,13 +214,20 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         private let onPick: (URL) -> Void
         private let onCancel: () -> Void
+        private let onLog: (String) -> Void
 
-        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void, onLog: @escaping (String) -> Void) {
             self.onPick = onPick
             self.onCancel = onCancel
+            self.onLog = onLog
+        }
+
+        func log(_ message: String) {
+            DispatchQueue.main.async { self.onLog(message) }
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            log("Delegate didPickDocumentsAt called with \(urls.count) URL(s)")
             guard let folderURL = urls.first else {
                 onCancel()
                 return
@@ -190,6 +236,7 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            log("Delegate documentPickerWasCancelled called")
             onCancel()
         }
     }
