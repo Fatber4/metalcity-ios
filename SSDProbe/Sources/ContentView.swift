@@ -64,7 +64,7 @@ struct ContentView: View {
                     Text(streamSummary)
                         .font(.subheadline)
                         .textSelection(.enabled)
-                    Text("The 30-second test streams 1 MiB chunks while a simple Metal clear loop renders. It checks I/O and rendering together, not game-level GPU performance.")
+                    Text("The 5-minute stability test streams 1 MiB chunks from the SSD while a simple Metal clear loop renders. It checks for read interruptions; it cannot measure electrical power margin.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -193,13 +193,13 @@ struct ContentView: View {
                 }
                 randomReadSummary = resultLines.joined(separator: "\n") + "\nCache-sensitive; each size uses 256 reads across the file."
                 
-                status = "Starting 30-second SSD + Metal soak test…"
-                log("Starting 30-second SSD stream with the Metal clear loop active")
+                status = "Starting 5-minute SSD stability test…"
+                log("Starting 5-minute SSD stream with the Metal clear loop active")
                 streamBytes = 0
                 isStreamingTest = true
                 defer { isStreamingTest = false }
                 let streamResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.streamForDuration(fileURL, seconds: 30, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024) { bytes in
+                    try Self.streamForDuration(fileURL, seconds: 300, chunkSize: 1024 * 1024, skipBytes: 256 * 1024 * 1024) { bytes in
                         DispatchQueue.main.async { streamBytes = bytes }
                     }
                 }.value
@@ -211,7 +211,7 @@ struct ContentView: View {
                     renderFPS
                 )
                 log("SSD + Metal soak completed: \(String(format: "%.1f", Double(streamResult.bytes) / 1_048_576)) MiB, \(String(format: "%.1f", Double(streamResult.bytes) / streamResult.seconds / 1_048_576)) MiB/s, Metal \(String(format: "%.1f", renderFPS)) FPS")
-                status = "Sequential, random-read, and SSD + Metal tests finished. No app-container copy was made."
+                status = "Five-minute SSD stability test finished without an early read error. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
                 log("Random-read error: \(error.localizedDescription)")
@@ -281,7 +281,7 @@ struct ContentView: View {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
 
-        let startOffset = min(skipBytes, max(0, fileSize - 1))
+        let startOffset = fileSize > skipBytes + Int64(chunkSize) ? skipBytes : 0
         try handle.seek(toOffset: UInt64(startOffset))
         let clock = ContinuousClock()
         let start = clock.now
@@ -292,10 +292,7 @@ struct ContentView: View {
         while clock.now < deadline {
             try Task.checkCancellation()
             let chunk = try handle.read(upToCount: chunkSize) ?? Data()
-            if chunk.isEmpty {
-                try handle.seek(toOffset: UInt64(startOffset))
-                continue
-            }
+            if chunk.isEmpty { throw ProbeError.unexpectedEndOfFile }
             total += Int64(chunk.count)
             let now = clock.now
             if lastProgress.duration(to: now) >= .milliseconds(500) {
