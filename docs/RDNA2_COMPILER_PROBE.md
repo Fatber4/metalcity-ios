@@ -29,30 +29,35 @@ The provided GitHub Actions artifacts record BareMetalVI commit
 `36930a80903423245552408fea77ebf63c233739` and Rust/Cargo `1.98.1`. The
 `baremetal-shader` suite reported **670 passed, 0 failed, 3 ignored**; the
 `sweep` example reported **9 passed, 0 failed**. The probe found **31 emitted
-DXIL containers**, each with the expected DXIL part and valid bounds, and
-recorded a SHA-256 for each.
+DXIL containers**, each with the expected DXIL part and valid bounds. The
+updated run reran all **20 Wave32 tests separately** and mapped all 31 outputs
+to their producing tests.
 
-This is **CI VERIFIED** for running the pinned synthetic compiler tests and
-emitting structurally valid DXIL. The artifacts do not associate each output
-filename with a particular test or its expected values, so they do not yet
-provide the deterministic Shader Lab fixture. DXIL semantics, Apple conversion,
-Metal library loading, and iPhone GPU execution remain unverified.
+This is **CI VERIFIED** for running the pinned synthetic compiler tests,
+emitting structurally valid DXIL, and associating each emitted file with its
+upstream test. The next candidate for source and semantics review is
+`emit::wave32_tests::operations_inside_32_lanes_stay_native`, which emits
+`dcaa1f6d_64.dxil` (1,736 bytes, SHA-256
+`125e4437295087bc340d3313f9040eb0b6d7a7b8d9f2a7e09575d22b83cd2abe`). The
+mapping does not itself establish that shader's expected output. Apple
+conversion, Metal library loading, and iPhone GPU execution remain unverified.
 
-The probe has since been extended to rerun each `emit::wave32_tests` case in
-isolation and record which DXIL files it emits. That mapping enhancement is
-implemented but has not yet been run in GitHub Actions.
+The next probe revision also copies the pinned upstream `wave32_tests.rs` into
+the artifact and records its SHA-256, so the mapped test implementation can be
+reviewed with the DXIL. This artifact addition is implemented but has not yet
+been CI verified.
 
 ## What this proves
 
 If the job succeeds, it proves that the pinned upstream synthetic shader tests
 ran and that the emitted files pass structural DXIL-container checks on that
-macOS runner. The synthetic GFX10 instruction inputs are embedded in upstream
-test source; the probe records that provenance and does not invent an Xbox
-container header. DXIL structural validity alone does not establish semantic
-correctness for a particular shader.
+macOS runner. The current successful run also maps each emitted file to an
+isolated test. The synthetic GFX10 instruction inputs are embedded in upstream
+test source; the probe does not invent an Xbox container header. DXIL
+structural validity alone does not establish semantic correctness for a
+particular shader.
 
-This workflow does not produce the app's required affine compute fixture: the
-dumped test outputs have not yet been mapped to an individual source test and
+This workflow does not yet produce the app's required compute fixture with
 known expected output. It does not install Apple's separately distributed
 Metal Shader Converter, convert the outputs to a Metal library, or test the
 iPhone. The Swift app and its ten-stage report therefore continue to show
@@ -61,10 +66,11 @@ existence of this workflow.
 
 ## Next gate
 
-Run the updated workflow to verify the per-test mapping. Select a compute case
-whose instruction words, dispatch shape, resources, and expected output are all
-explicit. Add a deterministic fixture export from that exact test before
-connecting output to Shader Lab. Then add converter validation only when
-Apple's converter can be installed from an authorized source on the runner.
-The app fixture must remain absent until the generated shader's semantics match
+Inspect the candidate test source and establish its input words, dispatch shape,
+resources, and expected output. Add a deterministic fixture export from that
+test before connecting output to Shader Lab. [Apple documents](https://developer.apple.com/metal/shader-converter/)
+the converter as a CLI and a C library, with library support on iOS starting
+at converter 3.1; its CLI is a separate download. Verify which supported
+delivery path can be used by this project, then add conversion validation. The
+app fixture must remain absent until the generated shader's semantics match
 the app's stated expected results.

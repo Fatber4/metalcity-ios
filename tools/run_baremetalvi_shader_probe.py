@@ -8,11 +8,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import struct
 import subprocess
 import sys
 from datetime import datetime, timezone
-import re
 
 
 def sha256(path: Path) -> str:
@@ -187,6 +188,25 @@ def main() -> int:
         return 6
     print(f"[test_mapping] PASS mapped outputs through {len(mapped_tests)} isolated tests", flush=True)
 
+    source_candidates = sorted(
+        (compiler_dir / "crates" / "baremetal-shader" / "src").rglob("wave32_tests.rs")
+    )
+    if len(source_candidates) != 1:
+        print(
+            f"[source_audit] FAIL expected one upstream wave32_tests.rs, found {len(source_candidates)}",
+            flush=True,
+        )
+        return 7
+    source_path = source_candidates[0]
+    source_artifact = output_dir / "BareMetalVI-wave32_tests.rs"
+    shutil.copyfile(source_path, source_artifact)
+    source_sha = sha256(source_artifact)
+    print(
+        f"[source_audit] PASS {source_path.relative_to(compiler_dir).as_posix()} "
+        f"sha256={source_sha}",
+        flush=True,
+    )
+
     manifest = {
         "schemaVersion": 1,
         "compiler": "BareMetalVI/baremetal-shader",
@@ -194,6 +214,11 @@ def main() -> int:
             ["git", "rev-parse", "HEAD"], cwd=compiler_dir, text=True
         ).strip(),
         "compilerTestCommand": command,
+        "wave32TestSource": {
+            "upstreamPath": source_path.relative_to(compiler_dir).as_posix(),
+            "artifactPath": source_artifact.name,
+            "sha256": source_sha,
+        },
         "syntheticFixtureProvenance": (
             "Instruction words are embedded in BareMetalVI baremetal-shader's "
             "synthetic Wave32 test sources; BAREMETAL_DUMP_DXIL captures outputs "
