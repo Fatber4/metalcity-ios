@@ -45,7 +45,7 @@ jobs:
           test -f "$APP_BINARY"
           file "$APP_BINARY" | tee -a aot-probe-ci.log
           lipo -archs "$APP_BINARY" | tee -a aot-probe-ci.log
-          lipo -verify_arch arm64 "$APP_BINARY"
+          lipo "$APP_BINARY" -verify_arch arm64
           echo "CI VERIFIED: iOS device app contains an ARM64 executable. Device execution is not tested by this workflow." | tee -a aot-probe-ci.log
       - name: Package unsigned IPA
         run: |

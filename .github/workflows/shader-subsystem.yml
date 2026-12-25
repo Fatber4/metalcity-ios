@@ -44,6 +44,7 @@ jobs:
             -scheme SSDProbe \
             -destination "platform=iOS Simulator,id=$DEVICE_ID" \
             -derivedDataPath build \
+            -resultBundlePath build/ShaderSubsystemTests.xcresult \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a ../shader-subsystem-ci.log
       - name: Build unsigned iOS ARM64 app
         working-directory: SSDProbe
@@ -77,4 +78,5 @@ jobs:
           path: |
             shader-subsystem-ci.log
             SSDProbe-shader-diagnostic-unsigned.ipa
+            SSDProbe/build/ShaderSubsystemTests.xcresult
           if-no-files-found: warn
