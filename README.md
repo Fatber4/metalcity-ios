@@ -1,4 +1,4 @@
-# MetalCity iOS
+﻿# MetalCity iOS
 
 MetalCity iOS source is licensed under GPL-3.0-only; see [`LICENSE`](LICENSE) and preserve third-party notices.
 
@@ -20,4 +20,4 @@ For a local Mac build, follow the [macOS build tutorial](docs/BUILDING_ON_MACOS.
 
 The [Shader Subsystem CI workflow](.github/workflows/shader-subsystem.yml) runs the container/cache unit tests on an iOS Simulator, builds an unsigned ARM64 iOS app, and reports Shader Lab's compiler/backend stages independently. With the current checkout it explicitly marks GFX10 translation and conversion as blocked. Simulator CI does not test an iPhone GPU. Device support must be checked on each intended iPhone generation.
 
-The [RDNA2 Compiler Probe](.github/workflows/rdna2-compiler-probe.yml) checks out the pinned BareMetalVI compiler on macOS, runs its synthetic shader tests, validates compiler-emitted DXIL, and exports pinned GPU test sources. The recorded run passed 670 tests (3 ignored), emitted 31 structurally valid DXIL containers, and mapped them to 20 Wave32 tests. Its temporary `ldexp` fixture exporter passed and emitted a 2,748-byte DXIL container. This is a CI fixture result only: production shader conversion and cache writes are intended to run in-process on iPhone. See the [probe results and next gate](docs/RDNA2_COMPILER_PROBE.md).
+The [RDNA2 Compiler Probe](.github/workflows/rdna2-compiler-probe.yml) checks out the pinned BareMetalVI compiler on macOS, runs its synthetic shader tests, validates compiler-emitted DXIL, exports pinned GPU test sources, and is configured to build the isolated shader crate for iOS ARM64. That target build still needs a successful workflow run. The recorded host run passed 670 tests (3 ignored), emitted 31 structurally valid DXIL containers, and mapped them to 20 Wave32 tests. Its temporary `ldexp` fixture exporter passed and emitted a 2,748-byte DXIL container. This is CI fixture evidence only: production shader conversion and cache writes are intended to run in-process on iPhone. See the [probe results and next gate](docs/RDNA2_COMPILER_PROBE.md).

@@ -22,6 +22,16 @@ the run's **Artifacts** as `rdna2-compiler-probe`.
 The workflow fetches BareMetalVI history, checks out commit prefix `36930a80`
 in detached mode, and records the resolved full commit hash. Rust and Cargo
 are pinned to `1.98.1`, and Cargo uses the upstream lockfile with `--locked`.
+After the host-side compiler tests and fixture export, it also attempts to
+build the isolated `baremetal-shader` library for the `aarch64-apple-ios`
+target using the runner's iPhoneOS SDK. The artifact includes its dependency
+tree, toolchain details, build log, and compiled Rust library when successful.
+This target build does not link the compiler into the iOS app and does not
+exercise Apple's Metal converter or an iPhone GPU.
+
+**Milestone state: CONFIGURED, not CI VERIFIED.** This checkout has not run the
+new iOS ARM64 build step. A workflow result is needed before treating the
+compiler as buildable for the target device.
 
 ## CI result: 2026-12-25
 
@@ -94,9 +104,13 @@ therefore not yet a valid Shader Lab correctness fixture. The other mapped
 Wave32 tests likewise exercise lowering and emission properties; do not treat
 their passing Rust assertions as GPU result validation.
 
-The fixture export and hash checks are now CI verified. Next, build the selected
-GFX10 frontend for iOS ARM64 and link Apple's `libmetalirconverter` API into the
-iPhone app. Replace the temporary packaged-library test with an on-device path
+The fixture export and hash checks are CI verified. The workflow now prepares
+the next gate by attempting to build the selected GFX10 frontend for iOS ARM64;
+its result is not verified until that workflow has run successfully. If the
+build passes, review its dependency tree and generated artifact, then prepare a
+small C ABI around only the compiler operations needed by the synthetic
+fixture. After that, link Apple's `libmetalirconverter` API into the iPhone app.
+Replace the temporary packaged-library test with an on-device path
 that consumes the synthetic GFX10 input, generates DXIL, converts it in-process,
 loads the returned library, binds the fixture's root constants/output descriptor,
 validates all 64 results for each case, and persists/reloads the converted

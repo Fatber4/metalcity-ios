@@ -44,6 +44,8 @@ jobs:
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: aarch64-apple-ios
 
       - name: Validate workflow syntax
         shell: bash
@@ -68,6 +70,32 @@ jobs:
           python3 tools/run_baremetalvi_shader_probe.py \
             --compiler-dir .external/BareMetalVI \
             --output-dir rdna2-compiler-artifacts
+
+      - name: Build BareMetalVI shader compiler for iOS ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo 'Target: aarch64-apple-ios'
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            rustc --version --verbose
+            cargo tree --locked --no-dedupe -p baremetal-shader \
+              --target aarch64-apple-ios \
+              --manifest-path .external/BareMetalVI/Cargo.toml
+          } 2>&1 | tee rdna2-compiler-artifacts/ios-arm64-compiler-environment.log
+          cargo build --locked --release -p baremetal-shader \
+            --target aarch64-apple-ios --lib \
+            --manifest-path .external/BareMetalVI/Cargo.toml \
+            2>&1 | tee rdna2-compiler-artifacts/ios-arm64-compiler-build.log
+          RLIB='.external/BareMetalVI/target/aarch64-apple-ios/release/libbaremetal_shader.rlib'
+          test -s "$RLIB"
+          mkdir -p rdna2-compiler-artifacts/ios-arm64
+          cp "$RLIB" rdna2-compiler-artifacts/ios-arm64/libbaremetal_shader.rlib
+          shasum -a 256 rdna2-compiler-artifacts/ios-arm64/libbaremetal_shader.rlib \
+            | tee rdna2-compiler-artifacts/ios-arm64-compiler-artifact.sha256
+          echo "[ios_arm64_compile] PASS Rust library built for aarch64-apple-ios; rlib=$RLIB" \
+            | tee -a rdna2-compiler-artifacts/ios-arm64-compiler-build.log
 
       - name: Upload compiler logs and DXIL outputs
         if: always()
