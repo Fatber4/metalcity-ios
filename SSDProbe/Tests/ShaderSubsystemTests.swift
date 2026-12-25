@@ -1,0 +1,183 @@
+import Foundation
+import XCTest
+@testable import SSDProbe
+
+final class ShaderSubsystemTests: XCTestCase {
+    func testDetectsBoundedDXILContainerWithoutClaimingRDNA2Translation() {
+        let result = ShaderFormatDetector.detect(makeContainer(partFourCC: "DXIL"))
+        XCTAssertEqual(result.format, .dxilContainer)
+        XCTAssertTrue(result.diagnostic.contains("not evidence of RDNA2"))
+    }
+
+    func testRejectsOutOfBoundsContainerPart() {
+        var fixture = makeContainer(partFourCC: "DXIL")
+        fixture[32] = 0xff
+        fixture[33] = 0xff
+        fixture[34] = 0xff
+        fixture[35] = 0x7f
+        XCTAssertEqual(ShaderFormatDetector.detect(fixture).format, .unknown)
+    }
+
+    func testEmptyInputIsInvalidAndUnknownNonemptyInputIsUnsupported() async throws {
+        let service = ShaderTranslationService(backend: nil, cache: nil)
+        let key = makeKey(Data())
+        let empty = await service.translate(ShaderInput(bytes: Data(), sourceDescription: "empty"), key: key)
+        XCTAssertEqual(empty.status, .invalidInput)
+
+        let unknown = await service.translate(ShaderInput(bytes: Data([0x01, 0x02, 0x03, 0x04]), sourceDescription: "unknown"), key: key)
+        XCTAssertEqual(unknown.status, .unsupportedShader)
+    }
+
+    func testRecognizedDXILInputReportsBackendUnavailableInsteadOfSuccess() async throws {
+        let fixture = makeContainer(partFourCC: "DXIL")
+        let service = ShaderTranslationService(backend: nil, cache: nil)
+        let result = await service.translate(ShaderInput(bytes: fixture, sourceDescription: "synthetic-container"), key: makeKey(fixture))
+        XCTAssertEqual(result.status, .backendUnavailable)
+        XCTAssertNil(result.artifact)
+    }
+
+    func testExplicitGFX10InputRequiresMetadataAndStillDoesNotClaimTranslation() async throws {
+        let service = ShaderTranslationService(backend: nil, cache: nil)
+        let bytes = Data([0x00, 0x00, 0x81, 0xbf])
+        let missingMetadata = await service.translate(
+            ShaderInput(bytes: bytes, sourceDescription: "synthetic", formatHint: .xboxRDNA2GFX10),
+            key: makeKey(bytes)
+        )
+        XCTAssertEqual(missingMetadata.status, .invalidInput)
+
+        let described = await service.translate(
+            ShaderInput(bytes: bytes, sourceDescription: "synthetic", declaredShaderStage: "compute", metadata: Data([1]), formatHint: .xboxRDNA2GFX10),
+            key: makeKey(bytes, stage: "compute", metadata: Data([1]))
+        )
+        XCTAssertEqual(described.status, .backendUnavailable)
+        XCTAssertNil(described.artifact)
+    }
+
+    func testServiceRefusesBackendOutputWithUnsupportedInstructions() async throws {
+        let fixture = makeContainer(partFourCC: "DXIL")
+        let backend = TestBackend(output: ShaderBackendOutput(kind: .metalLibrary, artifact: Data([1]), unsupportedInstructions: ["v_fake_opcode"], diagnostics: []))
+        let service = ShaderTranslationService(backend: backend, cache: nil)
+        let result = await service.translate(ShaderInput(bytes: fixture, sourceDescription: "test"), key: makeKey(fixture))
+        XCTAssertEqual(result.status, .unsupportedShader)
+        XCTAssertNil(result.artifact)
+    }
+
+    func testServiceDoesNotCallDXILAnEndToEndTranslation() async throws {
+        let fixture = makeContainer(partFourCC: "DXIL")
+        let backend = TestBackend(output: ShaderBackendOutput(kind: .dxil, artifact: Data([1]), unsupportedInstructions: [], diagnostics: []))
+        let service = ShaderTranslationService(backend: backend, cache: nil)
+        let result = await service.translate(ShaderInput(bytes: fixture, sourceDescription: "test"), key: makeKey(fixture))
+        XCTAssertEqual(result.status, .translationFailure)
+        XCTAssertNil(result.artifact)
+    }
+
+    func testCacheWritesReadsAndSeparatesKeys() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = try ShaderCache(rootURL: root, maximumBytes: 1024)
+        let input = makeContainer(partFourCC: "DXIL")
+        let key = makeKey(input)
+        let artifact = Data([0x4d, 0x54, 0x4c, 0x42])
+        let writeResult = try await cache.store(artifact, key: key, kind: .translatedMetalLibrary)
+        let cachedArtifact = try await cache.lookup(key: key, kind: .translatedMetalLibrary)
+        let mismatchedGPU = try await cache.lookup(key: makeKey(input, gpu: "other-device"), kind: .translatedMetalLibrary)
+        let byteCount = await cache.cacheSizeBytes()
+        XCTAssertEqual(writeResult, .written)
+        XCTAssertEqual(cachedArtifact, artifact)
+        XCTAssertNil(mismatchedGPU)
+        XCTAssertEqual(byteCount, artifact.count)
+        let duplicate = try await cache.store(artifact, key: key, kind: .translatedMetalLibrary)
+        XCTAssertEqual(duplicate, .duplicate)
+    }
+
+    func testCacheEvictsOldestEntryToConfiguredLimit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = try ShaderCache(rootURL: root, maximumBytes: 8)
+        let input = makeContainer(partFourCC: "DXIL")
+        let key = makeKey(input)
+        _ = try await cache.store(Data(repeating: 1, count: 6), key: key, kind: .dxil)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let otherKey = makeKey(Data(input.reversed()))
+        _ = try await cache.store(Data(repeating: 2, count: 6), key: otherKey, kind: .dxil)
+        let byteCount = await cache.cacheSizeBytes()
+        let evicted = try await cache.lookup(key: key, kind: .dxil)
+        let retained = try await cache.lookup(key: otherKey, kind: .dxil)
+        XCTAssertLessThanOrEqual(byteCount, 8)
+        XCTAssertNil(evicted)
+        XCTAssertEqual(retained?.count, 6)
+    }
+
+    func testCacheCanBeClearedWithoutTouchingOtherApplicationData() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = try ShaderCache(rootURL: root, maximumBytes: 1024)
+        let input = makeContainer(partFourCC: "DXIL")
+        let key = makeKey(input)
+        _ = try await cache.store(Data([1, 2, 3]), key: key, kind: .translatedMetalLibrary)
+        try await cache.invalidateAll()
+        let byteCount = await cache.cacheSizeBytes()
+        let cached = try await cache.lookup(key: key, kind: .translatedMetalLibrary)
+        XCTAssertEqual(byteCount, 0)
+        XCTAssertNil(cached)
+    }
+
+    func testInputReadIsBoundedAndReadsOnlyTheSelectedFile() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bytes = makeContainer(partFourCC: "DXIL")
+        try bytes.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let input = try await ShaderInput.read(from: url, maximumBytes: 64, chunkBytes: 7)
+        XCTAssertEqual(input.bytes, bytes)
+        XCTAssertEqual(input.sourceDescription, url.lastPathComponent)
+    }
+
+    func testInputReadRejectsFileAboveMemoryBound() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(repeating: 0, count: 16).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            _ = try await ShaderInput.read(from: url, maximumBytes: 8, chunkBytes: 4)
+            XCTFail("Expected the bounded read to reject this file.")
+        } catch is ShaderInputReadError {
+            // Expected: the whole file is not buffered.
+        }
+    }
+
+    private func makeKey(_ input: Data, gpu: String = "test-gpu", stage: String = "unspecified", metadata: Data? = nil) -> ShaderCacheKey {
+        ShaderCacheKey(input: input, metadata: metadata, shaderStage: stage, compilerVersion: "test-compiler", backendVersion: "test-backend", options: ["mode": "strict"], targetArchitecture: "arm64", targetGPUCompatibility: gpu, metalLibraryFormatVersion: "test-format")
+    }
+
+    private func makeContainer(partFourCC: String) -> Data {
+        let partPayload = Data([0x01, 0x02, 0x03, 0x04])
+        let partOffset: UInt32 = 36
+        let totalSize = UInt32(36 + 8 + partPayload.count)
+        var bytes = Data("DXBC".utf8)
+        bytes.append(Data(repeating: 0, count: 16))
+        appendLE(1, to: &bytes)
+        appendLE(totalSize, to: &bytes)
+        appendLE(1, to: &bytes)
+        appendLE(partOffset, to: &bytes)
+        bytes.append(Data(partFourCC.utf8))
+        appendLE(UInt32(partPayload.count), to: &bytes)
+        bytes.append(partPayload)
+        return bytes
+    }
+
+    private func appendLE(_ value: UInt32, to data: inout Data) {
+        data.append(UInt8(value & 0xff))
+        data.append(UInt8((value >> 8) & 0xff))
+        data.append(UInt8((value >> 16) & 0xff))
+        data.append(UInt8((value >> 24) & 0xff))
+    }
+}
+
+private struct TestBackend: ShaderTranslationBackend {
+    let compilerVersion = "test-compiler"
+    let backendVersion = "test-backend"
+    let output: ShaderBackendOutput
+
+    func translate(_ input: ShaderInput, detection: ShaderFormatDetection) async throws -> ShaderBackendOutput {
+        output
+    }
+}

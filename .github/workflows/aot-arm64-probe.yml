@@ -1,0 +1,63 @@
+name: Build ARM64 AOT Probe
+
+on:
+  push:
+    paths:
+      - "SSDProbe/**"
+      - ".github/workflows/aot-arm64-probe.yml"
+  pull_request:
+    paths:
+      - "SSDProbe/**"
+      - ".github/workflows/aot-arm64-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-device-app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record Xcode and SDK versions
+        run: |
+          xcodebuild -version | tee aot-probe-ci.log
+          xcodebuild -showsdks | tee -a aot-probe-ci.log
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: SSDProbe
+        run: xcodegen generate
+      - name: Build unsigned iOS device app for ARM64
+        working-directory: SSDProbe
+        run: |
+          set -o pipefail
+          xcodebuild -project SSDProbe.xcodeproj \
+            -scheme SSDProbe \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee ../aot-probe-ci.log
+      - name: Verify the app executable contains ARM64
+        run: |
+          APP_BINARY="SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app/SSDProbe"
+          test -f "$APP_BINARY"
+          file "$APP_BINARY" | tee -a aot-probe-ci.log
+          lipo -archs "$APP_BINARY" | tee -a aot-probe-ci.log
+          lipo -verify_arch arm64 "$APP_BINARY"
+          echo "CI VERIFIED: iOS device app contains an ARM64 executable. Device execution is not tested by this workflow." | tee -a aot-probe-ci.log
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p ipa/Payload
+          ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
+          (cd ipa && zip -qr ../SSDProbe-aot-arm64-unsigned.ipa Payload)
+      - name: Upload build and diagnostic artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aot-arm64-probe-ci
+          path: |
+            SSDProbe-aot-arm64-unsigned.ipa
+            aot-probe-ci.log
+          if-no-files-found: warn

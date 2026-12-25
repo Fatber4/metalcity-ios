@@ -1,0 +1,80 @@
+name: Shader Subsystem CI
+
+on:
+  push:
+    paths:
+      - "SSDProbe/**"
+      - "docs/**"
+      - ".github/workflows/shader-subsystem.yml"
+  pull_request:
+    paths:
+      - "SSDProbe/**"
+      - "docs/**"
+      - ".github/workflows/shader-subsystem.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-subsystem:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record toolchain
+        run: |
+          xcodebuild -version | tee shader-subsystem-ci.log
+          xcodebuild -showsdks | tee -a shader-subsystem-ci.log
+      - name: Install XcodeGen
+        run: brew install xcodegen actionlint
+      - name: Validate workflow YAML
+        run: actionlint .github/workflows/*.yml
+      - name: Generate Xcode project
+        working-directory: SSDProbe
+        run: xcodegen generate
+      - name: Run shader subsystem unit tests on iOS Simulator
+        working-directory: SSDProbe
+        run: |
+          set -o pipefail
+          DEVICE_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
+          test -n "$DEVICE_ID"
+          echo "Simulator destination: $DEVICE_ID" | tee -a ../shader-subsystem-ci.log
+          xcodebuild test \
+            -project SSDProbe.xcodeproj \
+            -scheme SSDProbe \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a ../shader-subsystem-ci.log
+      - name: Build unsigned iOS ARM64 app
+        working-directory: SSDProbe
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project SSDProbe.xcodeproj \
+            -scheme SSDProbe \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a ../shader-subsystem-ci.log
+      - name: Report unavailable translation stages explicitly
+        if: always()
+        run: |
+          echo 'BLOCKED: BareMetalVI GFX10 compiler is not integrated; no RDNA2 shader was decoded.' | tee -a shader-subsystem-ci.log
+          echo 'BLOCKED: Only a synthetic DXBC container-header fixture exists; no valid RDNA2 shader or DXIL program fixture is present.' | tee -a shader-subsystem-ci.log
+          echo 'BLOCKED: Apple converter was not invoked because no valid translated DXIL fixture exists.' | tee -a shader-subsystem-ci.log
+          echo 'NOT TESTED: iPhone GPU execution and A19 compatibility require a physical device.' | tee -a shader-subsystem-ci.log
+      - name: Package unsigned diagnostic IPA
+        run: |
+          mkdir -p ipa/Payload
+          ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
+          (cd ipa && zip -qr ../SSDProbe-shader-diagnostic-unsigned.ipa Payload)
+      - name: Upload diagnostics and app artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shader-subsystem-ci
+          path: |
+            shader-subsystem-ci.log
+            SSDProbe-shader-diagnostic-unsigned.ipa
+          if-no-files-found: warn

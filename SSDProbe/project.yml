@@ -24,3 +24,23 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: SSDProbe.entitlements
         CODE_SIGNING_ALLOWED: NO
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/AOTProbe.h
+  ShaderSubsystemTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: SSDProbe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.metalcity.ssdprobe.tests
+        SWIFT_VERSION: "5.0"
+schemes:
+  SSDProbe:
+    build:
+      targets:
+        SSDProbe: all
+    test:
+      targets:
+        - ShaderSubsystemTests

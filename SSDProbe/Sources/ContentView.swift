@@ -21,6 +21,10 @@ struct ContentView: View {
     @State private var streamSummary = "Not run yet"
     @State private var errorText: String?
     @State private var debugLines: [String] = []
+    @State private var aotSummary = "Not run yet"
+    @State private var isRunningAOTProbe = false
+    @State private var metalShaderSummary = "Not run yet"
+    @State private var isRunningMetalShaderProbe = false
 
     var body: some View {
         NavigationStack {
@@ -64,6 +68,38 @@ struct ContentView: View {
                             .buttonStyle(.bordered)
                     }
                     .disabled(isReading)
+                }
+
+                Section("ARM64 AOT execution probe") {
+                    Text(aotSummary)
+                        .font(.system(.subheadline, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningAOTProbe ? "Running…" : "Run native code probe") {
+                        runAOTExecutionProbe()
+                    }
+                    .disabled(isRunningAOTProbe)
+                    Text("Calls a small C function compiled into this app for the iOS device architecture. This checks native ARM64 code linked into the app; it does not test runtime code generation, Xbox execution, or signature policy for generated code.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Native Metal compute baseline") {
+                    Text(metalShaderSummary)
+                        .font(.system(.subheadline, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningMetalShaderProbe ? "Running…" : "Run native Metal compute check") {
+                        runNativeMetalShaderDiagnostic()
+                    }
+                    .disabled(isRunningMetalShaderProbe)
+                    Text("Compiles an app-owned MSL compute shader, dispatches it, and checks known output values. This measures the device’s native Metal path; it does not translate or execute RDNA2 code.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("RDNA2 translation subsystem") {
+                    Text("Backend status: unavailable. The project has not integrated a verified GFX10 decoder or DXIL-to-Metal backend. Unknown shader bytes and unsupported instructions are not reported as translated.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Read probe") {
@@ -161,6 +197,52 @@ struct ContentView: View {
         UserDefaults.standard.set(debugLines, forKey: "SSDProbe.debugLines")
     }
 
+    private func runAOTExecutionProbe() {
+        guard !isRunningAOTProbe else { return }
+        isRunningAOTProbe = true
+        aotSummary = "Running compiled C function…"
+        log("Starting bundled AOT C execution probe")
+
+        Task.detached(priority: .userInitiated) {
+            let started = ContinuousClock.now
+            let first = metalcity_aot_checksum(0x4D6574616C436974, 1_000_000)
+            let second = metalcity_aot_checksum(0x4D6574616C436974, 1_000_000)
+            let elapsed = started.duration(to: ContinuousClock.now)
+            let milliseconds = Double(elapsed.components.seconds) * 1_000
+                + Double(elapsed.components.attoseconds) / 1e15
+            let compiledForARM64 = metalcity_aot_compiled_for_arm64() != 0
+            let passed = first == second && compiledForARM64
+            let result = "\(passed ? "PASS" : "FAIL"): \(compiledForARM64 ? "ARM64" : "not ARM64"), repeatable checksum \(String(first, radix: 16)), 1,000,000 iterations, \(String(format: "%.2f", milliseconds)) ms"
+
+            await MainActor.run {
+                aotSummary = result
+                isRunningAOTProbe = false
+                log("Bundled AOT C probe \(passed ? "passed" : "failed"): \(result)")
+            }
+        }
+    }
+
+    private func runNativeMetalShaderDiagnostic() {
+        guard !isRunningMetalShaderProbe else { return }
+        isRunningMetalShaderProbe = true
+        metalShaderSummary = "Running native Metal compute check…"
+        log("Starting native Metal compute baseline; not an RDNA2 translation test")
+
+        Task.detached(priority: .userInitiated) {
+            let report: String
+            do {
+                report = try MetalShaderDiagnostic.run()
+            } catch {
+                report = "FAIL — \(error.localizedDescription)"
+            }
+            await MainActor.run {
+                metalShaderSummary = report
+                isRunningMetalShaderProbe = false
+                log("Native Metal compute baseline: \(report)")
+            }
+        }
+    }
+
     private func beginTest(streamSeconds: TimeInterval, mixedMemory: Bool = false) {
         selectedStreamDuration = streamSeconds
         selectedMixedMemoryTest = mixedMemory
@@ -233,7 +315,7 @@ struct ContentView: View {
                     }
                 }
                 randomReadSummary = resultLines.joined(separator: "\n") + "\nCache-sensitive; each size uses 256 reads across the file."
-                
+
                 status = "Starting \(Int(streamSeconds))-second SSD stream test…"
                 log("Starting \(Int(streamSeconds))-second SSD stream with the Metal clear loop active")
                 currentStage = mixedMemory ? "sustained SSD + Metal memory test" : "sustained SSD stream"

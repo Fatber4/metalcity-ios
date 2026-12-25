@@ -10,6 +10,10 @@ Large game data is intended to stay on an external SSD and be read in place. The
 
 The probe is a storage and memory experiment. It does not establish that a console game, its assets, or its shaders can run on iPhone. See [Project Summary](PROJECT_SUMMARY.md) for the current project shortlist, goals, constraints, and feasibility risks.
 
+The app includes separate native-code and native Metal compute diagnostics, plus an experimental shader service/cache boundary. No RDNA2 translation backend is integrated yet. See the [translator research](docs/RDNA2_TRANSLATOR_RESEARCH.md) and [Apple converter notes](docs/APPLE_METAL_CONVERTER.md).
+
 ## Build
 
 The [SSD Probe workflow](.github/workflows/ssd-probe.yml) uses XcodeGen and Xcode on a GitHub macOS runner. It uploads an unsigned IPA artifact. The artifact needs a signing and installation path before device use; a successful CI build confirms compilation only.
+
+The [Shader Subsystem CI workflow](.github/workflows/shader-subsystem.yml) runs the container/cache unit tests on an iOS Simulator and builds an unsigned ARM64 iOS app. Its log explicitly marks RDNA2 translation and conversion as blocked. It does not test the iPhone GPU or A19.

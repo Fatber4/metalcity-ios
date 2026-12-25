@@ -12,7 +12,11 @@ Research checked on 2026-12-25. These projects serve different roles; none is a 
 
 ### Metal and Apple-platform direction
 
-[MetalVI](https://github.com/Aoody743/MetalVI) is the closest graphics architecture reference. It is developing an Xbox D3D12.X and RDNA2 shader path that renders through its own Metal backend and uses unified memory. Its current host still depends on Wine and Rosetta 2 on macOS. Its own roadmap places iPad and iPhone after a native host and an ARM64 game-code path. Study its Metal backend, shader translation, memory handling, and test fixtures; do not treat it as an iOS port that can be dropped into MetalCity.
+[BareMetalVI](https://github.com/BareMetalVI/BareMetalVI) is the primary RDNA2 compiler candidate. Its `baremetal-shader` Rust crate is documented as translating Xbox GFX10 machine code to DXIL and includes synthetic shader tests and refusal diagnostics. Its `baremetal-metal` host is a macOS backend, not an iOS backend. The repository is GPL-3.0. No compiler code is integrated: the exact revision and dependency graph still need pinning and license review, and iOS ARM64 compilation has not been demonstrated. See [translator research](docs/RDNA2_TRANSLATOR_RESEARCH.md).
+
+[VIvid](https://github.com/Deya012/VIvid) is now the closest end-to-end architecture reference. Its README describes a native macOS process, an x86-64-to-ARM64 ahead-of-time path, roughly 1,000 Windows/Xbox system functions reimplemented in Rust, and direct D3D12.X-to-Metal rendering through Apple's Metal Shader Converter. Its macOS launcher and run logs may also inform our app workflow. The project is still macOS-only and explicitly says it is not playable: it reaches the prologue, reports about 1–3 FPS in the world, and estimates shader translation at about 97%, with 636 shaders still refused. Stability and memory work remain open. These status figures are project-reported, not independent benchmarks. It is GPL-3.0 and credits work from VIctory and earlier macOS ports; inspect its license and full credits before reusing code.
+
+[MetalVI](https://github.com/Aoody743/MetalVI) remains a useful Apple/Metal architecture reference. It documents a direct D3D12.X and RDNA2 shader path to a custom Metal backend with unified memory, while its current host still uses Wine and Rosetta 2 on macOS. Its roadmap puts iPad and iPhone after a native host and ARM64 game-code path. VIvid is currently the more relevant reference for the native-host and AOT direction; MetalVI remains useful for its GPU backend and test design. Neither is an iOS port that can be dropped into MetalCity.
 
 ### Xbox Series runtime references
 
@@ -34,13 +38,15 @@ The intended path would have to provide all of the following:
 4. Translate D3D12.X calls and RDNA2 shaders to iOS Metal, including resource layout, synchronization, and residency.
 5. Keep memory use, sustained GPU load, and thermals within iPhone and iOS process limits.
 
-The CPU/runtime path and the D3D12.X-to-Metal path are separate major projects. A launcher or generic Vulkan-to-Metal layer alone does not solve either one. Prioritize direct Metal research; add an intermediate graphics layer only if a concrete component needs it.
+VIvid makes the AOT ARM64 route worth studying, but it does not settle whether generated title code can be translated and executed within a signed iOS app. That code-signing and execution path needs a small, game-independent proof. The CPU/runtime path and the D3D12.X-to-Metal path remain separate major projects; a launcher alone does not solve either one. Prioritize direct Metal research and add an intermediate graphics layer only if a concrete component needs it.
 
 ## Current prototype: SSD Probe
 
 [SSD Probe](SSDProbe/README.md) is the current device-testing milestone. It selects a folder through the iOS Files picker, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
 
 It also has a 30-second SSD test and a five-minute mixed CPU and Metal memory test. The mixed test targets up to 5 GiB across an SSD-read CPU cache and staged shared Metal buffers, with a small compute shader running on one buffer. Diagnostics include compute pass count and time, sampled minimum headroom, and current and peak iOS thermal state. The target uses app-limit headroom at test start with a 128 MiB planning margin above the 1 GiB reserve. It stops after two consecutive one-second samples below 1 GiB and checks the reserve again at completion. LiveContainer reports host-process memory, and termination can still happen between samples. This synthetic test measures storage and memory behavior; it does not emulate game assets, Xbox APIs, or a console renderer. The diagnostic changes need a successful GitHub build and device run before they are considered verified.
+
+The app also contains an ARM64-linked C execution probe, a native MSL compute baseline with readback validation, a strict DXBC/DXIL container detector, a structured translation service boundary, and a bounded persistent shader cache. These are preparation and baseline components; no GFX10 decoder, DXIL emitter, Metal Shader Converter integration, or translated shader dispatch is implemented. The service reports the backend unavailable. The native MSL check is not an RDNA2 translation test.
 
 ## Build and storage constraints
 
@@ -55,16 +61,25 @@ Keep title data, keys, and generated game assets out of the repository and CI ar
 1. Build SSD Probe on the macOS runner and install it through the chosen sideloading path.
 2. Verify SSD folder selection, sustained reads, disconnect behavior, and recovery on the iPhone.
 3. Run the mixed CPU and Metal memory test in stages; record memory footprint, headroom, throughput, compute failures, and temperature. Set a lower target if the system becomes unstable.
-4. Prototype small, game-independent x86-64-to-ARM64 and Xbox API workloads before attempting any full-title execution.
-5. Prototype and validate shader and resource translation separately with synthetic inputs.
-6. Reassess feasibility before expanding toward a full compatibility layer.
+4. Prove the signed iOS execution path for a small, game-independent AOT-generated ARM64 module; do not assume macOS AOT behavior transfers to iOS.
+5. Resolve BareMetalVI GPL-3.0 compatibility, pin and audit its compiler revision, then prove a standalone host and iOS ARM64 build of the shader crate.
+6. Add a verified synthetic GFX10 compute fixture, explicit refusal tests, and host DXIL output validation.
+7. Test Apple's converter path from DXIL to a library, then add on-device library/pipeline/dispatch/readback validation.
+8. Reassess feasibility before expanding toward a full compatibility layer.
 
 ## Project links
 
+- [BareMetalVI RDNA2 compiler candidate](https://github.com/BareMetalVI/BareMetalVI)
+- [Translator comparison and integration research](docs/TRANSLATOR_COMPARISON.md)
+- [Apple converter constraints](docs/APPLE_METAL_CONVERTER.md)
+- [iOS compatibility assessment](docs/IOS_COMPATIBILITY.md)
+- [License review](docs/TRANSLATOR_LICENSES.md)
 - [MetalVI repository and architecture](https://github.com/Aoody743/MetalVI)
+- [VIvid repository, architecture, and roadmap](https://github.com/Deya012/VIvid)
 - [larp-more-better repository and license](https://github.com/larp-more-better/larp-more-better)
 - [XCL repository](https://github.com/xcl-dev/xcl)
 - [Americas Launcher repository and license](https://github.com/isaac-btw/AmericasLauncher)
 - [Apple: Providing access to directories](https://developer.apple.com/documentation/uikit/providing-access-to-directories)
+- [Apple Metal Shader Converter](https://developer.apple.com/metal/shader-converter/)
 - [Apple: External storage devices on iPhone](https://support.apple.com/en-euro/guide/iphone/iph95baac91f/ios)
 - [GitHub-hosted macOS runners](https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners)

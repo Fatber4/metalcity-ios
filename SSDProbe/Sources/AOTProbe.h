@@ -1,0 +1,9 @@
+#ifndef METALCITY_AOT_PROBE_H
+#define METALCITY_AOT_PROBE_H
+
+#include <stdint.h>
+
+uint64_t metalcity_aot_checksum(uint64_t seed, uint32_t iterations);
+int metalcity_aot_compiled_for_arm64(void);
+
+#endif
