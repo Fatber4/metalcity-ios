@@ -185,7 +185,8 @@ def build(output, upstream, llvm_bin, sdk_root, *, keep_intermediates=False):
     sdk_version, _, sdk_source = ios.sdk_inputs(sdk_root)
     recompiler = prepare_recompiler(upstream, Path(os.environ.get("CARGO_TARGET_DIR", output / "cargo")).resolve())
     inputs = [Path(__file__), Path(ios.__file__), recompiler, clang, linker, coff_linker,
-              *(ios.FIXTURES / name for name in ("aot_guest.s", "aot_bridge.c", "libSystem-aot-interface.tbd"))]
+              *(ios.FIXTURES / name for name in ("aot_guest.s", "aot_bridge.c", "aot_host_memory.h",
+                                                "libSystem-aot-interface.tbd"))]
     if sdk_root:
         inputs += [sdk_root / "SDKSettings.json", sdk_root / "usr/lib/libSystem.tbd"]
     key = hashlib.sha256(json.dumps([REVISION, sys.platform, versions, sdk_version, str(sdk_root),

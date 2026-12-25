@@ -1,6 +1,7 @@
 /* Host glue for the pinned generated rt.h/table ABI. The guest computation
    lives entirely in the translation units emitted by baremetal-recomp. */
 #include "rt.h"
+#include "aot_host_memory.h"
 
 #define ABI_VERSION 1u
 #define STACK_BYTES 512u
@@ -8,19 +9,6 @@
 
 #ifdef _WIN32
 #define EXPORT __declspec(dllexport)
-/* The COFF differential-check DLL uses /nodefaultlib and no C runtime. */
-void *memcpy(void *dst, const void *src, size_t count) {
-    volatile u8 *out = dst;
-    const volatile u8 *in = src;
-    for (size_t i = 0; i < count; ++i) out[i] = in[i];
-    return dst;
-}
-
-void *memset(void *dst, int value, size_t count) {
-    volatile u8 *out = dst;
-    for (size_t i = 0; i < count; ++i) out[i] = (u8)value;
-    return dst;
-}
 #else
 #define EXPORT __attribute__((visibility("default")))
 static _Alignas(16) jmp_buf trap_target;

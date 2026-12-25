@@ -2,7 +2,7 @@ name: BareMetalVI AOT Subsystem CI
 
 on:
   push:
-    branches: [feature/baremetalvi-aot]
+    branches: [feature/baremetalvi-aot, feature/aot-runtime-abi]
   pull_request:
     paths:
       - "tools/windows/**"
@@ -37,6 +37,9 @@ jobs:
           path: .external/research/BareMetalVI-iOS
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.98.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Extract pinned Windows LLVM tools
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'LLVM-21.1.8-win64.exe'
@@ -47,7 +50,7 @@ jobs:
           & 'C:/Program Files/7-Zip/7z.exe' x -y "-o$llvm" $archive 'bin/clang.exe' 'bin/ld64.lld.exe' 'bin/lld-link.exe' 'bin/llvm-objdump.exe' 'lib/clang/*/include/*' -r
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "METALCITY_LLVM_BIN=$llvm/bin" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Run recompiler tests and compare the fixture against native x86-64 on Windows
+      - name: Test the pinned recompiler and ABI v1 on Windows
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -55,9 +58,17 @@ jobs:
           Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'baremetalvi-aot-target'
+          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
           cargo +1.98.1 test --locked --manifest-path "$env:METALCITY_AOT_UPSTREAM/Cargo.toml" -p baremetal-recomp --lib 2>&1 | Tee-Object -FilePath aot-windows-ci.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\tools\windows\build-aot-fixture.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+      - name: Compare ABI v2 with native x86-64 and inspect the unsigned ARM64 module
+        run: |
+          .\tools\windows\build-aot-runtime-fixture.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+      - name: Run Windows packaging tests
+        run: |
+          python -m unittest discover -s tools/windows -v 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -67,4 +78,9 @@ jobs:
             build/windows-aot/aot-build.log
             build/windows-aot/aot-build-manifest.json
             build/windows-aot/aot-macho-inspection.txt
+            build/windows-aot-runtime/aot-runtime-build.log
+            build/windows-aot-runtime/aot-runtime-build-manifest.json
+            build/windows-aot-runtime/aot-runtime-guest.dll
+            build/windows-aot-runtime/aot-runtime-guest-disassembly.txt
+            build/windows-aot-runtime/aot-runtime-macho.txt
           if-no-files-found: warn

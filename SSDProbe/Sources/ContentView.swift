@@ -27,6 +27,8 @@ struct ContentView: View {
     @State private var isRunningWindowsARM64 = false
     @State private var bareMetalAOTReport = "Not run yet"
     @State private var isRunningBareMetalAOT = false
+    @State private var aotRuntimeReport = "Not run yet"
+    @State private var isRunningAOTRuntime = false
     @State private var metalShaderSummary = "Not run yet"
     @State private var isRunningMetalShaderProbe = false
     @State private var shaderLabSummary = "Not run yet"
@@ -131,7 +133,7 @@ struct ContentView: View {
                             isRunningWindowsARM64 = false
                         }
                     }
-                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT)
+                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT || isRunningAOTRuntime)
                     Text(windowsARM64Report)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
@@ -146,8 +148,23 @@ struct ContentView: View {
                             isRunningBareMetalAOT = false
                         }
                     }
-                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT)
+                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT || isRunningAOTRuntime)
                     Text(bareMetalAOTReport)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningAOTRuntime ? "Running…" : "Run AOT runtime test") {
+                        isRunningAOTRuntime = true
+                        Task {
+                            let report = await Task.detached(priority: .userInitiated) {
+                                AOTRuntimeDiagnostic.run()
+                            }.value
+                            aotRuntimeReport = report.joined(separator: "\n")
+                            for line in report { log("BareMetalVI AOT runtime: \(line)") }
+                            isRunningAOTRuntime = false
+                        }
+                    }
+                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT || isRunningAOTRuntime)
+                    Text(aotRuntimeReport)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }

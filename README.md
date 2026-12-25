@@ -12,7 +12,7 @@ The current storage goal is to read large game data directly from an external SS
 
 ## Current prototype
 
-[SSD Probe](SSDProbe/README.md) measures in-place external SSD reads and mixed CPU and Metal workloads. A synthetic ARM64 library built and packaged on Windows passed all five checks on the base iPhone 17 after a standalone SideStore installation. Windows now builds an iOS ARM64 module from a genuine BareMetalVI lift of a synthetic x86-64 PE. The host differential check passed 134 cases. Execution of that module on the iPhone is the current acceptance test. [Windows-to-iOS toolchain](docs/WINDOWS_AOT_TOOLCHAIN.md) · [BareMetalVI AOT proof](docs/BAREMETALVI_AOT.md)
+[SSD Probe](SSDProbe/README.md) measures in-place external SSD reads and mixed CPU and Metal workloads. On the base iPhone 17, the Windows-built ARM64 control passed 5/5 and the first BareMetalVI-recompiled x86-64 fixture passed 6/6. Windows has since validated a second lifted fixture with PE DIR64 relocations, bounded indirect calls and a typed import against 24 native x86-64 executions. The second fixture's signed iPhone test is pending. [Windows-to-iOS toolchain](docs/WINDOWS_AOT_TOOLCHAIN.md) · [BareMetalVI AOT runtime](docs/BAREMETALVI_AOT.md)
 
 The probe is a storage and memory experiment. Its current hardware results are from the iPhone 17 reference test device; they do not establish compatibility across later iPhone models or prove that a console game, its assets, or its shaders can run on iPhone. See [Project Summary](PROJECT_SUMMARY.md) for the current project shortlist, goals, constraints, and feasibility risks.
 

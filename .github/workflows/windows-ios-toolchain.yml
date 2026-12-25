@@ -50,6 +50,7 @@ jobs:
           mkdir -p ipa/Payload
           ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
           test ! -e ipa/Payload/SSDProbe.app/Frameworks/MetalCityTest.framework
+          test ! -e ipa/Payload/SSDProbe.app/Frameworks/MetalCityAOTRuntime.framework
           (cd ipa && zip -qr ../MetalCity-generic-unsigned.ipa Payload)
           unzip -tq MetalCity-generic-unsigned.ipa
       - uses: actions/upload-artifact@v4

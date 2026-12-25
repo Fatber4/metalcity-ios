@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "MetalCityShaderCompiler.h"
+#include "AOTRuntimeABI.h"
 #ifdef __OBJC__
 #import "MetalShaderConverterBridge.h"
 #endif
