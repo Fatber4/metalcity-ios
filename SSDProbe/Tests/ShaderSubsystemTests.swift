@@ -261,7 +261,8 @@ final class ShaderSubsystemTests: XCTestCase {
         let recovered = try ShaderCache(rootURL: root, maximumBytes: 8)
         let removed = try await recovered.lookup(key: second, kind: .translatedMetalLibrary)
         XCTAssertNil(removed)
-        XCTAssertEqual(recovered.startupDiscardedArtifacts, 1)
+        let discardedArtifacts = await recovered.startupDiscardedArtifacts
+        XCTAssertEqual(discardedArtifacts, 1)
         let write = try await recovered.store(artifact, key: second, kind: .translatedMetalLibrary)
         XCTAssertEqual(write, .written)
     }
