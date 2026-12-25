@@ -19,9 +19,9 @@ Push the changes and run **Actions → RDNA2 Compiler Probe → Run workflow**.
 The workflow uses a GitHub-hosted `macos-15` runner. The result appears under
 the run's **Artifacts** as `rdna2-compiler-probe`.
 
-The compiler revision is pinned to the upstream commit prefix `36930a80`; the
-workflow records the resolved full commit hash. Rust and Cargo are pinned to
-`1.98.1`, and Cargo uses the upstream lockfile with `--locked`.
+The workflow fetches BareMetalVI history, checks out commit prefix `36930a80`
+in detached mode, and records the resolved full commit hash. Rust and Cargo
+are pinned to `1.98.1`, and Cargo uses the upstream lockfile with `--locked`.
 
 ## What this proves
 
