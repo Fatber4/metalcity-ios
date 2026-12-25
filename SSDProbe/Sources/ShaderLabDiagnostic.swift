@@ -124,7 +124,7 @@ enum ShaderLabDiagnostic {
             lines[5] = "6 Metal library loading: loading \(source), \(dataToLoad.count) bytes."
             let library = try makeLibrary(device: device, bytes: dataToLoad)
             guard let function = library.makeFunction(name: manifest.entryPoint) else { throw LabError.entryPointMissing(manifest.entryPoint) }
-            let pipeline = try device.makeComputePipelineState(function: function)
+            let pipeline = try await device.makeComputePipelineState(function: function)
             lines[5] = "6 Metal library loading: PASS — library and \(manifest.entryPoint) pipeline loaded on \(device.name)."
 
             currentStage = "translated shader dispatch and output validation"
@@ -146,7 +146,7 @@ enum ShaderLabDiagnostic {
             }
             let cachedLibrary = try makeLibrary(device: device, bytes: cachedAgain)
             guard let cachedFunction = cachedLibrary.makeFunction(name: manifest.entryPoint) else { throw LabError.entryPointMissing(manifest.entryPoint) }
-            let cachedPipeline = try device.makeComputePipelineState(function: cachedFunction)
+            let cachedPipeline = try await device.makeComputePipelineState(function: cachedFunction)
             _ = try dispatch(device: device, pipeline: cachedPipeline, count: manifest.elementCount, multiplier: manifest.multiplier, addend: manifest.addend)
             lines[9] = "10 Subsequent cache hit: PASS — \(cachedAgain.count) bytes reloaded, dispatched, and validated again."
         } catch {
