@@ -34,11 +34,11 @@ The project's target is the `libmetalirconverter` C API inside the iOS app. The 
 
 **IMPLEMENTED** — The opt-in device build links Apple's converter. The app compiles the bundled GFX10 fixture at runtime, converts its verified DXIL, and uses the converter's Metal library bytes directly for loading. The existing DXIL-only and native Metal diagnostics remain available.
 
-**LOCALLY VALIDATED** — The pinned dependency archive and iOS slice hashes matched. The actual Mach-O load commands identify ARM64 iOS, minimum OS 13.0.0, SDK 26.4.0, `@rpath/libmetalirconverter.dylib` and system dependencies only. The matching headers report converter 4.0.1. The iPhone 17 baseline is still the separate GFX10-to-DXIL result.
+**LOCALLY VALIDATED** — The pinned dependency archive and iOS slice hashes matched. The actual Mach-O load commands identify ARM64 iOS, minimum OS 13.0.0, SDK 26.4.0, `@rpath/libmetalirconverter.dylib` and system dependencies only. The matching headers report converter 4.0.1. The base iPhone 17 also passed translated GPU readback in three iterations.
 
-**CI repair pending verification** — On commit `707ef60956ca5329174040c97b0d20efe98b547b`, the standard device builds stopped at a Swift type mismatch. The bridge returns the descriptor heap size as `NSUInteger` (`UInt` in Swift) and `MTLDevice.makeBuffer` expects `Int`. The diagnostic now checks that the SDK-computed length fits both `Int` and the Metal device limit. The Shader Subsystem job stopped at ShellCheck SC2337. Packaging now checks `otool`'s exit status before searching its captured dependency list, and simulator selection consumes the full `simctl` output under `pipefail`. The separate [compiler probe](https://github.com/Fatber4/metalcity-ios/actions/runs/51792626628) succeeded in the supplied report, including all four FFI tests.
+**Historical CI repair** — Commit `707ef60` exposed a Swift heap-size mismatch and ShellCheck SC2337. The checked integer conversion and captured dependency output resolved the reported build blockers. The subsequent converter-enabled build succeeded.
 
-**Pending CI and device verification** — Xcode 16.4 with the iPhoneOS 18.5 SDK still needs to build and package the repaired app. The converter link, nested library signing and installation, shader conversion, and GPU readback on the base iPhone 17 are still pending.
+**DEVICE VERIFIED** — The supplied base iPhone 17 log reports 3/3 iterations, 1,536 exact matches across 24 dispatches, intact guards and 94.82 ms total. Conversion took 8.47, 0.93 and 0.79 ms. First pipeline creation took 61.70 ms. Footprint was 27.4 MB before and 42.7 MB after cleanup, with 5.96 GB minimum sampled headroom. The converter-enabled CI build and packaging succeeded. Persistent cache reuse remains pending.
 
 The supplied CI logs also report a Node.js 20 deprecation warning for `actions/checkout@v4` and `actions/upload-artifact@v4`. The warning was non-blocking in those runs.
 

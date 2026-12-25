@@ -12,7 +12,7 @@
 
 **DEVICE VERIFIED** — The user ran the diagnostic on the iPhone 17 reference device on 2026-12-25. The pinned BareMetalVI compiler accepted the 28-byte input and reported a successful decode, IR build and DXIL emission in 2.52 ms. The 2,748-byte output passed the container bounds check and matched the host reference SHA-256 below. The supplied log does not record the iOS version or installation method.
 
-The two memory samples reported a 26.9 MB footprint and 5.97 GB of process headroom. The reported footprint was also 26.9 MB after release. The compile finished within the 20 ms sampling interval, so this run gives little information about transient allocations. Metal conversion, library loading, translated GPU dispatch and persistent cache reuse remain open.
+The two memory samples reported a 26.9 MB footprint and 5.97 GB of process headroom. The reported footprint was also 26.9 MB after release. The compile finished within the 20 ms sampling interval, so this run gives little information about transient allocations. The subsequent synthetic translated GPU diagnostic passed 3/3 iterations on the base iPhone 17. Persistent cache reuse remains open.
 
 ## Compiler audit
 
@@ -40,4 +40,4 @@ Send the workflow URL, `shader-subsystem-ci.log`, `baremetalvi-ffi-manifest.json
 
 Apple documents `libmetalirconverter` iOS support beginning with converter 3.1 and a C API for DXIL conversion. Its documentation specifies Argument Buffers Tier 2 and iOS 17 or later for converter-built libraries. Verify the supported SDK/library delivery, linking and applicable Apple redistribution terms before integrating it. The converter is now linked by the opt-in Shader Subsystem CI device build. See the [on-device conversion and GPU procedure](APPLE_METAL_CONVERTER.md). See [Apple's converter documentation](https://developer.apple.com/metal/shader-converter/).
 
-Next, convert the exact on-device DXIL, load the returned Metal library, bind the fixture's actual root-descriptor ABI and validate all 64 outputs for the source-defined cases. Then write and reload the converted library in the app's internal cache. Include input and metadata hashes, compiler/converter versions, options, architecture and GPU compatibility in the cache key. Record first-use and cache-hit results separately. An iPhone 17 result covers that device only.
+The converted synthetic shader has passed device readback. Next, write and reload the library in internal app storage. Include input and metadata hashes, compiler/converter versions, options, architecture and GPU compatibility in the cache key. Record first-use and cache-hit results separately.

@@ -12,7 +12,7 @@ The adapter transfers owned DXIL bytes to Swift and provides a matching release 
 
 ## Metal converter and runtime
 
-The command-line converter is a macOS build tool. It cannot run as an iOS app process. Apple documents `libmetalirconverter` as the C API and lists iOS support beginning with version 3.1. This is the project's intended on-device conversion path, but it is not verified for this project. CI should confirm the selected SDK exposes and links the API in the app target; the iPhone run must then create the converter, convert the synthetic DXIL, load the returned library, create a pipeline, dispatch with the shader's real resource ABI, validate readback, and write/reload the persistent cache in the target iPhone's internal app storage.
+The command-line converter is a macOS build tool. The iOS C library has been linked and exercised on the base iPhone 17 with the synthetic GFX10-to-Metal fixture. Persistent cache reuse and broader shader coverage remain to be verified.
 
 ## Signing and dynamic code
 
@@ -20,7 +20,7 @@ The current ARM64 probe compiles a C function into the app executable. It tests 
 
 ## GPU capabilities
 
-The runtime reports `MTLDevice.name`, Apple GPU family checks exposed by the build SDK, argument-buffer tier, relevant limits, and memory/thermal metrics. With the GitHub runner's Xcode 16.4 SDK, Apple10 cannot be queried by its named Swift enum case, so the diagnostic marks that limitation instead of assuming Apple9 is the highest device family. The current reference test device is iPhone 17. A run on it establishes behavior only for that tested device; it does not establish compatibility across newer iPhone models. Validate required Metal features and runtime behavior on each intended device generation.
+The runtime reports `MTLDevice.name`, Apple GPU family checks exposed by the build SDK, argument-buffer tier, relevant limits, and memory/thermal metrics. With the GitHub runner's Xcode 16.4 SDK, Apple10 cannot be queried by its named Swift enum case, so the diagnostic marks that limitation instead of assuming Apple9 is the highest device family. The current reference test device is iPhone 17. A run on it establishes behavior only for that tested device; it does not establish compatibility across newer iPhone models. Validate required Metal features and runtime behavior on each intended device generation. The target includes newer iPhones with at least 8 GB of physical RAM. Adapt caches, residency and streaming to measured process headroom and Metal capabilities on each device.
 
 ## External SSD
 

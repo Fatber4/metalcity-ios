@@ -58,7 +58,7 @@ upstream test. The next candidate for source and semantics review is
 `dcaa1f6d_64.dxil` (1,736 bytes, SHA-256
 `125e4437295087bc340d3313f9040eb0b6d7a7b8d9f2a7e09575d22b83cd2abe`). The
 mapping does not itself establish that shader's expected output. Apple
-conversion, Metal library loading, and iPhone GPU execution remain unverified.
+conversion and GPU execution subsequently passed for the synthetic fixture on the base iPhone 17.
 
 The updated artifact contains the pinned upstream test source and per-test DXIL,
 plus **122** Rust/Cargo files from the pinned `baremetal-gpu` crate. The source
@@ -94,6 +94,6 @@ The historical results above verify host-side synthetic compilation and the isol
 
 **CI VERIFIED** — Shader Subsystem CI built both static libraries, passed all 14 simulator tests including the linked compiler diagnostic, and packaged the unsigned ARM64 device IPA. [Shader Subsystem CI run](https://github.com/Fatber4/metalcity-ios/actions/runs/51789047305)
 
-**DEVICE VERIFIED** — The iPhone 17 run took 2.52 ms to compile the synthetic GFX10 input and produced 2,748 bytes of DXIL with the expected SHA-256. Metal conversion, translated dispatch, readback and cache reuse remain open.
+**DEVICE VERIFIED** — The iPhone 17 run took 2.52 ms to compile the synthetic GFX10 input and produced 2,748 bytes of DXIL with the expected SHA-256. The subsequent translated GPU diagnostic passed 3/3 iterations on the base iPhone 17. Cache reuse remains open.
 
 See the [linked compiler audit and test procedure](RDNA2_DEVICE_COMPILER.md) for the input contract, ownership, next gates and handoff.

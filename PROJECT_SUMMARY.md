@@ -2,9 +2,22 @@
 
 ## Goal
 
-MetalCity iOS is a research project investigating whether an Xbox Series X|S title could run locally on newer iPhone models through an iOS compatibility layer. iPhone 17 is the current reference test device, not the only target. The current storage goal is to read large title files directly from a user-selected external SSD. Reading game files already stored on iPhone internal storage may be considered as a later supported option; it is not part of the current milestone. The IPA should contain the launcher and essential runtime components, not a full copy of the title.
+The current direction is a reusable Xbox Series X|S compatibility runtime targeting newer iPhones with at least 8 GB of physical RAM. A generic IPA will be distributed through GitHub Releases. A Windows toolkit will prepare game-specific IPAs locally from user-owned files. Original assets stay on an external SSD, with on-device shader translation and an internal shader cache. Signed ARM64 modules will execute without JIT.
 
-This is a long-term feasibility goal. MetalCity iOS does not currently run Xbox games or GTA VI.
+The proposed Windows pipeline identifies executable modules, recompiles x86-64 code using BareMetalVI-derived AOT tooling, links iOS ARM64 libraries with Clang and a Mach-O linker, and embeds libraries and versioned metadata in the generic IPA. The user signs and installs the result. The upstream output contract, runtime ABI and execution of Windows-generated libraries require verification.
+
+GitHub will host source, synthetic fixtures, toolkit releases, generic iOS builds and tests. Game files, proprietary assets, game-specific compiled code and IPAs remain local. The installed runtime is intended to include the launcher, Xbox APIs, signed CPU modules, CPU support, RDNA2 compiler, Metal converter, graphics backend and cache management.
+
+MetalCity remains the development name. A neutral public name may be selected before release. Preserve repository and bundle identifiers until a migration plan covers saves, caches and app identity.
+
+
+The runtime has not yet booted an Xbox game.
+
+## Target devices
+
+Target newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary debugging and profiling device. Its measured process headroom of approximately 6 GB provides a constrained test baseline.
+
+Measure available process memory and Metal capabilities at runtime. Adapt asset caches, texture residency and streaming budgets to those measurements. Higher-memory devices use the same runtime with larger budgets where appropriate. Record compatibility through actual device testing, since physical RAM alone does not guarantee support.
 
 ## Relevant projects
 
@@ -44,17 +57,17 @@ VIvid makes the AOT ARM64 route worth studying, but it does not settle whether g
 
 ## Current prototype: SSD Probe
 
-[SSD Probe](SSDProbe/README.md) is the current device-testing milestone. It selects a folder through the iOS Files picker, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
+[SSD Probe](SSDProbe/README.md) provides device diagnostics. It selects a folder through Files, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
 
 It also has a 30-second SSD test and a five-minute mixed CPU and Metal memory test. The mixed test targets up to 5 GiB across an SSD-read CPU cache and staged shared Metal buffers, with a small compute shader running on one buffer. Diagnostics include compute pass count and time, sampled minimum headroom, and current and peak iOS thermal state. The target uses app-limit headroom at test start with a 128 MiB planning margin above the 1 GiB reserve. It stops after two consecutive one-second samples below 1 GiB and checks the reserve again at completion. LiveContainer reports host-process memory, and termination can still happen between samples. This synthetic test measures storage and memory behavior; it does not emulate game assets, Xbox APIs, or a console renderer. The diagnostic changes need a successful GitHub build and device run before they are considered verified.
 
-The app also contains an ARM64-linked C execution probe, a native MSL compute baseline with readback validation, a DXBC/DXIL container detector, a translation service boundary, and a bounded persistent shader cache. The new Shader Lab button calls the linked BareMetalVI adapter on a bundled synthetic GFX10 compute input and checks the emitted DXIL container. The 28-byte test input compiled on the iPhone 17 reference device in 2.52 ms and produced 2,748 bytes matching the host reference SHA-256. The target runtime path adds Apple's converter in-process, Metal library loading, dispatch/readback, and persistence in the target iPhone's internal app cache. The native MSL check is a separate control.
+The app includes an ARM64-linked C probe, native Metal control, container detection, a translation boundary and a cache implementation. The translated GPU diagnostic uses the bundled synthetic GFX10 input. Persistent cache integration and cross-launch validation remain planned.
 
 ### iPhone 17 reference test baseline supplied by the user
 
-Use the latest device log as the current native hardware baseline for the iPhone 17 test device. These results apply to that tested device and do not establish compatibility across newer iPhone models. The overall target is newer iPhones, with device/API feature checks and hardware validation for each supported model. The five-minute mixed SSD + Metal test streamed about 10,280 MiB at 34.3 MiB/s, stabilized around 4.92â€“4.94 GB footprint with at least 1.06 GB sampled headroom, stayed thermally nominal, completed 160 compute passes, and reported 60 FPS. The bundled AOT C probe passed twice with repeatable checksums. Native Metal compute passed twice with all 64 values validated; this is a native MSL control, not RDNA2 translation. The separate 30-second SSD test streamed about 36.2 MiB/s at 60 FPS with zero Metal stress buffers. Two later five-minute starts have unknown outcomes because no completion/failure lines were recorded. Do not repeat these tests just to re-establish this baseline.
+Use the latest device log as the current native hardware baseline for the iPhone 17 test device. These results apply to that tested device and do not establish compatibility across newer iPhone models. The base iPhone 17 is the primary physical test device. Its approximately 6 GB measured process headroom is a device-specific observation. The five-minute mixed SSD + Metal test streamed about 10,280 MiB at 34.3 MiB/s, stabilized around 4.92â€“4.94 GB footprint with at least 1.06 GB sampled headroom, stayed thermally nominal, completed 160 compute passes, and reported 60 FPS. The bundled AOT C probe passed twice with repeatable checksums. Native Metal compute passed twice with all 64 values validated; this is a native MSL control, not RDNA2 translation. The separate 30-second SSD test streamed about 36.2 MiB/s at 60 FPS with zero Metal stress buffers. Two later five-minute starts have unknown outcomes because no completion/failure lines were recorded. Do not repeat these tests just to re-establish this baseline.
 
-The prior macOS compiler probe is CI verified for synthetic shader tests, DXIL mapping, source export, and generation of the selected `ldexp` fixture's 2,748-byte DXIL container. The new app integration generates DXIL from the bundled GFX10 input at runtime when the diagnostic is invoked. On-device execution of the linked compiler is verified for the synthetic fixture. The opt-in device build now adds the converter and a translated GPU diagnostic for the same fixture. CI and device results for the new path are pending. Persistent internal caching follows successful readback. See [`docs/RDNA2_COMPILER_PROBE.md`](docs/RDNA2_COMPILER_PROBE.md) and [`SSDProbe/README.md`](SSDProbe/README.md#shader-lab-v01).
+The macOS compiler probe passed synthetic shader tests and generated the selected 2,748-byte DXIL fixture. The device diagnostic subsequently passed the full translation and GPU readback path. See [compiler results](docs/RDNA2_COMPILER_PROBE.md) and [converter notes](docs/APPLE_METAL_CONVERTER.md).
 
 ## Build and storage constraints
 
@@ -64,18 +77,25 @@ The current external-SSD path must use iOS document-picker access and security-s
 
 Keep title data, keys, and generated game assets out of the repository and CI artifacts. Review each reference project's license and third-party notices before reusing code.
 
-## Milestones
+## Development roadmap
 
-1. Build SSD Probe on the macOS runner and install it through the chosen sideloading path.
-2. Verify SSD folder selection, sustained reads, disconnect behavior, and recovery on the iPhone.
-3. Run the mixed CPU and Metal memory test in stages; record memory footprint, headroom, throughput, compute failures, and temperature. Set a lower target if the system becomes unstable.
-4. Prove the signed iOS execution path for a small, game-independent AOT-generated ARM64 module; do not assume macOS AOT behavior transfers to iOS.
-5. CI-export the selected synthetic `ldexp` GFX10 fixture and compiler-generated DXIL, verify hashes and manifest against the pinned source, then adapt app dispatch to its root-constant/output-descriptor ABI. Audit transitive dependency licenses under GPL-3.0-only before source reuse.
-6. Prove a standalone host and iOS ARM64 build of the shader crate.
-7. Link the supported Apple converter API into the iPhone app and implement the translated shader's actual resource ABI.
-8. Convert the exact DXIL on-device; record compiler/converter versions, stage evidence, and artifact hashes, then persist and reload the library from the target iPhone's internal app cache.
-9. Run Shader Lab on iPhone and require translated library load, correct dispatch output, persistent internal-cache write, and a later cache hit before claiming translation success on the tested iPhone 17. Broader support requires validation on each intended newer iPhone generation.
-10. Reassess feasibility before expanding toward a full compatibility layer.
+1. **Persistent shader cache** — Store converted Metal libraries internally. Key entries by shader content, metadata, compiler and converter versions, options and target compatibility. Validate integrity and compatibility, invalidate stale entries and use atomic writes. Verify a disk hit after force-quit and relaunch with zero RDNA2 translation and DXIL conversion, then validate GPU output. Time pipeline creation separately. Investigate Metal binary archives later.
+2. **Windows iOS toolchain proof** — Compile a synthetic C function using Windows-hosted Clang and Mach-O linking. Inspect ARM64 iOS platform metadata, dependencies and install names. Embed the dylib locally, sign it with the app and execute on iPhone without JIT. Document SDK acquisition and licensing.
+3. **BareMetalVI AOT integration** — Audit compiler outputs and runtime ABI. Integrate x86-64 compilation using synthetic fixtures, guest register state, memory, imports and indirect calls. Verify execution on iPhone and record output size and memory.
+4. **Generic IPA preparation** — Implement local injection and packaging with a versioned module manifest and ABI. Validate embedded dependencies and signing compatibility. Keep generic releases reusable and builds reproducible locally.
+5. **Xbox runtime integration** — Implement required system APIs, guest memory, threading, synchronization and filesystem interfaces. Integrate D3D12.X command translation, Metal resource management and on-device shader compilation. Review licenses before reusing upstream components.
+6. **External SSD game streaming** — Integrate security-scoped access, bounded asynchronous reads and asset caching. Handle permission loss and drive removal under simultaneous CPU and GPU load.
+7. **Memory and performance** — Profile guest memory, Metal resources, compilation and streaming. Measure dynamic headroom, resource lifetimes, mip streaming and eviction on tested devices. Adapt asset caches, texture residency and streaming budgets to available process memory and Metal capabilities.
+8. **First game boot** — Prepare and sign a local game-specific IPA, stream original assets from SSD, and record startup, rendering, input, audio and stability.
+
+### Future Xbox One research
+
+A separate branch may investigate [Utsuro](https://github.com/Leviidev/Utsuro) and [BareMetalVI-iOS](https://github.com/Zapre/BareMetalVI-iOS), Xbox One executable compatibility, GCN and DXBC-to-MSL translation, D3D11.X and D3D12.X differences, and older system APIs. CPU AOT, launcher, memory, SSD access and packaging may be shared.
+
+### Verified shader progress
+
+The base iPhone 17 translated the bundled synthetic GFX10 fixture to DXIL and Metal and validated GPU output in 3/3 iterations. All 1,536 values matched across 24 dispatches, with guards intact. Total runtime was 94.82 ms. Conversion took 8.47 ms, 0.93 ms and 0.79 ms. First pipeline creation took 61.70 ms. Footprint rose from 27.4 MB to 42.7 MB after cleanup, with at least 5.96 GB sampled headroom. Persistent cache reuse across launches remains unverified. The next implementation milestone is persistent caching.
+
 
 ## Project links
 
