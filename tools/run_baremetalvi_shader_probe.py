@@ -68,6 +68,136 @@ def run_logged(command: list[str], cwd: Path, env: dict[str, str], log_path: Pat
         return process.wait()
 
 
+def export_ldexp_fixture(compiler_dir: Path, output_dir: Path, env: dict[str, str]) -> dict[str, object]:
+    """Use BareMetalVI's GPU-test translation helper to export its value-test DXIL."""
+    source = compiler_dir / "crates" / "baremetal-gpu" / "src" / "native" / "split_wave_tests.rs"
+    original = source.read_text(encoding="utf-8")
+    test_name = "metalcity_export_ldexp_fixture_dxil"
+    if test_name in original:
+        raise ValueError(f"temporary export test already present in {source}")
+    if "fn ldexp_scales_by_an_integer_power_of_two()" not in original:
+        raise ValueError("pinned ldexp GPU value test was not found")
+    source_sha = hashlib.sha256(original.encode("utf-8")).hexdigest()
+    appended_test = r"""
+
+#[test]
+fn metalcity_export_ldexp_fixture_dxil() {
+    // Same synthetic GFX10 instruction sequence as
+    // ldexp_scales_by_an_integer_power_of_two; this only emits the compiler output.
+    let words = [
+        0x7E04_0201, // v_mov_b32 v2, s1
+        0xD762_0002, // v_ldexp_f32 v2, s0, v2
+        0x0002_0400,
+        V_LSHLREV_V1_2_V0,
+        GLOBAL_STORE_V2_AT_V1[0],
+        GLOBAL_STORE_V2_AT_V1[1],
+        S_ENDPGM,
+    ];
+    let shader = translate_io(&words, 5, 0, 64, shaders::options());
+    let output = std::env::var_os("METALCITY_SHADER_OUTPUT")
+        .expect("METALCITY_SHADER_OUTPUT must name the DXIL output");
+    std::fs::write(output, &shader.dxil).expect("write compiler-generated DXIL");
+}
+"""
+    source.write_text(original + appended_test, encoding="utf-8")
+    fixture_dir = output_dir / "shader-lab-fixture"
+    fixture_dir.mkdir(parents=True, exist_ok=True)
+    dxil_path = fixture_dir / "ShaderLabFixture.dxil"
+    test_env = env.copy()
+    test_env["METALCITY_SHADER_OUTPUT"] = str(dxil_path)
+    log_path = output_dir / "baremetalvi-fixture-export.log"
+    test_name_full = "native::tests::split_wave_tests::" + test_name
+    command = [
+        "cargo", "test", "--locked", "-p", "baremetal-gpu", "--lib",
+        test_name_full, "--", "--exact", "--nocapture",
+    ]
+    print("[fixture_export] RUN " + " ".join(command), flush=True)
+    result = run_logged(command, compiler_dir, test_env, log_path)
+    if result:
+        raise RuntimeError(f"pinned GPU fixture export test failed with exit {result}")
+    if not dxil_path.is_file():
+        raise RuntimeError("fixture export test passed but did not write DXIL")
+    dxil_validation = validate_dxbc(dxil_path)
+
+    words = [
+        0x7E040201, 0xD7620002, 0x00020400,
+        0x34020082, 0xDC708000, 0x00020201, 0xBF810000,
+    ]
+    input_path = fixture_dir / "ShaderLabFixture.gfx10"
+    input_path.write_bytes(b"".join(struct.pack("<I", word) for word in words))
+    cases = [
+        {"aBits": "0x3fc00000", "exponent": 3, "expectedBits": "0x41400000"},
+        {"aBits": "0x40400000", "exponent": -2, "expectedBits": "0x3f400000"},
+        {"aBits": "0x3f800000", "exponent": 127, "expectedBits": "0x7f000000"},
+        {"aBits": "0x00800000", "exponent": 200, "expectedBits": "0x64800000"},
+        {"aBits": "0x71800000", "exponent": -200, "expectedBits": "0x0d800000"},
+        {"aBits": "0x3f800000", "exponent": 1000, "expectedBits": "0x7f800000"},
+        {"aBits": "0xbf800000", "exponent": 1000, "expectedBits": "0xff800000"},
+        {"aBits": "0x3f800000", "exponent": -1000, "expectedBits": "0x00000000"},
+    ]
+    fixture_manifest = {
+        "schemaVersion": 1,
+        "fixture": "BareMetalVI synthetic GFX10 ldexp compute value test",
+        "upstreamTest": "native::tests::split_wave_tests::ldexp_scales_by_an_integer_power_of_two",
+        "upstreamTestSource": {
+            "path": "crates/baremetal-gpu/src/native/split_wave_tests.rs",
+            "sha256BeforeExportTestAppend": source_sha,
+        },
+        "compilerRevision": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=compiler_dir, text=True
+        ).strip(),
+        "waveMode": "wave64 split into two wave32 host waves",
+        "dispatchThreads": [64, 1, 1],
+        "rootConstants": {
+            "s0": "aBits (float32 bits)",
+            "s1": "exponent (signed int32 bits)",
+            "s2_s3": "output root descriptor GPU virtual address supplied at runtime",
+            "requiredUserSGPRs": 5,
+        },
+        "output": {"format": "uint32 float32 bits", "elementsPerCase": 64},
+        "cases": cases,
+        "inputPath": input_path.name,
+        "inputBytes": input_path.stat().st_size,
+        "inputSHA256": sha256(input_path),
+        "dxilPath": dxil_path.name,
+        "dxilValidation": dxil_validation,
+        "stageEvidence": {
+            "rdna2_decode": "completed inside the pinned BareMetalVI translation helper; no separate decode artifact",
+            "ir_generation": "completed inside the pinned BareMetalVI translation helper; no separate IR artifact",
+            "dxil_generation": "HostShader.dxil written and DXBC/DXIL container-validated",
+        },
+        "metalConversion": "NOT RUN: Apple Metal Shader Converter unavailable in this workflow",
+        "deviceExecution": "NOT RUN",
+    }
+    manifest_path = fixture_dir / "ShaderLabFixture.json"
+    manifest_path.write_text(json.dumps(fixture_manifest, indent=2) + "\n", encoding="utf-8")
+    fixture_log = fixture_dir / "ShaderLabBuild.log"
+    fixture_log.write_text(
+        "[rdna2_decode] COMPLETED inside the upstream translation helper; no separate stage artifact\n"
+        "[ir_generation] COMPLETED inside the upstream translation helper; no separate IR artifact\n"
+        f"[dxil_generation] PASS HostShader.dxil written and container-validated; sha256={dxil_validation['sha256']}\n"
+        "[metal_conversion] NOT RUN; Apple converter is not installed\n"
+        "[device_execution] NOT RUN; no iPhone is available to CI\n",
+        encoding="utf-8",
+    )
+    print(
+        f"[fixture_export] PASS {test_name_full}: DXIL {dxil_validation['bytes']} bytes "
+        f"sha256={dxil_validation['sha256']}; expected-value cases={len(cases)}",
+        flush=True,
+    )
+    return {
+        "fixturePath": fixture_dir.relative_to(output_dir).as_posix(),
+        "manifestPath": manifest_path.relative_to(output_dir).as_posix(),
+        "compilerOutputPath": dxil_path.relative_to(output_dir).as_posix(),
+        "compilerOutputSHA256": dxil_validation["sha256"],
+        "inputSHA256": fixture_manifest["inputSHA256"],
+        "sourceSHA256": source_sha,
+        "valueCases": len(cases),
+        "metalConversion": "NOT RUN",
+        "deviceExecution": "NOT RUN",
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler-dir", type=Path, required=True)
@@ -238,6 +368,12 @@ def main() -> int:
         flush=True,
     )
 
+    try:
+        value_fixture = export_ldexp_fixture(compiler_dir, output_dir, env)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"[fixture_export] FAIL {error}", flush=True)
+        return 9
+
     manifest = {
         "schemaVersion": 1,
         "compiler": "BareMetalVI/baremetal-shader",
@@ -253,12 +389,15 @@ def main() -> int:
         "nativeGpuSource": {
             "cratePath": "crates/baremetal-gpu",
             "files": gpu_source_records,
-            "purpose": "Review pinned GPU value tests and their explicit readback assertions before selecting a fixture",
+            "purpose": "Review pinned GPU value tests and their explicit readback assertions",
         },
+        "shaderLabFixture": value_fixture,
         "syntheticFixtureProvenance": (
-            "Instruction words are embedded in BareMetalVI baremetal-shader's "
-            "synthetic Wave32 test sources; BAREMETAL_DUMP_DXIL captures outputs "
-            "from those tests. No game shader data is used."
+            "The Shader Lab fixture reuses the synthetic GFX10 instruction words "
+            "and expected float32 results from BareMetalVI's pinned "
+            "ldexp_scales_by_an_integer_power_of_two GPU value test. A temporary "
+            "test in the pinned checkout calls the same baremetal-shader emitter "
+            "and writes HostShader.dxil. No game shader data is used."
         ),
         "dxilValidation": "DXBC container bounds and DXIL part checked",
         "dxilOutputs": records,
@@ -271,9 +410,9 @@ def main() -> int:
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     print(f"[dxil_dump] PASS validated {len(records)} compiler-generated DXIL output(s)", flush=True)
-    print("[gpu_value_test] NOT RUN; pinned GPU source exported for fixture selection", flush=True)
+    print("[gpu_value_oracle] NOT RUN by CI; upstream GPU test requires Metal Shader Converter; 8 source-defined cases exported", flush=True)
     print("[metal_conversion] NOT RUN; requires Apple's separately distributed converter", flush=True)
-    print("[device_execution] NOT RUN; requires a compiler-compatible fixture and iPhone", flush=True)
+    print("[device_execution] NOT RUN; requires Apple conversion and an iPhone", flush=True)
     return 0
 
 
