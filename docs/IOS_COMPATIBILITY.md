@@ -12,7 +12,7 @@ The first integration should be a no-game standalone Rust test target built for 
 
 ## Metal converter and runtime
 
-The command-line converter is a macOS build tool. It cannot run as an iOS app process. Apple documents `libmetalirconverter` as the C API and lists iOS support beginning with version 3.1. This is a plausible on-device conversion path, but it is not verified for this project. The next CI proof must link a harmless DXIL fixture against the selected SDK. Device validation must then check converter creation, compilation, library loading, pipeline creation, dispatch, and expected readback independently.
+The command-line converter is a macOS build tool. It cannot run as an iOS app process. Apple documents `libmetalirconverter` as the C API and lists iOS support beginning with version 3.1. This is the project's intended on-device conversion path, but it is not verified for this project. CI should confirm the selected SDK exposes and links the API in the app target; the iPhone run must then create the converter, convert the synthetic DXIL, load the returned library, create a pipeline, dispatch with the shader's real resource ABI, validate readback, and write/reload the persistent device cache.
 
 ## Signing and dynamic code
 

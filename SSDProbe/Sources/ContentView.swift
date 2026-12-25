@@ -106,7 +106,7 @@ struct ContentView: View {
                         runShaderLab()
                     }
                     .disabled(isRunningShaderLab)
-                    Text("Requires a Metal library produced from the bundled synthetic GFX10 fixture by the selected RDNA2 compiler and Apple’s converter. A missing fixture or provenance record is reported as blocked; the native Metal control is never substituted.")
+                    Text("This temporary harness checks a packaged translated library. The target path compiles GFX10 and converts DXIL on iPhone, then stores the result in the device shader cache; those runtime stages are not integrated yet.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

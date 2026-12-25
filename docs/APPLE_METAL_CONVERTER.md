@@ -21,7 +21,7 @@ BareMetalVI GFX10 frontend (not integrated yet)
     -> command buffer dispatch and readback
 ```
 
-For CI, the macOS command-line tool can produce the same general kind of Metal library from a synthetic DXIL fixture. That validates the converter stage for that fixture only. It does not validate GFX10 translation or iPhone execution.
+The project's target is the `libmetalirconverter` C API inside the iOS app. The command-line tool is useful only as an optional host-side comparison; CI-generated `.metallib` files are not the production distribution path. Runtime conversion on iPhone must be measured and verified on device, including failures and memory/thermal cost.
 
 ## Compatibility checks
 
@@ -32,7 +32,7 @@ For CI, the macOS command-line tool can produce the same general kind of Metal l
 
 ## Current status
 
-No converter headers or binary are included. No DXIL fixture exists yet. The workflow must not silently skip conversion: until a fixture and converter installation are wired, it will report the converter stage as not implemented and will not claim a conversion result.
+The iOS runtime converter is not linked yet. The compiler probe has emitted a structurally validated synthetic DXIL fixture. Neither a Mac-runner conversion nor a device conversion has been verified. The app must report converter unavailability as a blocked stage; it must not substitute a prebuilt library while claiming runtime conversion.
 
 ## References
 

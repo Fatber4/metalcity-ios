@@ -46,12 +46,28 @@ conversion, Metal library loading, and iPhone GPU execution remain unverified.
 
 The updated artifact contains the pinned upstream test source and per-test DXIL,
 plus **122** Rust/Cargo files from the pinned `baremetal-gpu` crate. The source
-export passed in CI; the upload contained 209 files and was 1,344,423 bytes.
+export passed in CI; the upload contained 214 files and was 1,351,394 bytes.
 
-Source review identified `native::tests::split_wave_tests::ldexp_scales_by_an_integer_power_of_two` as a compact synthetic compute value test. It builds a seven-word GFX10 instruction sequence, dispatches 64 threads, and asserts eight float32 `ldexp` results, including overflow and underflow. The test only checks lane 0 for each uniform case, so the app fixture oracle records the same expected value for each of the 64 lanes based on uniform root constants. The GPU test's Metal execution is gated on Apple's Metal Shader Converter, so its GPU assertions have not run in this CI workflow.
+The temporary exporter test also passed:
+`native::tests::split_wave_tests::metalcity_export_ldexp_fixture_dxil` (1 passed,
+1,129 filtered). It used BareMetalVI revision
+`36930a80903423245552408fea77ebf63c233739` and the same translation helper as
+`ldexp_scales_by_an_integer_power_of_two`. CI emitted and container-validated
+`shader-lab-fixture/ShaderLabFixture.dxil` (2,748 bytes, SHA-256
+`d974eaa44e33bd58db62878ef220b0981d19eab7c44571ebfa23b702cb035387`) from the
+28-byte synthetic GFX10 input (SHA-256
+`e5ae48fb87de34e163d8f89f0a42fe507e94bf3891c73157a48d45ef6db526f9`). The
+DXIL container includes `SFI0`, `ISG1`, `OSG1`, `PSV0`, `HASH`, and `DXIL` parts.
+The fixture manifest carries eight source-defined `ldexp` cases and the
+64-thread dispatch/root-constant description.
 
-A local workflow-script change now appends a temporary test to the pinned checkout, calls the same BareMetalVI translation helper, and writes that exact shader's `HostShader.dxil`. It packages the raw synthetic instruction words, root-constant/dispatch metadata, the eight expected values, hashes, and an export log. This is **CONFIGURED**, not yet CI verified. The step does not run Apple's converter or claim Metal/device execution.
-
+This is **CI VERIFIED** for synthetic fixture DXIL generation by the pinned
+BareMetalVI helper and structural container validation. Decode and IR are
+reported as completed inside that helper, without separate stage artifacts. The
+upstream GPU readback oracle did not run: it requires Apple's converter. Apple
+conversion, Metal library loading, iPhone dispatch, and persistent on-device
+cache write/read remain unverified. This CI-generated DXIL is a synthetic test
+artifact, not a production library to ship in the IPA.
 ## What this proves
 
 If the job succeeds, it proves that the pinned upstream synthetic shader tests
@@ -78,17 +94,17 @@ therefore not yet a valid Shader Lab correctness fixture. The other mapped
 Wave32 tests likewise exercise lowering and emission properties; do not treat
 their passing Rust assertions as GPU result validation.
 
-Run the updated probe and inspect the new `shader-lab-fixture` artifact. Confirm
-the temporary exporter test produces a DXIL container and that its fixture
-manifest hashes the emitted bytes and records the exact pinned source revision.
-Then adapt Shader Lab's app-side dispatch to this shader's root constants and
-output root descriptor; the current affine input/output-buffer harness does not
-match this shader's resource ABI. Conversion requires Apple's Metal Shader
-Converter, which is not installed by the current workflow. After a conversion
-path produces a Metal library, install the diagnostic IPA and compare all
-64 outputs for each case on iPhone. The upstream [native host GPU
+The fixture export and hash checks are now CI verified. Next, build the selected
+GFX10 frontend for iOS ARM64 and link Apple's `libmetalirconverter` API into the
+iPhone app. Replace the temporary packaged-library test with an on-device path
+that consumes the synthetic GFX10 input, generates DXIL, converts it in-process,
+loads the returned library, binds the fixture's root constants/output descriptor,
+validates all 64 results for each case, and persists/reloads the converted
+library in the device cache. Apple's converter is documented as offering the C
+API on iOS beginning with version 3.1; SDK/link availability and A19 execution
+still require validation. The upstream [native host GPU
 documentation](https://github.com/BareMetalVI/BareMetalVI/blob/main/docs/native-host-gpu.md)
-provides context for the GPU-test path. [Apple documents](https://developer.apple.com/metal/shader-converter/)
+provides context for the test path. [Apple documents](https://developer.apple.com/metal/shader-converter/)
 the converter as a CLI and a C library, with library support on iOS starting
 at converter 3.1; its CLI is a separate download. Verify which supported
 delivery path can be used by this project, then add conversion validation. The
