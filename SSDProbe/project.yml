@@ -10,8 +10,8 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-    resources:
       - path: Resources/ShaderLab
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.metalcity.ssdprobe

@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Dispatch
 import Metal
 
 /// Device half of Shader Lab. It accepts only the build-time artifact emitted
@@ -121,7 +122,7 @@ enum ShaderLabDiagnostic {
             let dataToLoad = cachedBefore ?? libraryData
             let source = cachedBefore == nil ? "bundled compiler output" : "persistent cache hit"
             lines[5] = "6 Metal library loading: loading \(source), \(dataToLoad.count) bytes."
-            let library = try device.makeLibrary(data: dataToLoad)
+            let library = try makeLibrary(device: device, bytes: dataToLoad)
             guard let function = library.makeFunction(name: manifest.entryPoint) else { throw LabError.entryPointMissing(manifest.entryPoint) }
             let pipeline = try device.makeComputePipelineState(function: function)
             lines[5] = "6 Metal library loading: PASS — library and \(manifest.entryPoint) pipeline loaded on \(device.name)."
@@ -143,7 +144,7 @@ enum ShaderLabDiagnostic {
             guard let cachedAgain = try await cache.lookup(key: key, kind: .translatedMetalLibrary) else {
                 throw LabError.cacheMissAfterWrite
             }
-            let cachedLibrary = try device.makeLibrary(data: cachedAgain)
+            let cachedLibrary = try makeLibrary(device: device, bytes: cachedAgain)
             guard let cachedFunction = cachedLibrary.makeFunction(name: manifest.entryPoint) else { throw LabError.entryPointMissing(manifest.entryPoint) }
             let cachedPipeline = try device.makeComputePipelineState(function: cachedFunction)
             _ = try dispatch(device: device, pipeline: cachedPipeline, count: manifest.elementCount, multiplier: manifest.multiplier, addend: manifest.addend)
@@ -185,6 +186,11 @@ enum ShaderLabDiagnostic {
 
     private static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func makeLibrary(device: MTLDevice, bytes: Data) throws -> MTLLibrary {
+        let dispatchData = bytes.withUnsafeBytes { DispatchData(bytes: $0) }
+        return try device.makeLibrary(data: dispatchData)
     }
 
     private enum LabError: LocalizedError {
