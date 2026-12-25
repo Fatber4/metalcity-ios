@@ -85,7 +85,7 @@ struct ContentView: View {
                     Text(streamSummary)
                         .font(.subheadline)
                         .textSelection(.enabled)
-                    Text("The quick test keeps its 256 MiB SSD rolling cache and Metal clear loop. The 5-minute mixed test targets up to 5 GiB total: about 80% SSD-backed CPU cache and 20% Metal buffers, while reserving about 1 GiB of current app-limit headroom. A small compute shader repeatedly updates a buffer. Allocation is staged and can stop early if headroom gets low.")
+                    Text("The quick test keeps its 256 MiB SSD rolling cache and Metal clear loop. The 5-minute mixed test targets up to 5 GiB total: about 80% SSD-backed CPU cache and 20% Metal buffers. It logs compute dispatches, sampled minimum headroom, and thermal state, and stops if two consecutive one-second samples fall below 1 GiB headroom.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -236,29 +236,31 @@ struct ContentView: View {
                 
                 status = "Starting \(Int(streamSeconds))-second SSD stream test…"
                 log("Starting \(Int(streamSeconds))-second SSD stream with the Metal clear loop active")
-                currentStage = "sustained SSD stream"
+                currentStage = mixedMemory ? "sustained SSD + Metal memory test" : "sustained SSD stream"
                 streamBytes = 0
                 lastMemoryLogBytes = 0
                 let availableAtStart = Int64(MemorySnapshot.current().availableBytes)
                 let requestedCacheBytes: Int64 = streamSeconds >= 300 ? 5 * 1024 * 1024 * 1024 : 256 * 1024 * 1024
                 let safetyReserve: Int64 = 1024 * 1024 * 1024
-                let totalLimitBytes = min(requestedCacheBytes, max(0, availableAtStart - safetyReserve))
+                let planningMargin: Int64 = 128 * 1024 * 1024
+                let totalLimitBytes = min(requestedCacheBytes, max(0, availableAtStart - safetyReserve - (mixedMemory ? planningMargin : 0)))
                 let cacheLimitBytes = mixedMemory ? totalLimitBytes * 4 / 5 : totalLimitBytes
                 let metalLimitBytes = mixedMemory ? totalLimitBytes - cacheLimitBytes : 0
                 guard cacheLimitBytes >= 1024 * 1024 else { throw ProbeError.insufficientMemoryHeadroom }
-                log("Memory target: CPU SSD cache \(ByteCountFormatter.string(fromByteCount: cacheLimitBytes, countStyle: .memory)), Metal buffers \(ByteCountFormatter.string(fromByteCount: metalLimitBytes, countStyle: .memory)); reserving at least 1 GiB app-limit headroom")
+                let startHeadroom = ByteCountFormatter.string(fromByteCount: availableAtStart, countStyle: .memory)
+                log("Memory target: CPU SSD cache \(ByteCountFormatter.string(fromByteCount: cacheLimitBytes, countStyle: .memory)), Metal buffers \(ByteCountFormatter.string(fromByteCount: metalLimitBytes, countStyle: .memory)); starting headroom \(startHeadroom), thermal \(ThermalDiagnostics.label(ProcessInfo.processInfo.thermalState)); target includes a 128 MiB planning margin; mixed test stops after two one-second samples below 1 GiB headroom")
                 isStreamingTest = true
                 defer { isStreamingTest = false }
                 let streamResult = try await Task.detached(priority: .userInitiated) {
-                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024, cacheLimitBytes: cacheLimitBytes, metalLimitBytes: metalLimitBytes) { bytes in
+                    try Self.streamForDuration(fileURL, seconds: streamSeconds, chunkSize: 1024 * 1024, cacheLimitBytes: cacheLimitBytes, metalLimitBytes: metalLimitBytes) { progress in
                         DispatchQueue.main.async {
-                            streamBytes = bytes
-                            if bytes - lastMemoryLogBytes >= 256 * 1024 * 1024 {
-                                lastMemoryLogBytes = bytes
-                                let memory = MemorySnapshot.current()
-                                let footprint = memory.footprintBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) } ?? "unavailable"
-                                let headroom = ByteCountFormatter.string(fromByteCount: Int64(memory.availableBytes), countStyle: .memory)
-                                log("Streaming memory: footprint \(footprint), app-limit headroom \(headroom)")
+                            streamBytes = progress.bytes
+                            if progress.bytes - lastMemoryLogBytes >= 256 * 1024 * 1024 {
+                                lastMemoryLogBytes = progress.bytes
+                                let footprint = progress.footprintBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .memory) } ?? "unavailable"
+                                let headroom = ByteCountFormatter.string(fromByteCount: progress.availableBytes, countStyle: .memory)
+                                let minimum = ByteCountFormatter.string(fromByteCount: progress.minimumAvailableBytes, countStyle: .memory)
+                                log("Streaming diagnostics: footprint \(footprint), headroom \(headroom), minimum sampled headroom \(minimum), compute passes \(progress.computePasses) (\(String(format: "%.1f", progress.computeMilliseconds)) ms), thermal \(progress.thermalState), peak thermal \(progress.peakThermalState)")
                             }
                         }
                     }
@@ -267,15 +269,21 @@ struct ContentView: View {
                 let streamMiB = Double(streamResult.bytes) / 1_048_576
                 let streamRate = streamMiB / streamResult.seconds
                 let metalMiB = Double(streamResult.metalBytes) / 1_048_576
-                streamSummary = "Random-streamed \(String(format: "%.1f", streamMiB)) MiB in \(String(format: "%.1f", streamResult.seconds)) s (\(String(format: "%.1f", streamRate)) MiB/s); CPU cache \(String(format: "%.0f", cacheMiB)) MiB, Metal buffers \(String(format: "%.0f", metalMiB)) MiB, \(streamResult.replacements) replacements; clear loop \(String(format: "%.1f", renderFPS)) FPS."
-                log("Random SSD stream completed: \(String(format: "%.1f", streamMiB)) MiB, CPU cache \(String(format: "%.0f", cacheMiB)) MiB, Metal buffers \(String(format: "%.0f", metalMiB)) MiB, \(streamResult.replacements) replacements, \(String(format: "%.1f", streamRate)) MiB/s, clear loop \(String(format: "%.1f", renderFPS)) FPS")
-                status = "SSD stream test finished without an early read error. No app-container copy was made."
+                let minHeadroom = ByteCountFormatter.string(fromByteCount: streamResult.minimumAvailableBytes, countStyle: .memory)
+                streamSummary = "Random-streamed \(String(format: "%.1f", streamMiB)) MiB in \(String(format: "%.1f", streamResult.seconds)) s (\(String(format: "%.1f", streamRate)) MiB/s); CPU cache \(String(format: "%.0f", cacheMiB)) MiB, Metal buffers \(String(format: "%.0f", metalMiB)) MiB, \(streamResult.replacements) replacements; compute \(streamResult.computePasses) passes / \(String(format: "%.1f", streamResult.computeMilliseconds)) ms, minimum sampled headroom \(minHeadroom), peak thermal \(streamResult.peakThermalState), clear loop \(String(format: "%.1f", renderFPS)) FPS."
+                log("Random SSD stream completed: \(String(format: "%.1f", streamMiB)) MiB, CPU cache \(String(format: "%.0f", cacheMiB)) MiB, Metal buffers \(String(format: "%.0f", metalMiB)) MiB, \(streamResult.replacements) replacements, compute \(streamResult.computePasses) passes / \(String(format: "%.1f", streamResult.computeMilliseconds)) ms, minimum sampled headroom \(minHeadroom), peak thermal \(streamResult.peakThermalState), \(String(format: "%.1f", streamRate)) MiB/s, clear loop \(String(format: "%.1f", renderFPS)) FPS")
+                status = "Memory and SSD stream test completed. No app-container copy was made."
             } catch {
                 randomReadSummary = "Failed: \(error.localizedDescription)"
                 let memory = MemorySnapshot.current()
                 let footprint = memory.footprintBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) } ?? "unavailable"
                 let headroom = ByteCountFormatter.string(fromByteCount: Int64(memory.availableBytes), countStyle: .memory)
                 log("Memory at failure: footprint \(footprint), app-limit headroom \(headroom)")
+                log("Thermal state at failure: \(ThermalDiagnostics.label(ProcessInfo.processInfo.thermalState))")
+                if let reserveError = error as? StreamHeadroomError {
+                    let minimum = ByteCountFormatter.string(fromByteCount: Int64(reserveError.minimumHeadroomBytes), countStyle: .memory)
+                    log("Headroom guard: minimum sampled headroom \(minimum), compute \(reserveError.computePasses) passes / \(String(format: "%.1f", reserveError.computeMilliseconds)) ms, peak thermal \(reserveError.thermalState)")
+                }
                 log("Probe failed during \(currentStage): \(error.localizedDescription)")
                 status = "Test stopped during \(currentStage): \(error.localizedDescription)"
             }
@@ -337,8 +345,8 @@ struct ContentView: View {
         chunkSize: Int,
         cacheLimitBytes: Int64,
         metalLimitBytes: Int64,
-        progress: @escaping @Sendable (Int64) -> Void
-    ) throws -> (bytes: Int64, seconds: TimeInterval, cacheBytes: Int64, metalBytes: Int64, replacements: Int) {
+        progress: @escaping @Sendable (StreamProgress) -> Void
+    ) throws -> StreamResult {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         let fileSize = Int64(values.fileSize ?? 0)
         guard fileSize > 0 else { throw ProbeError.noReadableFile }
@@ -363,7 +371,14 @@ struct ContentView: View {
         let start = clock.now
         let deadline = start.advanced(by: .seconds(Int64(seconds)))
         var total: Int64 = 0
-        var lastProgress = start
+        var lastSample = start
+        var minimumAvailableBytes = min(MemorySnapshot.current().availableBytes, metalStress?.minimumAvailableBytes ?? UInt64.max)
+        var computePasses = 0
+        var computeMilliseconds = 0.0
+        var peakThermalState = ThermalDiagnostics.label(ProcessInfo.processInfo.thermalState)
+        var peakThermalRank = ThermalDiagnostics.rank(ProcessInfo.processInfo.thermalState)
+        var samplesBelowReserve = 0
+        let minimumHeadroomBytes: UInt64 = 1024 * 1024 * 1024
 
         while clock.now < deadline {
             try Task.checkCancellation()
@@ -379,18 +394,78 @@ struct ContentView: View {
             cache[cacheIndex] = chunk
             cacheIndex = (cacheIndex + 1) % cache.count
             if let metalStress, total % (64 * 1024 * 1024) < Int64(actualChunkSize) {
+                let computeStart = ContinuousClock.now
                 try metalStress.runComputePass()
+                let computeDuration = computeStart.duration(to: ContinuousClock.now)
+                let computeSeconds = Double(computeDuration.components.seconds) + Double(computeDuration.components.attoseconds) / 1e18
+                computeMilliseconds += computeSeconds * 1000
+                computePasses += 1
             }
             let now = clock.now
-            if lastProgress.duration(to: now) >= .milliseconds(500) {
-                progress(total)
-                lastProgress = now
+            if lastSample.duration(to: now) >= .seconds(1) {
+                let memory = MemorySnapshot.current()
+                minimumAvailableBytes = min(minimumAvailableBytes, memory.availableBytes)
+                let thermal = ProcessInfo.processInfo.thermalState
+                let thermalRank = ThermalDiagnostics.rank(thermal)
+                if thermalRank > peakThermalRank {
+                    peakThermalRank = thermalRank
+                    peakThermalState = ThermalDiagnostics.label(thermal)
+                }
+                progress(StreamProgress(
+                    bytes: total,
+                    footprintBytes: memory.footprintBytes.map { Int64($0) },
+                    availableBytes: Int64(memory.availableBytes),
+                    minimumAvailableBytes: Int64(minimumAvailableBytes),
+                    computePasses: computePasses,
+                    computeMilliseconds: computeMilliseconds,
+                    thermalState: ThermalDiagnostics.label(thermal),
+                    peakThermalState: peakThermalState
+                ))
+                if metalStress != nil && memory.availableBytes < minimumHeadroomBytes {
+                    samplesBelowReserve += 1
+                } else {
+                    samplesBelowReserve = 0
+                }
+                lastSample = now
+                if samplesBelowReserve >= 2 {
+                    throw StreamHeadroomError(
+                        minimumHeadroomBytes: minimumAvailableBytes,
+                        computePasses: computePasses,
+                        computeMilliseconds: computeMilliseconds,
+                        thermalState: peakThermalState
+                    )
+                }
             }
+        }
+
+        let finalMemory = MemorySnapshot.current()
+        minimumAvailableBytes = min(minimumAvailableBytes, finalMemory.availableBytes)
+        let finalThermal = ProcessInfo.processInfo.thermalState
+        if ThermalDiagnostics.rank(finalThermal) > peakThermalRank {
+            peakThermalState = ThermalDiagnostics.label(finalThermal)
+        }
+        if metalStress != nil && finalMemory.availableBytes < minimumHeadroomBytes {
+            throw StreamHeadroomError(
+                minimumHeadroomBytes: minimumAvailableBytes,
+                computePasses: computePasses,
+                computeMilliseconds: computeMilliseconds,
+                thermalState: peakThermalState
+            )
         }
 
         let duration = start.duration(to: clock.now)
         let elapsed = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
-        return (total, max(elapsed, 0.001), cacheBytes, metalStress?.allocatedBytes ?? 0, replacements)
+        return StreamResult(
+            bytes: total,
+            seconds: max(elapsed, 0.001),
+            cacheBytes: cacheBytes,
+            metalBytes: metalStress?.allocatedBytes ?? 0,
+            replacements: replacements,
+            computePasses: computePasses,
+            computeMilliseconds: computeMilliseconds,
+            minimumAvailableBytes: Int64(minimumAvailableBytes),
+            peakThermalState: peakThermalState
+        )
     }
 
     nonisolated private static func readRandomly(
@@ -457,6 +532,62 @@ struct ContentView: View {
     }
 }
 
+private struct StreamProgress: Sendable {
+    let bytes: Int64
+    let footprintBytes: Int64?
+    let availableBytes: Int64
+    let minimumAvailableBytes: Int64
+    let computePasses: Int
+    let computeMilliseconds: Double
+    let thermalState: String
+    let peakThermalState: String
+}
+
+private struct StreamResult: Sendable {
+    let bytes: Int64
+    let seconds: TimeInterval
+    let cacheBytes: Int64
+    let metalBytes: Int64
+    let replacements: Int
+    let computePasses: Int
+    let computeMilliseconds: Double
+    let minimumAvailableBytes: Int64
+    let peakThermalState: String
+}
+
+private struct StreamHeadroomError: LocalizedError {
+    let minimumHeadroomBytes: UInt64
+    let computePasses: Int
+    let computeMilliseconds: Double
+    let thermalState: String
+
+    var errorDescription: String? {
+        "The mixed test stopped after app-limit headroom stayed below 1 GiB for two consecutive samples."
+    }
+}
+
+private enum ThermalDiagnostics {
+    static func label(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
+    }
+
+    static func rank(_ state: ProcessInfo.ThermalState) -> Int {
+        switch state {
+        case .nominal: return 0
+        case .fair: return 1
+        case .serious: return 2
+        case .critical: return 3
+        @unknown default: return -1
+        }
+    }
+}
+
 private final class MetalMemoryStress {
     private static let allocationChunkBytes = 32 * 1024 * 1024
     private let buffers: [MTLBuffer]
@@ -464,6 +595,7 @@ private final class MetalMemoryStress {
     private let commandQueue: MTLCommandQueue
     private let activeBuffer: MTLBuffer
     let allocatedBytes: Int64
+    let minimumAvailableBytes: UInt64
 
     init(targetBytes: Int64, minimumHeadroomBytes: UInt64) throws {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -484,8 +616,10 @@ private final class MetalMemoryStress {
         let pipeline = try device.makeComputePipelineState(function: function)
         var allocated: [MTLBuffer] = []
         var remaining = targetBytes
+        var minimumAvailable = UInt64.max
         while remaining > 0 {
             let memory = MemorySnapshot.current()
+            minimumAvailable = min(minimumAvailable, memory.availableBytes)
             guard memory.availableBytes > minimumHeadroomBytes else {
                 throw MetalMemoryError.headroomReached
             }
@@ -495,6 +629,7 @@ private final class MetalMemoryStress {
             }
             memset(buffer.contents(), 0, length)
             allocated.append(buffer)
+            minimumAvailable = min(minimumAvailable, MemorySnapshot.current().availableBytes)
             remaining -= Int64(length)
         }
         guard let activeBuffer = allocated.first else { throw MetalMemoryError.allocationFailed }
@@ -503,6 +638,7 @@ private final class MetalMemoryStress {
         self.commandQueue = commandQueue
         self.activeBuffer = activeBuffer
         self.allocatedBytes = targetBytes
+        self.minimumAvailableBytes = minimumAvailable
     }
 
     func runComputePass() throws {
