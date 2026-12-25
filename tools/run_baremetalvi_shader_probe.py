@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 from datetime import datetime, timezone
+import re
 
 
 def sha256(path: Path) -> str:
@@ -47,6 +48,25 @@ def validate_dxbc(path: Path) -> dict[str, object]:
     return {"bytes": len(data), "parts": parts, "sha256": sha256(path)}
 
 
+def run_logged(command: list[str], cwd: Path, env: dict[str, str], log_path: Path) -> int:
+    with log_path.open("w", encoding="utf-8", newline="\n") as log:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert process.stdout is not None
+        for line in process.stdout:
+            print(line, end="")
+            log.write(line)
+        return process.wait()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler-dir", type=Path, required=True)
@@ -64,22 +84,7 @@ def main() -> int:
     command = ["cargo", "test", "--locked", "-p", "baremetal-shader", "--", "--nocapture"]
     print("[compiler_test] RUN " + " ".join(command), flush=True)
     print(f"[compiler_test] BAREMETAL_DUMP_DXIL={dump_dir}", flush=True)
-    with log_path.open("w", encoding="utf-8", newline="\n") as log:
-        process = subprocess.Popen(
-            command,
-            cwd=compiler_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        assert process.stdout is not None
-        for line in process.stdout:
-            print(line, end="")
-            log.write(line)
-        result = process.wait()
+    result = run_logged(command, compiler_dir, env, log_path)
     if result:
         print(f"[compiler_test] FAIL exit={result}", flush=True)
         return result
@@ -104,6 +109,84 @@ def main() -> int:
         print(f"[dxil_validation] FAIL {error}", flush=True)
         return 3
 
+    list_command = [
+        "cargo", "test", "--locked", "-p", "baremetal-shader", "--lib",
+        "emit::wave32_tests::", "--", "--list",
+    ]
+    listed = subprocess.run(
+        list_command,
+        cwd=compiler_dir,
+        env=env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    list_log = output_dir / "baremetalvi-wave32-test-list.log"
+    list_log.write_text(listed.stdout, encoding="utf-8")
+    print(listed.stdout, end="", flush=True)
+    if listed.returncode:
+        print(f"[test_mapping] FAIL list command exit={listed.returncode}", flush=True)
+        return listed.returncode
+    test_names = re.findall(r"^(emit::wave32_tests::\S+): test$", listed.stdout, re.MULTILINE)
+    if not test_names:
+        print("[test_mapping] FAIL no Wave32 unit tests were listed", flush=True)
+        return 4
+
+    mapped_tests = []
+    mapped_shas: set[str] = set()
+    for test_name in test_names:
+        safe_name = test_name.replace("::", "__")
+        test_dir = output_dir / "isolated-tests" / safe_name
+        test_dump = test_dir / "dxil"
+        test_dump.mkdir(parents=True, exist_ok=True)
+        test_env = env.copy()
+        test_env["BAREMETAL_DUMP_DXIL"] = str(test_dump)
+        test_command = [
+            "cargo", "test", "--locked", "-p", "baremetal-shader", "--lib",
+            test_name, "--", "--exact", "--nocapture",
+        ]
+        print(f"[test_mapping] RUN {test_name}", flush=True)
+        test_log = test_dir / "test.log"
+        test_result = run_logged(test_command, compiler_dir, test_env, test_log)
+        if test_result:
+            print(f"[test_mapping] FAIL {test_name} exit={test_result}", flush=True)
+            return test_result
+        result_match = re.search(
+            r"test result: ok\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored;",
+            test_log.read_text(encoding="utf-8"),
+        )
+        if result_match is None or sum(map(int, result_match.groups())) != 1:
+            print(f"[test_mapping] FAIL exact-test result not confirmed: {test_name}", flush=True)
+            return 5
+        test_outputs = []
+        for path in sorted(p for p in test_dump.rglob("*") if p.is_file()):
+            try:
+                details = validate_dxbc(path)
+            except (OSError, ValueError, struct.error) as error:
+                print(f"[test_mapping] FAIL {test_name}: {error}", flush=True)
+                return 3
+            mapped_shas.add(str(details["sha256"]))
+            test_outputs.append({
+                "path": path.relative_to(output_dir).as_posix(),
+                **details,
+            })
+        mapped_tests.append({"test": test_name, "outputs": test_outputs})
+        print(f"[test_mapping] PASS {test_name}: {len(test_outputs)} DXIL output(s)", flush=True)
+
+    aggregate_shas = {str(record["sha256"]) for record in records}
+    missing_mappings = aggregate_shas - mapped_shas
+    if missing_mappings:
+        print(
+            f"[test_mapping] FAIL {len(missing_mappings)} aggregate DXIL output(s) "
+            "were not reproduced by an isolated Wave32 test",
+            flush=True,
+        )
+        return 6
+    print(f"[test_mapping] PASS mapped outputs through {len(mapped_tests)} isolated tests", flush=True)
+
     manifest = {
         "schemaVersion": 1,
         "compiler": "BareMetalVI/baremetal-shader",
@@ -118,6 +201,7 @@ def main() -> int:
         ),
         "dxilValidation": "DXBC container bounds and DXIL part checked",
         "dxilOutputs": records,
+        "isolatedWave32Tests": mapped_tests,
         "metalConversion": "NOT RUN: Apple Metal Shader Converter is not installed by this workflow",
         "deviceExecution": "NOT RUN",
         "createdUTC": datetime.now(timezone.utc).isoformat(),
