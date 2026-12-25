@@ -48,7 +48,7 @@ DXC compiles HLSL to DXIL and SPIR-V. It is not a GFX10 machine-code decoder. Th
 
 ## Integration gates
 
-1. Run the new macOS-hosted [RDNA2 Compiler Probe](../.github/workflows/rdna2-compiler-probe.yml); inspect the actual compiler test log and dumped DXIL artifacts. This workflow is configured, not yet CI verified.
+1. Run the new macOS-hosted [RDNA2 Compiler Probe](../.github/workflows/rdna2-compiler-probe.yml); inspect the actual compiler test log and dumped DXIL artifacts. This workflow is CI verified for pinned synthetic tests, DXIL structural validation, per-test output mapping, and source inclusion. It does not run Apple's converter or a GPU correctness test; see the probe report for the current gate.
 2. Map one emitted DXIL file to its exact upstream synthetic instruction test and export the instruction words, stage metadata, and known semantics as a deterministic fixture. The current dump has not yet passed that provenance/semantics gate.
 3. Audit every transitive crate and build script for the pinned upstream revision under the project's GPL-3.0-only license.
 4. Build the isolated shader crate for macOS ARM64 and iOS ARM64. The external macOS host test does not prove compiler crate iOS compatibility.

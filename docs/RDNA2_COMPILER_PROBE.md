@@ -31,7 +31,9 @@ The provided GitHub Actions artifacts record BareMetalVI commit
 `sweep` example reported **9 passed, 0 failed**. The probe found **31 emitted
 DXIL containers**, each with the expected DXIL part and valid bounds. The
 updated run reran all **20 Wave32 tests separately** and mapped all 31 outputs
-to their producing tests.
+to their producing tests. It included the pinned `wave32_tests.rs` source, and
+the workflow source audit passed with SHA-256
+`ff57b0fe57caf413f83dc6681c13e6f58f10d70ef9399f4ba9688f282b7116b8`.
 
 This is **CI VERIFIED** for running the pinned synthetic compiler tests,
 emitting structurally valid DXIL, and associating each emitted file with its
@@ -42,10 +44,10 @@ upstream test. The next candidate for source and semantics review is
 mapping does not itself establish that shader's expected output. Apple
 conversion, Metal library loading, and iPhone GPU execution remain unverified.
 
-The next probe revision also copies the pinned upstream `wave32_tests.rs` into
-the artifact and records its SHA-256, so the mapped test implementation can be
-reviewed with the DXIL. This artifact addition is implemented but has not yet
-been CI verified.
+The artifact contains the pinned upstream test source and per-test DXIL. The
+artifact upload completed successfully (87 files, 157,870 bytes). This records
+the compiler structural test outputs; it does not mean a translated shader has
+run on Metal.
 
 ## What this proves
 
@@ -66,9 +68,20 @@ existence of this workflow.
 
 ## Next gate
 
-Inspect the candidate test source and establish its input words, dispatch shape,
-resources, and expected output. Add a deterministic fixture export from that
-test before connecting output to Shader Lab. [Apple documents](https://developer.apple.com/metal/shader-converter/)
+The source audit shows that `operations_inside_32_lanes_stay_native` checks
+lowering metadata (`wave_size`, barriers, and exchanges). It does not assert
+per-lane output values or define a dispatch/readback contract. Its DXIL is
+therefore not yet a valid Shader Lab correctness fixture. The other mapped
+Wave32 tests likewise exercise lowering and emission properties; do not treat
+their passing Rust assertions as GPU result validation.
+
+Next, add or select a compiler-owned GPU value test that has synthetic input
+words, explicit resource bindings and dispatch dimensions, and expected
+readback values. BareMetalVI documents GPU value tests in `baremetal-gpu`; for
+example, its native host GPU documentation describes tests that compare Metal
+readbacks with expected values. Check that the selected test exists at the
+pinned compiler revision and export its exact synthetic fixture and oracle.
+Only then connect the generated DXIL to the app harness. [Apple documents](https://developer.apple.com/metal/shader-converter/)
 the converter as a CLI and a C library, with library support on iOS starting
 at converter 3.1; its CLI is a separate download. Verify which supported
 delivery path can be used by this project, then add conversion validation. The
