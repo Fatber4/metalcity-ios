@@ -2,7 +2,7 @@ name: BareMetalVI AOT Subsystem CI
 
 on:
   push:
-    branches: [feature/baremetalvi-aot, feature/aot-runtime-abi, feature/aot-cross-module]
+    branches: [feature/baremetalvi-aot, feature/aot-runtime-abi, feature/aot-cross-module, feature/xbox-system-api-bridge]
   pull_request:
     paths:
       - "tools/windows/**"
@@ -72,6 +72,9 @@ jobs:
       - name: Lift and compare both PE modules, then inspect the unsigned ARM64 framework
         run: |
           .\tools\windows\build-aot-multimodule.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+      - name: Build and verify synthetic system API probe
+        run: |
+          .\tools\windows\build-system-api-test.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -86,6 +89,17 @@ jobs:
             build/windows-aot-runtime/aot-runtime-guest.dll
             build/windows-aot-runtime/aot-runtime-guest-disassembly.txt
             build/windows-aot-runtime/aot-runtime-macho.txt
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: system-api-windows-evidence
+          path: |
+            aot-windows-ci.log
+            build/windows-system-api/system-api-build.log
+            build/windows-system-api/system-api-build-manifest.json
+            build/windows-system-api/system-api-macho.txt
+            build/windows-system-api/system-guest-inspection.txt
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: always()

@@ -91,6 +91,10 @@ ABI v2 supports this fixture's PE layout, three relocations, two leaf targets an
 
 ## ABI v3 cross-module fixture
 
+**CI VERIFIED.** Run 51861859625 passed 28 Windows recompiler tests, 21 Python tests and 23 macOS simulator tests. The generic iOS build succeeded. Both modules lifted without stubs and eight native comparisons and nine rejection cases passed.
+
+**DEVICE VERIFIED.** On the iPhone 17 running iOS 27.3, the signed framework loaded in 16.352 ms. The two-module diagnostic passed 10/10. Each image had one DIR64 relocation. The guest resolved the DLL export at 0x20001000, completed two calls and returns, read DLL-owned data twice, and produced 38, 131 and 167. All nine rejection cases passed. Execution took 0.143 ms and the full diagnostic took 20.474 ms. Footprint was 25.7 MB and sampled headroom was 3.27 GB before and after. The PE and unsigned framework hashes matched the Windows manifest. [CI run](https://github.com/Fatber4/metalcity-ios/actions/runs/51861859625)
+
 **WINDOWS VERIFIED.** BareMetalVI independently lifted one function from each synthetic PE with zero stubs. Eight seed cases matched native x86-64 execution and independent arithmetic. Nine dependency rejections and the invalid-argument tests passed. Windows linked and validated a 99,808-byte unsigned iOS ARM64 framework and packaged it into an earlier generic IPA for an archive test. The app containing the new diagnostic still requires the branch's CI build and a signed iPhone run.
 
 `game.exe` imports `engine.dll!engine_transform` through two actual RIP-relative IAT calls. The engine computes `3 * input + 17` with 32-bit wraparound, reading 17 through its own relocated pointer. The caller passes the first result back into the engine, then adds its own relocated constant 29 and the saved seed. The build compares the caller with a native Windows DLL linked from the same caller object and the original engine DLL. It lifts the actual EXE and DLL separately. The pinned lifter rejected the original 32-bit addressing form of `LEA` in the engine, so the fixture uses an immediate `IMUL` for the same arithmetic.

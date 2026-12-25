@@ -2,6 +2,8 @@
 
 MetalCity iOS source is licensed under GPL-3.0-only; see [`LICENSE`](LICENSE) and preserve third-party notices.
 
+The [synthetic system API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) exercises bounded memory, handles and in-memory resource operations through a recompiled guest.
+
 MetalCity aims to become a reusable Xbox Series X|S compatibility runtime. It initially targets newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary development and testing device. Future development may extend support to additional iPhones and Apple Silicon Macs through a shared Metal-based runtime.
 
 iOS determines available process memory dynamically. The base iPhone 17 showed approximately 6 GB of process headroom under tested conditions. Runtime budgets should adapt to measured headroom and Metal capabilities, allowing larger caches, texture residency and streaming budgets where appropriate. Platform compatibility requires device and OS testing.
@@ -14,7 +16,7 @@ The current storage goal is to read large game data directly from an external SS
 
 [SSD Probe](SSDProbe/README.md) measures in-place external SSD reads and mixed CPU and Metal workloads. On the base iPhone 17, the Windows-built ARM64 control passed 5/5 and the first BareMetalVI-recompiled x86-64 fixture passed 6/6. The second signed iPhone fixture passed 8/8 with PE DIR64 relocations, bounded indirect calls and a typed import. Windows also validated the second fixture against 24 native x86-64 executions. [Windows-to-iOS toolchain](docs/WINDOWS_AOT_TOOLCHAIN.md) · [BareMetalVI AOT runtime](docs/BAREMETALVI_AOT.md)
 
-The ABI v3 fixture recompiles `game.exe` and `engine.dll` separately and resolves a named import between them. The Windows comparison passed, and signed iPhone execution is pending. [Cross-module build and test](docs/BAREMETALVI_AOT.md#abi-v3-cross-module-fixture)
+The ABI v3 fixture recompiles `game.exe` and `engine.dll` separately and resolves a named import between them. Windows passed eight native comparisons and the signed iPhone 17 diagnostic passed 10/10 on iOS 27.3. [Cross-module build and test](docs/BAREMETALVI_AOT.md#abi-v3-cross-module-fixture)
 
 The probe is a storage and memory experiment. Its current hardware results are from the iPhone 17 reference test device; they do not establish compatibility across later iPhone models or prove that a console game, its assets, or its shaders can run on iPhone. See [Project Summary](PROJECT_SUMMARY.md) for the current project shortlist, goals, constraints, and feasibility risks.
 

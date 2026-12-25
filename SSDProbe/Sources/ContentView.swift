@@ -31,6 +31,8 @@ struct ContentView: View {
     @State private var isRunningAOTRuntime = false
     @State private var aotMultiModuleReport = "Not run yet"
     @State private var isRunningAOTMultiModule = false
+    @State private var systemAPIReport = "Not run yet"
+    @State private var isRunningSystemAPI = false
     @State private var metalShaderSummary = "Not run yet"
     @State private var isRunningMetalShaderProbe = false
     @State private var shaderLabSummary = "Not run yet"
@@ -186,6 +188,21 @@ struct ContentView: View {
                     }
                     .disabled(isRunningCPUFramework)
                     Text(aotMultiModuleReport)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningSystemAPI ? "Running…" : "Run system API bridge test") {
+                        isRunningSystemAPI = true
+                        Task {
+                            let report = await Task.detached(priority: .userInitiated) {
+                                SystemAPIDiagnostic.run()
+                            }.value
+                            systemAPIReport = report.joined(separator: "\n")
+                            for line in report { log("System API: \(line)") }
+                            isRunningSystemAPI = false
+                        }
+                    }
+                    .disabled(isRunningCPUFramework || isRunningSystemAPI)
+                    Text(systemAPIReport)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }

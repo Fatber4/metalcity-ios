@@ -2,6 +2,8 @@
 
 ## Goal
 
+The [synthetic system API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) provides bounded guest allocations, generation-tagged handles and in-memory resource operations through a typed Win64 import. Windows compared the translated guest with native x86-64 execution. CI and signed iPhone verification remain pending for this bridge.
+
 The current direction is a reusable Xbox Series X|S compatibility runtime targeting newer iPhones with at least 8 GB of physical RAM. A generic IPA will be distributed through GitHub Releases. A Windows toolkit will prepare game-specific IPAs locally from user-owned files. Original assets stay on an external SSD, with on-device shader translation and an internal shader cache. Signed ARM64 modules will execute without JIT.
 
 The proposed Windows pipeline identifies executable modules, recompiles x86-64 code using BareMetalVI-derived AOT tooling, links iOS ARM64 libraries with Clang and a Mach-O linker, and embeds libraries and versioned metadata in the generic IPA. The user signs and installs the result. The upstream output contract, runtime ABI and execution of Windows-generated libraries require verification.
@@ -102,7 +104,7 @@ The Windows iOS toolchain milestone passed. Windows Clang and LLD 21.1.8 built t
 
 The BareMetalVI ABI v1 fixture passed 134 Windows comparisons and all six signed execution cases on the base iPhone 17 running iOS 27.3. ABI v2 passed 24 native Windows comparisons and all eight signed iPhone cases. The recompiled code read relocated PE data, resolved two allowed indirect guest targets through the generated function table, called a typed Win64 import, and passed the rejection cases. The device logged a 25.4 MB process footprint both before and after the diagnostic. [BareMetalVI AOT runtime](docs/BAREMETALVI_AOT.md)
 
-ABI v3 adds a synthetic EXE-to-DLL named import. Both PEs lift independently and share a single signed-ready ARM64 framework with separate guest address ranges. Eight native Windows comparisons and nine rejection cases passed. The iPhone diagnostic will verify the same boundary using signed code. [Cross-module architecture and acceptance test](docs/BAREMETALVI_AOT.md#abi-v3-cross-module-fixture)
+ABI v3 adds a synthetic EXE-to-DLL named import. Both PEs lift independently and share a single ARM64 framework with separate guest address ranges. Eight native Windows comparisons and nine rejection cases passed. The signed iPhone 17 diagnostic passed 10/10 on iOS 27.3, including two cross-module calls and returns and DLL-owned relocated data reads. [Cross-module architecture and acceptance test](docs/BAREMETALVI_AOT.md#abi-v3-cross-module-fixture)
 
 The base iPhone 17 translated the bundled synthetic GFX10 fixture to DXIL and Metal and validated GPU output in 3/3 iterations. All 1,536 values matched across 24 dispatches, with guards intact. Total runtime was 94.82 ms. Conversion took 8.47 ms, 0.93 ms and 0.79 ms within one process. First pipeline creation took 61.70 ms. Footprint rose from 27.4 MB to 42.7 MB after cleanup, with at least 5.96 GB sampled headroom.
 
