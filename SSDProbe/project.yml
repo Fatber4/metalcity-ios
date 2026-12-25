@@ -17,6 +17,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.metalcity.ssdprobe
         PRODUCT_NAME: SSDProbe
         SWIFT_VERSION: "5.0"
+        CLANG_ENABLE_OBJC_ARC: YES
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: MetalCity iOS

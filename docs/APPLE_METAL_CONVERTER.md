@@ -1,4 +1,4 @@
-# Apple Metal Shader Converter
+# On-device Metal Shader Converter
 
 ## Two forms
 
@@ -12,7 +12,7 @@ Apple's docs show `IRCompilerCreate`, `IRObjectCreateFromDXIL`, compile/link, an
 ## Runtime shape
 
 ```text
-BareMetalVI GFX10 frontend (linked adapter implemented, verification pending)
+BareMetalVI GFX10 frontend (linked adapter verified on the iPhone 17 synthetic fixture)
     -> DXIL bytes
     -> libmetalirconverter (candidate iOS path)
     -> Metal library bytes
@@ -32,7 +32,32 @@ The project's target is the `libmetalirconverter` C API inside the iOS app. The 
 
 ## Current status
 
-The iOS runtime converter is not linked yet. The compiler probe emitted a structurally validated synthetic DXIL fixture, and the new app diagnostic is configured to generate it on-device. Neither a Mac-runner conversion nor a device conversion has been verified. The app must report converter unavailability as a blocked stage; it must not substitute a prebuilt library while claiming runtime conversion.
+**IMPLEMENTED** — The opt-in device build links Apple's converter. The app compiles the bundled GFX10 fixture at runtime, converts its verified DXIL, and uses the converter's Metal library bytes directly for loading. The existing DXIL-only and native Metal diagnostics remain available.
+
+**LOCALLY VALIDATED** — The pinned dependency archive and iOS slice hashes matched. The actual Mach-O load commands identify ARM64 iOS, minimum OS 13.0.0, SDK 26.4.0, `@rpath/libmetalirconverter.dylib` and system dependencies only. The matching headers report converter 4.0.1. The iPhone 17 baseline is still the separate GFX10-to-DXIL result.
+
+**CI VERIFIED / DEVICE VERIFIED** — Pending for conversion and GPU dispatch. The first run must prove that Xcode links the selected slice, the signer installs the nested library, and Metal can convert, load and run the fixture on the base iPhone.
+
+## SDK and packaging
+
+Apple lists `libmetalirconverter` on iOS beginning with version 3.1. The particular build used here is 4.0.1 from the 4.0 beta 2 package. The app targets iOS 17 and checks Argument Buffers Tier 2. Apple lists DXIL shader models 6.0–6.6. The pinned fixture's DXIL program header identifies compute SM 6.6 (`0x00050066`). Actual compatibility with this device converter remains a runtime test. [Apple converter documentation](https://developer.apple.com/metal/shader-converter/)
+
+The workflow downloads a [pinned redistributable archive](https://github.com/intraducine/iridium/releases/tag/deps-metal-shader-converter-4.0-beta2) containing the Apple package's unmodified dylibs, headers and notices. `tools/prepare_metal_shader_converter.py` checks the archive and iOS library SHA-256 and validates the platform, deployment version, install name and dependencies. It stages the iOS slice and includes only. For an offline copy, download `metal-shader-converter-4.0-beta2-apple.tar.gz` from that release and pass `--archive <file>`. The original Apple installer is available through [Apple Developer Downloads](https://developer.apple.com/download/all/?q=Metal%20Shader%20Converter). On macOS, sign in, download the 4.0 beta 2 installer, and use `pkgutil --expand-full` to inspect `MetalShaderConverter.pkg/Payload/usr/local/include` and `lib_iOS/libmetalirconverter.dylib`. The pinned release shows the expected hashes and files. The converter archive and binaries stay outside Git.
+
+The package agreement (EA1844, section 2.B) grants distribution of the dylibs for shader conversion subject to its conditions. Keep the Apple agreement and notices with the device artifact. The header license and acknowledgements accompany the converter notices. This does not resolve source and distribution obligations for every public distribution of the combined GPL app. Review the actual agreement and corresponding-source obligations before making a public release.
+
+The device build adds the converter library search path and `@executable_path/Frameworks` to its runtime search path. The IPA includes the dylib in `Payload/SSDProbe.app/Frameworks`. Use a standalone sideloading method that signs embedded libraries with the app, then signs the app using the matching provisioning profile. The workflow produces an unsigned IPA and the existing simulator lane uses the converter-free configuration.
+
+## Compute fixture and readback
+
+The pinned BareMetalVI fixture lowers to four inline DWORDs at `b0, space0`, a page-table root SRV at `t0, space2` and directly indexed raw-buffer descriptors. The converter reflects the root locations before compilation. Bounds checks are enabled and NaN/Inf optimization is disabled for this fixture. The diagnostic maps one guest page to the shared Metal output buffer, encodes the descriptor pair with the Apple runtime helper, and marks indirect buffers resident for dispatch. The 64 threads write one float bit pattern per lane. All 64 values and the untouched tail are checked for each of the eight upstream `ldexp` cases, including exact overflow and underflow values. The test runs up to three complete iterations and samples footprint and headroom before, after each stage and after teardown.
+
+## GitHub Actions handoff
+
+1. Run **Shader Subsystem CI** from the branch containing these changes and enable `enable_ios_converter`.
+2. Download `shader-subsystem-ci` and install `SSDProbe-rdna2-gpu-unsigned.ipa` with signing for the app and nested dylib.
+3. Open SSD Probe on the base iPhone 17 and tap **Run translated RDNA2 shader on GPU**. This uses the bundled input and can run with the SSD disconnected.
+4. Send the Actions run URL, `shader-subsystem-ci.log`, `converter-sdk.json`, the full app log, the iOS version and the signing method. If the app fails before displaying its log, send the installation error or iOS crash report. A successful device result includes converter version, stage times, the case comparisons, all three iteration results and the memory snapshots.
 
 ## References
 

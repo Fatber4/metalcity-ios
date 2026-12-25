@@ -29,6 +29,8 @@ struct ContentView: View {
     @State private var isRunningShaderLab = false
     @State private var rdna2CompilerSummary = "Not run yet"
     @State private var isRunningRDNA2Compiler = false
+    @State private var translatedGPUReport = "Not run yet"
+    @State private var isRunningTranslatedGPU = false
 
     var body: some View {
         NavigationStack {
@@ -107,10 +109,26 @@ struct ContentView: View {
                     Button(isRunningRDNA2Compiler ? "Compiling…" : "Compile synthetic GFX10 fixture") {
                         runRDNA2CompilerDiagnostic()
                     }
-                    .disabled(isRunningRDNA2Compiler)
+                    .disabled(isRunningRDNA2Compiler || isRunningTranslatedGPU)
                     Text("Runs the linked BareMetalVI compiler on the bundled 28-byte input. It validates the DXIL container and reports memory samples. No SSD is needed. Metal conversion and GPU dispatch are separate stages.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+
+                Section("Translated RDNA2 GPU test") {
+                    Text(translatedGPUReport)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningTranslatedGPU ? "Running translated shader…" : "Run translated RDNA2 shader on GPU") {
+                        isRunningTranslatedGPU = true
+                        Task {
+                            let report = await TranslatedRDNA2Diagnostic.run()
+                            translatedGPUReport = report.lines.joined(separator: "\n")
+                            for line in report.lines { log("Translated RDNA2: \(line)") }
+                            isRunningTranslatedGPU = false
+                        }
+                    }
+                    .disabled(isRunningTranslatedGPU || isRunningRDNA2Compiler || isReading)
                 }
 
                 Section("Packaged Metal library diagnostic") {
@@ -127,7 +145,7 @@ struct ContentView: View {
                 }
 
                 Section("RDNA2 translation subsystem") {
-                    Text("The linked compiler adapter accepts raw GFX10 compute instructions with root constants. DXIL-to-Metal conversion remains unavailable. Game container parsing and other shader stages are not integrated.")
+                    Text("The linked compiler accepts raw GFX10 compute instructions. The translated GPU test requires the converter-enabled device build.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

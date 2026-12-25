@@ -92,8 +92,8 @@ The historical results above verify host-side synthetic compilation and the isol
 
 **LOCALLY VALIDATED** — Four bridge tests passed on Windows in a reduced workspace containing the pinned shader and core sources. The local fixture emitted 2,748 bytes with the same SHA-256 as the recorded CI reference. Apple builds were not run locally.
 
-**CONFIGURED** — Shader Subsystem CI builds the static libraries, runs the linked diagnostic on an iOS Simulator, builds the unsigned device app and packages the IPA. These new steps require a fresh CI run.
+**CI VERIFIED** — Shader Subsystem CI built both static libraries, passed all 14 simulator tests including the linked compiler diagnostic, and packaged the unsigned ARM64 device IPA. [Shader Subsystem CI run](https://github.com/Fatber4/metalcity-ios/actions/runs/51789047305)
 
-**DEVICE VERIFIED** — The new linked compiler has no device result yet. Metal conversion, translated dispatch, readback and cache reuse remain untested.
+**DEVICE VERIFIED** — The iPhone 17 run took 2.52 ms to compile the synthetic GFX10 input and produced 2,748 bytes of DXIL with the expected SHA-256. Metal conversion, translated dispatch, readback and cache reuse remain open.
 
 See the [linked compiler audit and test procedure](RDNA2_DEVICE_COMPILER.md) for the input contract, ownership, next gates and handoff.

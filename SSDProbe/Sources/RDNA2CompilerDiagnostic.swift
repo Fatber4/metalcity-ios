@@ -27,6 +27,19 @@ enum RDNA2CompilerDiagnostic {
     }
 
     static func run() async -> Report {
+        await measured {
+            var lines: [String] = []
+            do {
+                try withCompiledFixture(lines: &lines) { _, _ in }
+                lines.append("Metal conversion and GPU output validation were not run")
+            } catch {
+                lines.append("FAIL: \(error.localizedDescription)")
+            }
+            return lines
+        }
+    }
+
+    static func measured(_ operation: @escaping @Sendable () -> [String]) async -> Report {
         let before = MemorySnapshot.current()
         let sampler = Task.detached(priority: .utility) {
             var samples = Samples(maximumFootprint: nil, minimumHeadroom: before.availableBytes, count: 0)
@@ -37,89 +50,91 @@ enum RDNA2CompilerDiagnostic {
             }
             return samples
         }
-        let result = await Task.detached(priority: .userInitiated) { compileFixture() }.value
+        let result = await Task.detached(priority: .userInitiated) { operation() }.value
         let after = MemorySnapshot.current()
         sampler.cancel()
         let samples = await sampler.value
         var lines = result
         lines.append("Memory before: footprint \(format(before.footprintBytes)), process headroom \(format(before.availableBytes))")
         lines.append("Memory sampled peak: footprint \(format(samples.maximumFootprint)), minimum process headroom \(format(samples.minimumHeadroom)); \(samples.count) samples, 20 ms interval")
-        lines.append("Memory after releasing compiler buffers: footprint \(format(after.footprintBytes)), process headroom \(format(after.availableBytes))")
+        lines.append("Memory after releasing temporary resources: footprint \(format(after.footprintBytes)), process headroom \(format(after.availableBytes))")
         return Report(lines: lines)
     }
 
-    private static func compileFixture() -> [String] {
+    static func withCompiledFixture<T>(
+        lines: inout [String],
+        useDXIL: (UnsafeRawBufferPointer, inout [String]) throws -> T
+    ) throws -> T {
         #if targetEnvironment(simulator)
         let environment = "iOS Simulator"
         #else
         let environment = "iOS device"
         #endif
-        var lines = ["RDNA2 to DXIL on \(environment), BareMetalVI @ \(revision)"]
+        lines.append("RDNA2 to DXIL on \(environment), BareMetalVI @ \(revision)")
         guard let url = Bundle.main.url(forResource: "ShaderLabFixture", withExtension: "gfx10") else {
-            return lines + ["FAIL: bundled synthetic GFX10 input is missing"]
+            throw FixtureError("Bundled synthetic GFX10 input is missing.")
         }
-        do {
-            let input = try Data(contentsOf: url, options: .mappedIfSafe)
-            let inputHash = digest(input)
-            lines.append("Input: \(input.count) bytes, SHA-256 \(inputHash)")
-            guard inputHash == fixtureSHA256 else {
-                return lines + ["FAIL: fixture hash differs from the pinned synthetic input"]
-            }
-
-            var output = MetalCityShaderBuffer(bytes: nil, length: 0, capacity: 0)
-            defer { metalcity_shader_buffer_release(&output) }
-            var error = [CChar](repeating: 0, count: 1024)
-            let started = ContinuousClock.now
-            let status = input.withUnsafeBytes { inputBytes in
-                error.withUnsafeMutableBufferPointer { errorBytes in
-                    metalcity_translate_gfx10_compute(
-                        inputBytes.bindMemory(to: UInt8.self).baseAddress, input.count,
-                        5, 0, 64, 1, &output, errorBytes.baseAddress, errorBytes.count
-                    )
-                }
-            }
-            let duration = started.duration(to: .now)
-            let milliseconds = Double(duration.components.seconds) * 1_000
-                + Double(duration.components.attoseconds) / 1e15
-            lines.append(String(format: "Compiler elapsed: %.2f ms, status %d", milliseconds, status))
-            guard status == 0 else {
-                return lines + ["FAIL: \(String(cString: error))"]
-            }
-            lines.append("RDNA2 decode: PASS")
-            lines.append("IR generation and control-flow/resource lowering: PASS")
-            guard let bytes = output.bytes, output.length > 0 else {
-                return lines + ["FAIL: compiler returned an empty output buffer"]
-            }
-
-            // The borrowed view ends before the Rust allocation is released.
-            let validation: (ShaderFormatDetection, String) = {
-                let view = Data(bytesNoCopy: UnsafeMutableRawPointer(bytes), count: output.length, deallocator: .none)
-                return (ShaderFormatDetector.detect(view), digest(view))
-            }()
-            let outputLength = output.length
-            metalcity_shader_buffer_release(&output)
-            lines.append("Output: \(outputLength) bytes, SHA-256 \(validation.1)")
-            guard validation.0.format == .dxilContainer else {
-                return lines + ["FAIL: \(validation.0.diagnostic)"]
-            }
-            lines.append("DXIL emission and container check: PASS")
-            guard validation.1 == referenceDXILSHA256 else {
-                return lines + ["FAIL: DXIL differs from the pinned host reference"]
-            }
-            lines.append("DXIL reference hash: PASS")
-            lines.append("PASS: GFX10 decoded and emitted a structurally bounded DXIL container")
-            lines.append("Metal conversion and GPU output validation were not run")
-            return lines
-        } catch {
-            return lines + ["FAIL reading fixture: \(error.localizedDescription)"]
+        let input = try Data(contentsOf: url, options: .mappedIfSafe)
+        let inputHash = digest(input)
+        lines.append("Input: \(input.count) bytes, SHA-256 \(inputHash)")
+        guard inputHash == fixtureSHA256 else {
+            throw FixtureError("Fixture hash differs from the pinned synthetic input.")
         }
+
+        var output = MetalCityShaderBuffer(bytes: nil, length: 0, capacity: 0)
+        defer { metalcity_shader_buffer_release(&output) }
+        var error = [CChar](repeating: 0, count: 1024)
+        let started = ContinuousClock.now
+        let status = input.withUnsafeBytes { inputBytes in
+            error.withUnsafeMutableBufferPointer { errorBytes in
+                metalcity_translate_gfx10_compute(
+                    inputBytes.bindMemory(to: UInt8.self).baseAddress, input.count,
+                    5, 0, 64, 1, &output, errorBytes.baseAddress, errorBytes.count
+                )
+            }
+        }
+        let duration = started.duration(to: .now)
+        let milliseconds = Double(duration.components.seconds) * 1_000
+            + Double(duration.components.attoseconds) / 1e15
+        lines.append(String(format: "Compiler elapsed: %.2f ms, status %d", milliseconds, status))
+        guard status == 0 else {
+            throw FixtureError(String(cString: error))
+        }
+        lines.append("RDNA2 decode: PASS")
+        lines.append("IR generation and control-flow/resource lowering: PASS")
+        guard let bytes = output.bytes, output.length > 0 else {
+            throw FixtureError("Compiler returned an empty output buffer.")
+        }
+
+        // The borrowed view ends before the Rust allocation is released.
+        let validation: (ShaderFormatDetection, String) = {
+            let view = Data(bytesNoCopy: UnsafeMutableRawPointer(bytes), count: output.length, deallocator: .none)
+            return (ShaderFormatDetector.detect(view), digest(view))
+        }()
+        let outputLength = output.length
+        lines.append("Output: \(outputLength) bytes, SHA-256 \(validation.1)")
+        guard validation.0.format == .dxilContainer else {
+            throw FixtureError(validation.0.diagnostic)
+        }
+        lines.append("DXIL emission and container check: PASS")
+        guard validation.1 == referenceDXILSHA256 else {
+            throw FixtureError("DXIL differs from the pinned host reference.")
+        }
+        lines.append("DXIL reference hash: PASS")
+        lines.append("PASS: GFX10 decoded and emitted a structurally bounded DXIL container")
+        return try useDXIL(UnsafeRawBufferPointer(start: bytes, count: outputLength), &lines)
+    }
+
+    private struct FixtureError: LocalizedError {
+        let errorDescription: String?
+        init(_ description: String) { errorDescription = description }
     }
 
     private static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func format(_ bytes: UInt64?) -> String {
+    static func format(_ bytes: UInt64?) -> String {
         guard let bytes else { return "unavailable" }
         return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory)
     }

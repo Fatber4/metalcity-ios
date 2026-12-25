@@ -23,7 +23,7 @@ DXC is not part of the RDNA2 decode step. It compiles HLSL source to DXIL or SPI
 
 The production goal is to compile and store shaders on iPhone, not to ship a precompiled shader library from CI. The intended path is: read the selected shader input, decode GFX10 on-device, emit DXIL, call Apple's in-process `libmetalirconverter`, load the returned Metal library, dispatch and validate it, then write the library to the target iPhone's bounded internal app cache. The cache key must include the input and metadata hashes, compiler/converter versions, options, architecture, and GPU compatibility. CI remains responsible for compiler builds, synthetic fixture generation, and host-side validation; it does not precompile production game shaders.
 
-The app now has a narrow C ABI integration for the pinned GFX10 compute compiler and a diagnostic that generates DXIL from a synthetic input. The new app build and device execution await verification. Metal conversion and translated GPU execution remain unimplemented. See [the compiler audit](RDNA2_DEVICE_COMPILER.md). A well-formed DXIL container alone does not establish Xbox shader compatibility.
+The app now has a narrow C ABI integration for the pinned GFX10 compute compiler and a diagnostic that generates DXIL from a synthetic input. Shader Subsystem CI verified the app build and the iPhone 17 diagnostic verified GFX10-to-DXIL for the synthetic fixture. The opt-in Apple converter build adds those stages for the fixture. They await CI and physical device verification. See [the compiler audit](RDNA2_DEVICE_COMPILER.md). A well-formed DXIL container alone does not establish Xbox shader compatibility.
 
 ## Source-level findings
 
@@ -52,7 +52,7 @@ DXC compiles HLSL to DXIL and SPIR-V. It is not a GFX10 machine-code decoder. Th
 
 1. Use the macOS-hosted [RDNA2 Compiler Probe](../.github/workflows/rdna2-compiler-probe.yml) to run pinned synthetic compiler tests, validate DXIL, map outputs, and inspect the pinned `baremetal-gpu` value-test source.
 2. CI-export the selected synthetic `ldexp` shader's input words, expected-value cases, metadata, and DXIL through the pinned BareMetalVI helper. This fixture export is CI verified.
-3. Keep the production path on iPhone: build the frontend for iOS ARM64, invoke `libmetalirconverter` in-process, and persist the resulting library in the target iPhone's bounded internal app cache. These runtime steps are not implemented or device verified.
+3. Keep the production path on iPhone: build the frontend for iOS ARM64, invoke `libmetalirconverter` in-process, and persist the resulting library in the target iPhone's bounded internal app cache. The linked frontend is verified on the iPhone 17 fixture. Runtime Metal conversion and cache reuse remain open.
 4. Audit every transitive crate and build script for the pinned upstream revision under the project's GPL-3.0-only license.
 5. Build the isolated shader crate for macOS ARM64 and iOS ARM64. The external macOS host test does not prove compiler crate iOS compatibility.
 6. Demonstrate explicit unsupported-instruction reporting and DXIL validation on the host.

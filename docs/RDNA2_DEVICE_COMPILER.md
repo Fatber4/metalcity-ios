@@ -8,9 +8,11 @@
 
 **LOCALLY VALIDATED** — Four Rust bridge tests passed on Windows using the pinned shader and core sources in a reduced workspace. A Windows debug static library was built and called from a C test harness, including buffer release. The local synthetic output was 2,748 bytes and matched the previously recorded host SHA-256. No Apple build or device test was run locally.
 
-**CI VERIFIED** — The earlier isolated iOS Rust crate build and upstream host fixture export have recorded results in [the probe report](RDNA2_COMPILER_PROBE.md). The new static libraries, app linkage and simulator test await a new workflow run.
+**CI VERIFIED** — On 2026-12-25, commit `b43c2cbd940c574b003a76d4b64fc13c69ab9048` built both ARM64 Rust static libraries with Rust 1.98.1 and linked the device and simulator apps with Xcode 16.4. All four Rust bridge tests and all 14 simulator tests passed, including the linked compiler diagnostic. The downloaded ZIP matched the SHA-256 reported by Actions. Its unsigned IPA contains an ARM64 app and the 28-byte GFX10 input. [Shader Subsystem CI run](https://github.com/Fatber4/metalcity-ios/actions/runs/51789047305)
 
-**DEVICE VERIFIED** — No result yet for this integration. The previously verified native Metal control remains separate.
+**DEVICE VERIFIED** — The user ran the diagnostic on the iPhone 17 reference device on 2026-12-25. The pinned BareMetalVI compiler accepted the 28-byte input and reported a successful decode, IR build and DXIL emission in 2.52 ms. The 2,748-byte output passed the container bounds check and matched the host reference SHA-256 below. The supplied log does not record the iOS version or installation method.
+
+The two memory samples reported a 26.9 MB footprint and 5.97 GB of process headroom. The reported footprint was also 26.9 MB after release. The compile finished within the 20 ms sampling interval, so this run gives little information about transient allocations. Metal conversion, library loading, translated GPU dispatch and persistent cache reuse remain open.
 
 ## Compiler audit
 
@@ -36,6 +38,6 @@ Send the workflow URL, `shader-subsystem-ci.log`, `baremetalvi-ffi-manifest.json
 
 ## Next gates
 
-Apple documents `libmetalirconverter` iOS support beginning with converter 3.1 and a C API for DXIL conversion. Its documentation specifies Argument Buffers Tier 2 and iOS 17 or later for converter-built libraries. Verify the supported SDK/library delivery, linking and applicable Apple redistribution terms before integrating it. The converter is not linked here. See [Apple's converter documentation](https://developer.apple.com/metal/shader-converter/).
+Apple documents `libmetalirconverter` iOS support beginning with converter 3.1 and a C API for DXIL conversion. Its documentation specifies Argument Buffers Tier 2 and iOS 17 or later for converter-built libraries. Verify the supported SDK/library delivery, linking and applicable Apple redistribution terms before integrating it. The converter is now linked by the opt-in Shader Subsystem CI device build. See the [on-device conversion and GPU procedure](APPLE_METAL_CONVERTER.md). See [Apple's converter documentation](https://developer.apple.com/metal/shader-converter/).
 
 Next, convert the exact on-device DXIL, load the returned Metal library, bind the fixture's actual root-descriptor ABI and validate all 64 outputs for the source-defined cases. Then write and reload the converted library in the app's internal cache. Include input and metadata hashes, compiler/converter versions, options, architecture and GPU compatibility in the cache key. Record first-use and cache-hit results separately. An iPhone 17 result covers that device only.

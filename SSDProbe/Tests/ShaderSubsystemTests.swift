@@ -3,6 +3,13 @@ import XCTest
 @testable import SSDProbe
 
 final class ShaderSubsystemTests: XCTestCase {
+    #if targetEnvironment(simulator)
+    func testTranslatedGPUDiagnosticRequiresTheConverterDeviceBuild() async {
+        let report = await TranslatedRDNA2Diagnostic.run()
+        XCTAssertTrue(report.lines.contains { $0.hasPrefix("BLOCKED:") })
+    }
+    #endif
+
     func testLinkedCompilerEmitsDXILFromBundledGFX10() async {
         let report = await RDNA2CompilerDiagnostic.run()
         XCTAssertTrue(

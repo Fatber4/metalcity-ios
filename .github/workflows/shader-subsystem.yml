@@ -7,6 +7,7 @@ on:
       - "docs/**"
       - "tools/baremetalvi_ffi/**"
       - "tools/prepare_baremetalvi_ffi.py"
+      - "tools/prepare_metal_shader_converter.py"
       - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/shader-subsystem.yml"
   pull_request:
@@ -15,9 +16,15 @@ on:
       - "docs/**"
       - "tools/baremetalvi_ffi/**"
       - "tools/prepare_baremetalvi_ffi.py"
+      - "tools/prepare_metal_shader_converter.py"
       - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/shader-subsystem.yml"
   workflow_dispatch:
+    inputs:
+      enable_ios_converter:
+        description: Build the iPhone GPU diagnostic with Apple Metal Shader Converter
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,11 +63,24 @@ jobs:
             -derivedDataPath build \
             -resultBundlePath build/ShaderSubsystemTests.xcresult \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a ../shader-subsystem-ci.log
+      - name: Prepare pinned iOS Metal Shader Converter SDK
+        if: inputs.enable_ios_converter
+        shell: bash
+        run: |
+          python3 tools/prepare_metal_shader_converter.py --output SSDProbe/build/MetalShaderConverter \
+            2>&1 | tee -a shader-subsystem-ci.log
       - name: Build unsigned iOS ARM64 app
         id: device_build
         working-directory: SSDProbe
+        env:
+          ENABLE_IOS_CONVERTER: ${{ inputs.enable_ios_converter }}
         run: |
           set -o pipefail
+          settings=()
+          if [[ "$ENABLE_IOS_CONVERTER" == true ]]; then
+            test -f build/MetalShaderConverter/device.xcconfig
+            settings=(-xcconfig build/MetalShaderConverter/device.xcconfig)
+          fi
           xcodebuild build \
             -project SSDProbe.xcodeproj \
             -scheme SSDProbe \
@@ -68,6 +88,7 @@ jobs:
             -sdk iphoneos \
             -arch arm64 \
             -derivedDataPath build \
+            "${settings[@]}" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a ../shader-subsystem-ci.log
       - name: Report Shader Lab stages explicitly
         if: always()
@@ -75,20 +96,35 @@ jobs:
           COMPILER_BUILD: ${{ steps.shader_compiler.outcome }}
           SIMULATOR_TESTS: ${{ steps.simulator_tests.outcome }}
           DEVICE_BUILD: ${{ steps.device_build.outcome }}
+          ENABLE_IOS_CONVERTER: ${{ inputs.enable_ios_converter }}
         run: |
           {
             echo "Compiler static-library build: $COMPILER_BUILD"
             echo "Simulator unit tests and linked diagnostic: $SIMULATOR_TESTS"
             echo "Unsigned iOS device app build: $DEVICE_BUILD"
+            echo "Converter device build requested: ${ENABLE_IOS_CONVERTER:-false}"
             echo 'Native Metal baseline: separate device control, not run by CI.'
             echo 'Metal conversion, translated library load, GPU dispatch, readback and cache reuse: NOT RUN.'
             echo 'Physical iPhone execution requires a device test.'
           } | tee -a shader-subsystem-ci.log
       - name: Package unsigned diagnostic IPA
+        env:
+          ENABLE_IOS_CONVERTER: ${{ inputs.enable_ios_converter }}
         run: |
           mkdir -p ipa/Payload
-          ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
-          (cd ipa && zip -qr ../SSDProbe-shader-diagnostic-unsigned.ipa Payload)
+          app=ipa/Payload/SSDProbe.app
+          ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app "$app"
+          ipa_name=SSDProbe-shader-diagnostic-unsigned.ipa
+          if [[ "$ENABLE_IOS_CONVERTER" == true ]]; then
+            sdk=SSDProbe/build/MetalShaderConverter
+            otool -L "$app/SSDProbe" | tee -a shader-subsystem-ci.log
+            otool -L "$app/SSDProbe" | grep -Fq '@rpath/libmetalirconverter.dylib'
+            mkdir -p "$app/Frameworks"
+            cp "$sdk/libmetalirconverter.dylib" "$app/Frameworks/"
+            ditto "$sdk/notices" "$app/MetalShaderConverterNotices"
+            ipa_name=SSDProbe-rdna2-gpu-unsigned.ipa
+          fi
+          (cd ipa && zip -qr "../$ipa_name" Payload)
       - name: Upload diagnostics and app artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -97,7 +133,9 @@ jobs:
           path: |
             shader-subsystem-ci.log
             SSDProbe-shader-diagnostic-unsigned.ipa
+            SSDProbe-rdna2-gpu-unsigned.ipa
             SSDProbe/build/ShaderSubsystemTests.xcresult
+            SSDProbe/build/MetalShaderConverter/converter-sdk.json
             SSDProbe/build/RustLibraries/*.log
             SSDProbe/build/RustLibraries/*.json
           if-no-files-found: warn

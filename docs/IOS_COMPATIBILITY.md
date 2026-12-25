@@ -2,11 +2,11 @@
 
 ## Current app baseline
 
-SSD Probe is an XcodeGen iOS app with deployment target iOS 17. The workflow is configured to build an unsigned `iphoneos` app and package it as an IPA. The app includes Swift, SwiftUI, UIKit, Foundation, Metal and a pinned Rust compiler adapter. The new linkage awaits CI and device verification.
+SSD Probe is an XcodeGen iOS app with deployment target iOS 17. The workflow is configured to build an unsigned `iphoneos` app and package it as an IPA. The app includes Swift, SwiftUI, UIKit, Foundation, Metal and a pinned Rust compiler adapter. CI verified the compiler linkage, and the synthetic diagnostic passed on the iPhone 17 reference device.
 
 ## Candidate compiler
 
-BareMetalVI's isolated shader crate previously built for `aarch64-apple-ios` in CI. The new adapter builds a static library and exposes a narrow GFX10 compute entry point. Its app linkage and runtime behavior remain unverified. The Windows/Mac game runtime, loader, system API implementations, and `baremetal-metal` host are outside this integration.
+BareMetalVI's isolated shader crate previously built for `aarch64-apple-ios` in CI. The new adapter builds a static library and exposes a narrow GFX10 compute entry point. CI built both platform variants. The iPhone 17 diagnostic produced hash-matching DXIL for the 28-byte synthetic fixture. The Windows/Mac game runtime, loader, system API implementations, and `baremetal-metal` host are outside this integration.
 
 The adapter transfers owned DXIL bytes to Swift and provides a matching release function. See [the compiler audit](RDNA2_DEVICE_COMPILER.md) for the current input and verification contract.
 

@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 #include "MetalCityShaderCompiler.h"
+#ifdef __OBJC__
+#import "MetalShaderConverterBridge.h"
+#endif
 
 uint64_t metalcity_aot_checksum(uint64_t seed, uint32_t iterations);
 int metalcity_aot_compiled_for_arm64(void);
