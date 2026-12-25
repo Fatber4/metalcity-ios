@@ -29,9 +29,15 @@ tree, toolchain details, build log, and compiled Rust library when successful.
 This target build does not link the compiler into the iOS app and does not
 exercise Apple's Metal converter or an iPhone GPU.
 
-**Milestone state: CONFIGURED, not CI VERIFIED.** This checkout has not run the
-new iOS ARM64 build step. A workflow result is needed before treating the
-compiler as buildable for the target device.
+**Milestone state: CI VERIFIED for the isolated Rust crate build.** The
+[2026-12-25 run](https://github.com/Fatber4/metalcity-ios/actions/runs/51713201990)
+used the macOS 15 ARM64 runner, Xcode 16.4 / iPhoneOS SDK 18.5, and Rust
+1.98.1. `baremetal-shader` built in release mode for `aarch64-apple-ios` in
+31.27 seconds. The exported `libbaremetal_shader.rlib` is 46,443,616 bytes
+with SHA-256
+`9c18d46de0caeeb2df6a6b935d1d9351a676afdc4a5139d11de7878bf595c6ae`.
+This verifies target compilation only: it is an intermediate Rust library,
+not an app-linked static library, and it has not executed on an iPhone.
 
 ## CI result: 2026-12-25
 
@@ -78,50 +84,16 @@ upstream GPU readback oracle did not run: it requires Apple's converter. Apple
 conversion, Metal library loading, iPhone dispatch, and persistent on-device
 cache write/read remain unverified. This CI-generated DXIL is a synthetic test
 artifact, not a production library to ship in the IPA.
-## What this proves
+## Current integration
 
-If the job succeeds, it proves that the pinned upstream synthetic shader tests
-ran and that the emitted files pass structural DXIL-container checks on that
-macOS runner. The current successful run also maps each emitted file to an
-isolated test. The synthetic GFX10 instruction inputs are embedded in upstream
-test source; the probe does not invent an Xbox container header. DXIL
-structural validity alone does not establish semantic correctness for a
-particular shader.
+The historical results above verify host-side synthetic compilation and the isolated iOS ARM64 Rust crate build. The current source adds a C ABI, separate device and simulator static-library build configuration, and a linked app diagnostic that compiles the bundled GFX10 input on demand.
 
-This workflow does not yet produce the app's required compute fixture with
-known expected output. It does not install Apple's separately distributed
-Metal Shader Converter, convert the outputs to a Metal library, or test the
-iPhone. The Swift app and its ten-stage report therefore continue to show
-translation blocked / device stages not run. No status is promoted by the
-existence of this workflow.
+**IMPLEMENTED** — The Rust bridge, app diagnostic and build configuration exist.
 
-## Next gate
+**LOCALLY VALIDATED** — Four bridge tests passed on Windows in a reduced workspace containing the pinned shader and core sources. The local fixture emitted 2,748 bytes with the same SHA-256 as the recorded CI reference. Apple builds were not run locally.
 
-The source audit shows that `operations_inside_32_lanes_stay_native` checks
-lowering metadata (`wave_size`, barriers, and exchanges). It does not assert
-per-lane output values or define a dispatch/readback contract. Its DXIL is
-therefore not yet a valid Shader Lab correctness fixture. The other mapped
-Wave32 tests likewise exercise lowering and emission properties; do not treat
-their passing Rust assertions as GPU result validation.
+**CONFIGURED** — Shader Subsystem CI builds the static libraries, runs the linked diagnostic on an iOS Simulator, builds the unsigned device app and packages the IPA. These new steps require a fresh CI run.
 
-The fixture export and hash checks are CI verified. The workflow now prepares
-the next gate by attempting to build the selected GFX10 frontend for iOS ARM64;
-its result is not verified until that workflow has run successfully. If the
-build passes, review its dependency tree and generated artifact, then prepare a
-small C ABI around only the compiler operations needed by the synthetic
-fixture. After that, link Apple's `libmetalirconverter` API into the iPhone app.
-Replace the temporary packaged-library test with an on-device path
-that consumes the synthetic GFX10 input, generates DXIL, converts it in-process,
-loads the returned library, binds the fixture's root constants/output descriptor,
-validates all 64 results for each case, and persists/reloads the converted
-library in the target iPhone's internal app cache. Apple's converter is documented as offering the C
-API on iOS beginning with version 3.1; SDK/link availability and execution on
-the iPhone 17 reference device still require validation. Results on that device
-will not establish support across later iPhone generations. The upstream [native host GPU
-documentation](https://github.com/BareMetalVI/BareMetalVI/blob/main/docs/native-host-gpu.md)
-provides context for the test path. [Apple documents](https://developer.apple.com/metal/shader-converter/)
-the converter as a CLI and a C library, with library support on iOS starting
-at converter 3.1; its CLI is a separate download. Verify which supported
-delivery path can be used by this project, then add conversion validation. The
-app fixture must remain absent until the generated shader's semantics match
-the app's stated expected results.
+**DEVICE VERIFIED** — The new linked compiler has no device result yet. Metal conversion, translated dispatch, readback and cache reuse remain untested.
+
+See the [linked compiler audit and test procedure](RDNA2_DEVICE_COMPILER.md) for the input contract, ownership, next gates and handoff.

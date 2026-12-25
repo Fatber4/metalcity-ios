@@ -4,12 +4,18 @@ on:
   push:
     paths:
       - "tools/run_baremetalvi_shader_probe.py"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - "SSDProbe/Resources/ShaderLab/ShaderLabFixture.gfx10"
       - "docs/RDNA2_TRANSLATOR_RESEARCH.md"
       - "docs/RDNA2_COMPILER_PROBE.md"
       - ".github/workflows/rdna2-compiler-probe.yml"
   pull_request:
     paths:
       - "tools/run_baremetalvi_shader_probe.py"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - "SSDProbe/Resources/ShaderLab/ShaderLabFixture.gfx10"
       - "docs/RDNA2_TRANSLATOR_RESEARCH.md"
       - "docs/RDNA2_COMPILER_PROBE.md"
       - ".github/workflows/rdna2-compiler-probe.yml"
@@ -45,7 +51,7 @@ jobs:
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
         with:
-          targets: aarch64-apple-ios
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
 
       - name: Validate workflow syntax
         shell: bash
@@ -96,6 +102,15 @@ jobs:
             | tee rdna2-compiler-artifacts/ios-arm64-compiler-artifact.sha256
           echo "[ios_arm64_compile] PASS Rust library built for aarch64-apple-ios; rlib=$RLIB" \
             | tee -a rdna2-compiler-artifacts/ios-arm64-compiler-build.log
+
+      - name: Build and verify the C ABI for iOS device and simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/prepare_baremetalvi_ffi.py \
+            --compiler-dir .external/BareMetalVI \
+            --output-dir rdna2-compiler-artifacts/ffi \
+            --targets aarch64-apple-ios aarch64-apple-ios-sim
 
       - name: Upload compiler logs and DXIL outputs
         if: always()

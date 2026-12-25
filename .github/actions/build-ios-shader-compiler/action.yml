@@ -1,0 +1,28 @@
+name: Build pinned BareMetalVI shader compiler
+description: Prepare the MetalCity C ABI and build device and simulator static libraries
+inputs:
+  output-dir:
+    description: Directory for platform-specific static libraries and compiler logs
+    required: false
+    default: SSDProbe/build/RustLibraries
+runs:
+  using: composite
+  steps:
+    - name: Check out pinned BareMetalVI compiler
+      uses: actions/checkout@v4
+      with:
+        repository: BareMetalVI/BareMetalVI
+        ref: 36930a80903423245552408fea77ebf63c233739
+        path: .external/BareMetalVI
+        persist-credentials: false
+    - name: Install pinned Rust and Apple targets
+      uses: dtolnay/rust-toolchain@1.98.1
+      with:
+        targets: aarch64-apple-ios,aarch64-apple-ios-sim
+    - name: Build and verify compiler FFI for iOS platforms
+      shell: bash
+      run: >-
+        python3 tools/prepare_baremetalvi_ffi.py
+        --compiler-dir .external/BareMetalVI
+        --output-dir "${{ inputs.output-dir }}"
+        --targets aarch64-apple-ios aarch64-apple-ios-sim

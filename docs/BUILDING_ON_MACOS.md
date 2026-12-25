@@ -7,6 +7,7 @@ This tutorial builds the SSD Probe app from source on a Mac. A local Mac build i
 - A Mac running a macOS version supported by the installed Xcode.
 - Xcode with the iOS SDK and command-line tools installed.
 - Homebrew, to install XcodeGen.
+- Git, Python 3 and Rustup for the pinned compiler build.
 - A clone of this repository.
 
 The app's deployment target is iOS 17. The workflow build is unsigned, so installing its IPA on a physical iPhone requires a signing or sideloading method.
@@ -34,6 +35,24 @@ cd metalcity-ios/SSDProbe
 ```
 
 If the repository URL or account changes, use the clone URL shown on the GitHub repository page.
+
+## Build the linked compiler
+
+The app links Rust static libraries for the device and Apple Silicon simulator. On an Apple Silicon Mac, run the following from the `SSDProbe` directory. Install Rustup first if it is not already available.
+
+```sh
+rustup toolchain install 1.98.1
+rustup target add --toolchain 1.98.1 aarch64-apple-ios aarch64-apple-ios-sim
+mkdir -p ../.external
+git clone https://github.com/BareMetalVI/BareMetalVI.git ../.external/BareMetalVI
+git -C ../.external/BareMetalVI checkout --detach 36930a80903423245552408fea77ebf63c233739
+RUSTUP_TOOLCHAIN=1.98.1 python3 ../tools/prepare_baremetalvi_ffi.py \
+  --compiler-dir ../.external/BareMetalVI \
+  --output-dir build/RustLibraries \
+  --targets aarch64-apple-ios aarch64-apple-ios-sim
+```
+
+The script modifies the local compiler checkout to add the C ABI, runs bridge tests, and writes libraries and logs under `SSDProbe/build/RustLibraries`. Use a fresh checkout if you need to change the upstream revision. Intel Macs can build the device library with `--targets aarch64-apple-ios` and omit the Apple Silicon simulator test.
 
 ## Generate and build the Xcode project
 

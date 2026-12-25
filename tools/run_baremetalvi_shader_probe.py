@@ -112,7 +112,10 @@ fn metalcity_export_ldexp_fixture_dxil() {
         test_name_full, "--", "--exact", "--nocapture",
     ]
     print("[fixture_export] RUN " + " ".join(command), flush=True)
-    result = run_logged(command, compiler_dir, test_env, log_path)
+    try:
+        result = run_logged(command, compiler_dir, test_env, log_path)
+    finally:
+        source.write_text(original, encoding="utf-8")
     if result:
         raise RuntimeError(f"pinned GPU fixture export test failed with exit {result}")
     if not dxil_path.is_file():
@@ -125,6 +128,9 @@ fn metalcity_export_ldexp_fixture_dxil() {
     ]
     input_path = fixture_dir / "ShaderLabFixture.gfx10"
     input_path.write_bytes(b"".join(struct.pack("<I", word) for word in words))
+    bundled_input = Path(__file__).resolve().parents[1] / "SSDProbe" / "Resources" / "ShaderLab" / input_path.name
+    if not bundled_input.is_file() or bundled_input.read_bytes() != input_path.read_bytes():
+        raise ValueError(f"bundled synthetic input does not match the upstream fixture: {bundled_input}")
     cases = [
         {"aBits": "0x3fc00000", "exponent": 3, "expectedBits": "0x41400000"},
         {"aBits": "0x40400000", "exponent": -2, "expectedBits": "0x3f400000"},

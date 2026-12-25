@@ -1,0 +1,7 @@
+.external/
+**/build/
+**/__pycache__/
+*.py[cod]
+SSDProbe/SSDProbe.xcodeproj/
+ipa/
+*.ipa

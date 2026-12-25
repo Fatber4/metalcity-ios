@@ -10,8 +10,8 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-      - path: Resources/ShaderLab
-        type: folder
+      - path: Resources/ShaderLab/ShaderLabFixture.gfx10
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.metalcity.ssdprobe
@@ -27,6 +27,12 @@ targets:
         CODE_SIGN_ENTITLEMENTS: SSDProbe.entitlements
         CODE_SIGNING_ALLOWED: NO
         SWIFT_OBJC_BRIDGING_HEADER: Sources/AOTProbe.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/build/RustLibraries/$(PLATFORM_NAME)"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lbaremetal_shader"
   ShaderSubsystemTests:
     type: bundle.unit-test
     platform: iOS

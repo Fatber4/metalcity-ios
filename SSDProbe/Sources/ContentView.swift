@@ -27,6 +27,8 @@ struct ContentView: View {
     @State private var isRunningMetalShaderProbe = false
     @State private var shaderLabSummary = "Not run yet"
     @State private var isRunningShaderLab = false
+    @State private var rdna2CompilerSummary = "Not run yet"
+    @State private var isRunningRDNA2Compiler = false
 
     var body: some View {
         NavigationStack {
@@ -98,21 +100,34 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("Shader Lab v0.1 · translated RDNA2") {
+                Section("Shader Lab: on-device RDNA2 to DXIL") {
+                    Text(rdna2CompilerSummary)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningRDNA2Compiler ? "Compiling…" : "Compile synthetic GFX10 fixture") {
+                        runRDNA2CompilerDiagnostic()
+                    }
+                    .disabled(isRunningRDNA2Compiler)
+                    Text("Runs the linked BareMetalVI compiler on the bundled 28-byte input. It validates the DXIL container and reports memory samples. No SSD is needed. Metal conversion and GPU dispatch are separate stages.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Packaged Metal library diagnostic") {
                     Text(shaderLabSummary)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
-                    Button(isRunningShaderLab ? "Running Shader Lab…" : "Run translated shader test") {
+                    Button(isRunningShaderLab ? "Checking packaged library…" : "Check legacy packaged-library harness") {
                         runShaderLab()
                     }
                     .disabled(isRunningShaderLab)
-                    Text("This temporary harness checks a packaged translated library. The target path compiles GFX10 and converts DXIL on iPhone, then stores the result in the device shader cache; those runtime stages are not integrated yet.")
+                    Text("This legacy harness requires a packaged Metal library, which is not included in this build. Use the GFX10 compiler diagnostic above for the current test.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
                 Section("RDNA2 translation subsystem") {
-                    Text("Backend status: unavailable. The project has not integrated a verified GFX10 decoder or DXIL-to-Metal backend. Unknown shader bytes and unsupported instructions are not reported as translated.")
+                    Text("The linked compiler adapter accepts raw GFX10 compute instructions with root constants. DXIL-to-Metal conversion remains unavailable. Game container parsing and other shader stages are not integrated.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -278,6 +293,19 @@ struct ContentView: View {
                 for line in report.lines { log("Shader Lab: \(line)") }
                 isRunningShaderLab = false
             }
+        }
+    }
+
+    private func runRDNA2CompilerDiagnostic() {
+        guard !isRunningRDNA2Compiler else { return }
+        isRunningRDNA2Compiler = true
+        rdna2CompilerSummary = "Compiling the bundled GFX10 fixture…"
+        log("Starting RDNA2 to DXIL compiler diagnostic")
+        Task {
+            let report = await RDNA2CompilerDiagnostic.run()
+            rdna2CompilerSummary = report.lines.joined(separator: "\n")
+            for line in report.lines { log("RDNA2 compiler: \(line)") }
+            isRunningRDNA2Compiler = false
         }
     }
 

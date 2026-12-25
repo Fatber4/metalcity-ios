@@ -108,6 +108,7 @@ enum ShaderFormatDetector {
         }
 
         let tableEnd = 32 + Int(partCount) * 4
+        var containsDXIL = false
         for index in 0..<Int(partCount) {
             guard let offset = readUInt32(data, at: 32 + index * 4) else {
                 return ShaderFormatDetection(format: .unknown, diagnostic: "Truncated DXBC part offset table.")
@@ -120,8 +121,11 @@ enum ShaderFormatDetector {
                 return ShaderFormatDetection(format: .unknown, diagnostic: "DXBC part offset or size is out of bounds.")
             }
             if data[partStart..<(partStart + 4)] == Data("DXIL".utf8) {
-                return ShaderFormatDetection(format: .dxilContainer, diagnostic: "Structurally bounded DXIL container detected; this is not evidence of RDNA2 decoding.")
+                containsDXIL = true
             }
+        }
+        if containsDXIL {
+            return ShaderFormatDetection(format: .dxilContainer, diagnostic: "Structurally bounded DXIL container detected; this is not evidence of RDNA2 decoding.")
         }
         return ShaderFormatDetection(format: .dxbcContainerWithoutDXIL, diagnostic: "Valid DXBC container structure, but no DXIL part was found.")
     }

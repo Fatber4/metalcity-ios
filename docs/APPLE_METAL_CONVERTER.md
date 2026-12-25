@@ -12,7 +12,7 @@ Apple's docs show `IRCompilerCreate`, `IRObjectCreateFromDXIL`, compile/link, an
 ## Runtime shape
 
 ```text
-BareMetalVI GFX10 frontend (not integrated yet)
+BareMetalVI GFX10 frontend (linked adapter implemented, verification pending)
     -> DXIL bytes
     -> libmetalirconverter (candidate iOS path)
     -> Metal library bytes
@@ -32,7 +32,7 @@ The project's target is the `libmetalirconverter` C API inside the iOS app. The 
 
 ## Current status
 
-The iOS runtime converter is not linked yet. The compiler probe has emitted a structurally validated synthetic DXIL fixture. Neither a Mac-runner conversion nor a device conversion has been verified. The app must report converter unavailability as a blocked stage; it must not substitute a prebuilt library while claiming runtime conversion.
+The iOS runtime converter is not linked yet. The compiler probe emitted a structurally validated synthetic DXIL fixture, and the new app diagnostic is configured to generate it on-device. Neither a Mac-runner conversion nor a device conversion has been verified. The app must report converter unavailability as a blocked stage; it must not substitute a prebuilt library while claiming runtime conversion.
 
 ## References
 

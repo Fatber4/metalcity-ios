@@ -3,6 +3,14 @@ import XCTest
 @testable import SSDProbe
 
 final class ShaderSubsystemTests: XCTestCase {
+    func testLinkedCompilerEmitsDXILFromBundledGFX10() async {
+        let report = await RDNA2CompilerDiagnostic.run()
+        XCTAssertTrue(
+            report.lines.contains { $0.hasPrefix("PASS: GFX10 decoded") },
+            report.lines.joined(separator: "\n")
+        )
+    }
+
     func testDetectsBoundedDXILContainerWithoutClaimingRDNA2Translation() {
         let result = ShaderFormatDetector.detect(makeContainer(partFourCC: "DXIL"))
         XCTAssertEqual(result.format, .dxilContainer)
@@ -15,6 +23,20 @@ final class ShaderSubsystemTests: XCTestCase {
         fixture[33] = 0xff
         fixture[34] = 0xff
         fixture[35] = 0x7f
+        XCTAssertEqual(ShaderFormatDetector.detect(fixture).format, .unknown)
+    }
+
+    func testRejectsInvalidPartAfterDXIL() {
+        var fixture = Data("DXBC".utf8)
+        fixture.append(Data(repeating: 0, count: 16))
+        appendLE(1, to: &fixture)
+        appendLE(52, to: &fixture)
+        appendLE(2, to: &fixture)
+        appendLE(40, to: &fixture)
+        appendLE(0xffff_ffff, to: &fixture)
+        fixture.append(Data("DXIL".utf8))
+        appendLE(4, to: &fixture)
+        fixture.append(Data(repeating: 0, count: 4))
         XCTAssertEqual(ShaderFormatDetector.detect(fixture).format, .unknown)
     }
 

@@ -5,11 +5,17 @@ on:
     paths:
       - "SSDProbe/**"
       - "docs/**"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/shader-subsystem.yml"
   pull_request:
     paths:
       - "SSDProbe/**"
       - "docs/**"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/shader-subsystem.yml"
   workflow_dispatch:
 
@@ -21,6 +27,9 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Build linked shader compiler
+        id: shader_compiler
+        uses: ./.github/actions/build-ios-shader-compiler
       - name: Record toolchain
         run: |
           xcodebuild -version | tee shader-subsystem-ci.log
@@ -33,6 +42,7 @@ jobs:
         working-directory: SSDProbe
         run: xcodegen generate
       - name: Run shader subsystem unit tests on iOS Simulator
+        id: simulator_tests
         working-directory: SSDProbe
         run: |
           set -o pipefail
@@ -47,6 +57,7 @@ jobs:
             -resultBundlePath build/ShaderSubsystemTests.xcresult \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a ../shader-subsystem-ci.log
       - name: Build unsigned iOS ARM64 app
+        id: device_build
         working-directory: SSDProbe
         run: |
           set -o pipefail
@@ -60,24 +71,19 @@ jobs:
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a ../shader-subsystem-ci.log
       - name: Report Shader Lab stages explicitly
         if: always()
+        env:
+          COMPILER_BUILD: ${{ steps.shader_compiler.outcome }}
+          SIMULATOR_TESTS: ${{ steps.simulator_tests.outcome }}
+          DEVICE_BUILD: ${{ steps.device_build.outcome }}
         run: |
-          if test -f SSDProbe/Resources/ShaderLab/ShaderLabFixture.json && test -f SSDProbe/Resources/ShaderLab/ShaderLabFixture.gfx10 && test -f SSDProbe/Resources/ShaderLab/ShaderLabFixture.dxil && test -f SSDProbe/Resources/ShaderLab/ShaderLabBuild.log && test -f SSDProbe/Resources/ShaderLab/ShaderLabTranslated.metallib; then
-            echo 'CONFIGURED: Shader Lab fixture manifest and translated library are present in the app resources.' | tee -a shader-subsystem-ci.log
-            echo 'NOT TESTED: iOS Simulator cannot establish A19 GPU execution; install the IPA on iPhone and run Shader Lab.' | tee -a shader-subsystem-ci.log
-          else
-            echo 'Shader Lab v0.1 stage report:' | tee -a shader-subsystem-ci.log
-            echo '1 Native Metal baseline: previously DEVICE VERIFIED by user; not rerun by this workflow.' | tee -a shader-subsystem-ci.log
-            echo '2 RDNA2 decoding: BLOCKED — no pinned BareMetalVI compiler revision or synthetic input fixture.' | tee -a shader-subsystem-ci.log
-            echo '3 IR generation: BLOCKED — no compiler-generated fixture pipeline.' | tee -a shader-subsystem-ci.log
-            echo '4 DXIL/backend generation: BLOCKED — no output from the selected GFX10 compiler.' | tee -a shader-subsystem-ci.log
-            echo '5 Metal conversion: BLOCKED — no valid compiler-generated DXIL fixture.' | tee -a shader-subsystem-ci.log
-            echo '6 Metal library loading: NOT RUN.' | tee -a shader-subsystem-ci.log
-            echo '7 GPU dispatch: NOT RUN.' | tee -a shader-subsystem-ci.log
-            echo '8 Correct output validation: NOT RUN.' | tee -a shader-subsystem-ci.log
-            echo '9 Persistent cache write: NOT RUN.' | tee -a shader-subsystem-ci.log
-            echo '10 Subsequent cache hit: NOT RUN.' | tee -a shader-subsystem-ci.log
-            echo 'The app will display the same blocked report; the native Metal control is not substituted.' | tee -a shader-subsystem-ci.log
-          fi
+          {
+            echo "Compiler static-library build: $COMPILER_BUILD"
+            echo "Simulator unit tests and linked diagnostic: $SIMULATOR_TESTS"
+            echo "Unsigned iOS device app build: $DEVICE_BUILD"
+            echo 'Native Metal baseline: separate device control, not run by CI.'
+            echo 'Metal conversion, translated library load, GPU dispatch, readback and cache reuse: NOT RUN.'
+            echo 'Physical iPhone execution requires a device test.'
+          } | tee -a shader-subsystem-ci.log
       - name: Package unsigned diagnostic IPA
         run: |
           mkdir -p ipa/Payload
@@ -92,4 +98,6 @@ jobs:
             shader-subsystem-ci.log
             SSDProbe-shader-diagnostic-unsigned.ipa
             SSDProbe/build/ShaderSubsystemTests.xcresult
+            SSDProbe/build/RustLibraries/*.log
+            SSDProbe/build/RustLibraries/*.json
           if-no-files-found: warn

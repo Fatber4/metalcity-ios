@@ -4,10 +4,16 @@ on:
   push:
     paths:
       - "SSDProbe/**"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/aot-arm64-probe.yml"
   pull_request:
     paths:
       - "SSDProbe/**"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/aot-arm64-probe.yml"
   workflow_dispatch:
 
@@ -19,6 +25,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Build linked shader compiler
+        uses: ./.github/actions/build-ios-shader-compiler
       - name: Record Xcode and SDK versions
         run: |
           xcodebuild -version | tee aot-probe-ci.log
@@ -60,4 +68,6 @@ jobs:
           path: |
             SSDProbe-aot-arm64-unsigned.ipa
             aot-probe-ci.log
+            SSDProbe/build/RustLibraries/*.log
+            SSDProbe/build/RustLibraries/*.json
           if-no-files-found: warn

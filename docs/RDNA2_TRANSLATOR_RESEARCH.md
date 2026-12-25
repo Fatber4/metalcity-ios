@@ -23,7 +23,7 @@ DXC is not part of the RDNA2 decode step. It compiles HLSL source to DXIL or SPI
 
 The production goal is to compile and store shaders on iPhone, not to ship a precompiled shader library from CI. The intended path is: read the selected shader input, decode GFX10 on-device, emit DXIL, call Apple's in-process `libmetalirconverter`, load the returned Metal library, dispatch and validate it, then write the library to the target iPhone's bounded internal app cache. The cache key must include the input and metadata hashes, compiler/converter versions, options, architecture, and GPU compatibility. CI remains responsible for compiler builds, synthetic fixture generation, and host-side validation; it does not precompile production game shaders.
 
-The app has no integrated RDNA2 decoder, DXIL generator, or Metal conversion pipeline yet. Shader Lab's current diagnostic expects a packaged test library and is only a temporary harness for library loading, dispatch, output validation, and cache behavior. A well-formed DXIL container is not labeled as an Xbox shader.
+The app now has a narrow C ABI integration for the pinned GFX10 compute compiler and a diagnostic that generates DXIL from a synthetic input. The new app build and device execution await verification. Metal conversion and translated GPU execution remain unimplemented. See [the compiler audit](RDNA2_DEVICE_COMPILER.md). A well-formed DXIL container alone does not establish Xbox shader compatibility.
 
 ## Source-level findings
 

@@ -4,10 +4,16 @@ on:
   push:
     paths:
       - "SSDProbe/**"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/ssd-probe.yml"
   pull_request:
     paths:
       - "SSDProbe/**"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/ssd-probe.yml"
   workflow_dispatch:
 
@@ -16,6 +22,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Build linked shader compiler
+        uses: ./.github/actions/build-ios-shader-compiler
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate Xcode project
@@ -35,3 +43,12 @@ jobs:
           name: ssd-probe-unsigned-ipa
           path: SSDProbe-unsigned.ipa
           if-no-files-found: error
+      - name: Upload compiler diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssd-probe-compiler-diagnostics
+          path: |
+            SSDProbe/build/RustLibraries/*.log
+            SSDProbe/build/RustLibraries/*.json
+          if-no-files-found: warn

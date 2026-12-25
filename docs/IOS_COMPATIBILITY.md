@@ -2,13 +2,13 @@
 
 ## Current app baseline
 
-SSD Probe is an XcodeGen iOS app with deployment target iOS 17. The existing workflow builds an unsigned `iphoneos` app and packages it as an IPA. It uses Swift, SwiftUI, UIKit, Foundation, and Metal. It does not currently contain Rust, a shader translator, or an external compiler dependency.
+SSD Probe is an XcodeGen iOS app with deployment target iOS 17. The workflow is configured to build an unsigned `iphoneos` app and package it as an IPA. The app includes Swift, SwiftUI, UIKit, Foundation, Metal and a pinned Rust compiler adapter. The new linkage awaits CI and device verification.
 
 ## Candidate compiler
 
-BareMetalVI's shader compiler is a Rust crate and is architecturally separable from its macOS game host. That does not establish that it compiles for `aarch64-apple-ios`: its dependency graph, build scripts, host-specific modules, and emitted DXIL options need an actual target build. The Windows/Mac game runtime, loader, system API implementations, and `baremetal-metal` host are not part of the iOS app integration proposal.
+BareMetalVI's isolated shader crate previously built for `aarch64-apple-ios` in CI. The new adapter builds a static library and exposes a narrow GFX10 compute entry point. Its app linkage and runtime behavior remain unverified. The Windows/Mac game runtime, loader, system API implementations, and `baremetal-metal` host are outside this integration.
 
-The first integration should be a no-game standalone Rust test target built for macOS ARM64 and iOS ARM64. Only after that succeeds should the crate be linked as a static library with a small C ABI. Swift should receive owned output bytes and structured diagnostics; Rust internal types should not cross the ABI.
+The adapter transfers owned DXIL bytes to Swift and provides a matching release function. See [the compiler audit](RDNA2_DEVICE_COMPILER.md) for the current input and verification contract.
 
 ## Metal converter and runtime
 
