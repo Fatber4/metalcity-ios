@@ -24,7 +24,8 @@ final class ShaderSubsystemTests: XCTestCase {
         let empty = await service.translate(ShaderInput(bytes: Data(), sourceDescription: "empty"), key: key)
         XCTAssertEqual(empty.status, .invalidInput)
 
-        let unknown = await service.translate(ShaderInput(bytes: Data([0x01, 0x02, 0x03, 0x04]), sourceDescription: "unknown"), key: key)
+        let unknownBytes = Data([0x01, 0x02, 0x03, 0x04])
+        let unknown = await service.translate(ShaderInput(bytes: unknownBytes, sourceDescription: "unknown"), key: makeKey(unknownBytes))
         XCTAssertEqual(unknown.status, .unsupportedShader)
     }
 
