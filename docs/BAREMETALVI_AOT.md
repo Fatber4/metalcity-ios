@@ -6,7 +6,11 @@
 
 **DEVICE VERIFIED — ABI v1.** On the base iPhone 17 running iOS 27.3, the signed framework loaded and all six cases matched, including unsigned wraparound and the 32-iteration loop. The original PE hash and the unsigned ARM64 hash matched the Windows artifacts. The diagnostic took 19.974 ms, including 16.477 ms for library loading and 0.012 ms for six calls. Footprint was 26 MB and process headroom was 3.27 GB before and after the test. The [previous C toolchain proof](WINDOWS_AOT_TOOLCHAIN.md) passed 5/5 and the [shader-cache proof](APPLE_METAL_CONVERTER.md#persistent-library-cache) remains verified for its synthetic fixture.
 
-**WINDOWS VERIFIED — ABI v2.** The pinned lifter emitted all three functions with zero stubs. The new runtime matched 24 original PE calls and passed four dispatch and import rejections, seven relocation checks, and invalid-argument tests. Windows built a 66,728-byte unsigned ARM64 framework executable for iOS 17 and packaged it into an earlier generic IPA to verify archive handling. Build the new generic app in CI to obtain the **Run AOT runtime test** button. CI and physical device validation for ABI v2 are pending.
+**WINDOWS VERIFIED — ABI v2.** The pinned lifter emitted all three functions with zero stubs. The runtime matched 24 original PE calls and passed four dispatch and import rejections, seven relocation checks, and invalid-argument tests. The local packager reported a 66,728-byte unsigned ARM64 framework executable for iOS 17. The local and CI manifests agree on the guest PE, generated source and unsigned framework hashes.
+
+**CI VERIFIED — ABI v2.** Windows passed 28 recompiler tests and 18 Python tests. The macOS job passed 22 simulator tests, built the generic app for iOS ARM64, and published the unsigned generic IPA.
+
+**DEVICE VERIFIED — ABI v2.** The iPhone loaded the signed 72,080-byte framework, resolved both exports, and passed all eight cases. The embedded original PE and unsigned ARM64 hashes matched the Windows manifest. Three DIR64 fixups mapped a 24,576-byte image at a delta of −1,921,367,856 bytes. The relocated read returned 48, indirect calls returned 67 and 151, and the typed import received 48 and returned 257 before the recompiled guest continued to output 427. Both invalid targets, the missing import, and the unsupported signature returned their expected statuses. Library load took 16.125 ms, runtime execution 0.119 ms, and the full diagnostic 19.570 ms. The two footprint samples were 25.4 MB and both process headroom samples were 3.27 GB.
 
 ## Pin and source audit
 
@@ -84,3 +88,30 @@ The builder validates `metalcity_imports.dll!metalcity_host_transform` as the so
 5. Send the Actions run link, `aot-runtime-build.log`, `aot-runtime-build-manifest.json`, `aot-runtime-macho.txt`, the packager's JSON and the phone's full **Copy log** output. Include iPhone model, iOS version and SideStore signing method. For CI failures also include the failing job log.
 
 ABI v2 supports this fixture's PE layout, three relocations, two leaf targets and one import signature. General executable loading, module dependency graphs, additional signatures, TLS, exceptions, arbitrary guest memory and Xbox APIs require separate runtime work. The initial target remains newer iPhones with at least 8 GB of physical RAM, with the base iPhone 17 as the primary test device. Future Apple Silicon Mac support remains research.
+
+## ABI v3 cross-module fixture
+
+**WINDOWS VERIFIED.** BareMetalVI independently lifted one function from each synthetic PE with zero stubs. Eight seed cases matched native x86-64 execution and independent arithmetic. Nine dependency rejections and the invalid-argument tests passed. Windows linked and validated a 99,808-byte unsigned iOS ARM64 framework and packaged it into an earlier generic IPA for an archive test. The app containing the new diagnostic still requires the branch's CI build and a signed iPhone run.
+
+`game.exe` imports `engine.dll!engine_transform` through two actual RIP-relative IAT calls. The engine computes `3 * input + 17` with 32-bit wraparound, reading 17 through its own relocated pointer. The caller passes the first result back into the engine, then adds its own relocated constant 29 and the saved seed. The build compares the caller with a native Windows DLL linked from the same caller object and the original engine DLL. It lifts the actual EXE and DLL separately. The pinned lifter rejected the original 32-bit addressing form of `LEA` in the engine, so the fixture uses an immediate `IMUL` for the same arithmetic.
+
+The bridge uses the pinned `rt_unit.c` records and each unit's own `IMG`, generated `RtEntry` table, and PE RVA. Upstream `crates/baremetal-recomp/src/rt_host.c::rt_image_add` and `rt_dispatch` establish the per-image ownership and call conventions. The fixture uses a two-entry registry and a checked `H(va)` projection into synthetic guest address space. Windows namespaces the generated symbols at compile time so both units fit in one signed framework. The build validates the PE exports independently against the lifter's export listing and verifies both IAT call instructions and return RVAs in LLVM disassembly.
+
+The EXE maps at guest VA `0x10000000`, the DLL at `0x20000000`, and the 512-byte stack at `0x30000000`. Each image has 24 KiB of separate backing storage, one DIR64 fixup, and a distinct compiled address projection. The registry rejects overlaps, range overflow, duplicate normalized names, and mismatched module ABIs. The import resolver folds ASCII case in the DLL name, matches the export name case-sensitively, and writes the resolved guest VA into the IAT. Dispatch uses that address to select the exact signed table entry. Guest memory access is checked against the active module and fixed stack slots. The bridge shares one Win64 CPU state across the boundary, checks both caller return slots against disassembly, and verifies that RSP and saved RBX survive both calls.
+
+ABI v3 exports `metalcity_aot_multimodule_version` and `metalcity_aot_multimodule_run` in `MetalCityAOTMultiModule.framework`. It has a separate 88-byte result structure reporting the guest bases, export address, relocation counts and deltas, engine reads and return values. ABI v1 and v2 have separate framework paths and controls. The registry handles this synthetic two-module layout and one typed import. A general loader still needs dependency graphs, more relocation and import forms, broader address handling, TLS, initialization, exception handling and Xbox API implementations.
+
+### Build, install and test ABI v3
+
+1. Publishing `feature/aot-cross-module` starts **BareMetalVI AOT Subsystem CI** with no inputs. Download `windows-ios-toolchain` from that run and extract `MetalCity-generic-unsigned.ipa` to `build/windows-aot-multimodule`. The `baremetalvi-aot-multimodule-windows-evidence` artifact contains both synthetic PEs, their inspections, the build log, the Mach-O report and the manifest. Build the device framework locally.
+2. From the repository root in PowerShell, run the following. Substitute the path to your LLVM 21.1.8 bin directory if needed.
+
+   ```powershell
+   $env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
+   powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tools\windows\build-aot-multimodule.ps1 -KeepIntermediates
+   powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tools\windows\package-aot-multimodule.ps1 -GenericIpa .\build\windows-aot-multimodule\MetalCity-generic-unsigned.ipa
+   ```
+
+3. Import `build/windows-aot-multimodule/MetalCity-aot-multimodule-unsigned.ipa` in **SideStore → My Apps → +**, then launch it from its Home Screen icon. To test multiple ABI versions in one install, add their frameworks to successive unsigned copies of the same generic IPA before signing.
+4. Tap **CPU Toolchain → Run multi-module AOT test**. For seed 7 expect two registered images and one nonzero-delta fixup each. Expect `engine.dll!engine_transform` at guest VA `0x20001000`, two calls and returns, two engine data reads, intermediate values 38 and 131, and final output 167. The nine rejection modes should pass, ending in `Multi-module validation: PASS, 10/10`.
+5. Send the Actions run link, `aot-multimodule-build.log`, `aot-multimodule-build-manifest.json`, `aot-multimodule-macho.txt`, the packager's JSON, and the complete iPhone **Copy log** output. Include the phone model, iOS version, and any signing or loading error.

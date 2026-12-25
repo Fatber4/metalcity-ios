@@ -6,7 +6,8 @@ param(
     [string]$Python = 'python',
     [string]$OutputDir = 'build/windows-aot',
     [switch]$KeepIntermediates,
-    [switch]$RuntimeFixture
+    [switch]$RuntimeFixture,
+    [switch]$MultiModuleFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,7 +66,13 @@ function Initialize-MetalCityMsvcLibraries {
 
 Initialize-MetalCityMsvcLibraries
 $pythonCommand = Get-Command -Name $Python -CommandType Application | Select-Object -First 1
-$scriptName = if ($RuntimeFixture) { 'aot_runtime.py' } else { 'aot_fixture.py' }
+$scriptName = if ($MultiModuleFixture) {
+    'aot_multimodule.py'
+} elseif ($RuntimeFixture) {
+    'aot_runtime.py'
+} else {
+    'aot_fixture.py'
+}
 $arguments = @((Join-Path $PSScriptRoot $scriptName), 'build', '--output-dir', $OutputDir)
 if ($LlvmBin) { $arguments += @('--llvm-bin', $LlvmBin) }
 if ($SdkRoot) { $arguments += @('--sdk-root', $SdkRoot) }

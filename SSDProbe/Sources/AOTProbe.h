@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "MetalCityShaderCompiler.h"
 #include "AOTRuntimeABI.h"
+#include "AOTMultiModuleABI.h"
 #ifdef __OBJC__
 #import "MetalShaderConverterBridge.h"
 #endif

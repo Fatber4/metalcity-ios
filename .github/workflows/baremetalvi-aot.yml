@@ -2,7 +2,7 @@ name: BareMetalVI AOT Subsystem CI
 
 on:
   push:
-    branches: [feature/baremetalvi-aot, feature/aot-runtime-abi]
+    branches: [feature/baremetalvi-aot, feature/aot-runtime-abi, feature/aot-cross-module]
   pull_request:
     paths:
       - "tools/windows/**"
@@ -69,6 +69,9 @@ jobs:
         run: |
           python -m unittest discover -s tools/windows -v 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Lift and compare both PE modules, then inspect the unsigned ARM64 framework
+        run: |
+          .\tools\windows\build-aot-multimodule.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -83,4 +86,17 @@ jobs:
             build/windows-aot-runtime/aot-runtime-guest.dll
             build/windows-aot-runtime/aot-runtime-guest-disassembly.txt
             build/windows-aot-runtime/aot-runtime-macho.txt
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: baremetalvi-aot-multimodule-windows-evidence
+          path: |
+            aot-windows-ci.log
+            build/windows-aot-multimodule/game.exe
+            build/windows-aot-multimodule/engine.dll
+            build/windows-aot-multimodule/*-inspection.txt
+            build/windows-aot-multimodule/aot-multimodule-build.log
+            build/windows-aot-multimodule/aot-multimodule-build-manifest.json
+            build/windows-aot-multimodule/aot-multimodule-macho.txt
           if-no-files-found: warn

@@ -51,6 +51,7 @@ jobs:
           ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
           test ! -e ipa/Payload/SSDProbe.app/Frameworks/MetalCityTest.framework
           test ! -e ipa/Payload/SSDProbe.app/Frameworks/MetalCityAOTRuntime.framework
+          test ! -e ipa/Payload/SSDProbe.app/Frameworks/MetalCityAOTMultiModule.framework
           (cd ipa && zip -qr ../MetalCity-generic-unsigned.ipa Payload)
           unzip -tq MetalCity-generic-unsigned.ipa
       - uses: actions/upload-artifact@v4

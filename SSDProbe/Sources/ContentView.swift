@@ -29,6 +29,8 @@ struct ContentView: View {
     @State private var isRunningBareMetalAOT = false
     @State private var aotRuntimeReport = "Not run yet"
     @State private var isRunningAOTRuntime = false
+    @State private var aotMultiModuleReport = "Not run yet"
+    @State private var isRunningAOTMultiModule = false
     @State private var metalShaderSummary = "Not run yet"
     @State private var isRunningMetalShaderProbe = false
     @State private var shaderLabSummary = "Not run yet"
@@ -37,6 +39,10 @@ struct ContentView: View {
     @State private var isRunningRDNA2Compiler = false
     @State private var translatedGPUReport = "Not run yet"
     @State private var isRunningTranslatedGPU = false
+
+    private var isRunningCPUFramework: Bool {
+        isRunningWindowsARM64 || isRunningBareMetalAOT || isRunningAOTRuntime || isRunningAOTMultiModule
+    }
 
     var body: some View {
         NavigationStack {
@@ -133,7 +139,7 @@ struct ContentView: View {
                             isRunningWindowsARM64 = false
                         }
                     }
-                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT || isRunningAOTRuntime)
+                    .disabled(isRunningCPUFramework)
                     Text(windowsARM64Report)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
@@ -148,7 +154,7 @@ struct ContentView: View {
                             isRunningBareMetalAOT = false
                         }
                     }
-                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT || isRunningAOTRuntime)
+                    .disabled(isRunningCPUFramework)
                     Text(bareMetalAOTReport)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
@@ -163,8 +169,23 @@ struct ContentView: View {
                             isRunningAOTRuntime = false
                         }
                     }
-                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT || isRunningAOTRuntime)
+                    .disabled(isRunningCPUFramework)
                     Text(aotRuntimeReport)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningAOTMultiModule ? "Running…" : "Run multi-module AOT test") {
+                        isRunningAOTMultiModule = true
+                        Task {
+                            let report = await Task.detached(priority: .userInitiated) {
+                                AOTMultiModuleDiagnostic.run()
+                            }.value
+                            aotMultiModuleReport = report.joined(separator: "\n")
+                            for line in report { log("BareMetalVI multi-module AOT: \(line)") }
+                            isRunningAOTMultiModule = false
+                        }
+                    }
+                    .disabled(isRunningCPUFramework)
+                    Text(aotMultiModuleReport)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }

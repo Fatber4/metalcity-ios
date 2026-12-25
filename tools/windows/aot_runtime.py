@@ -32,8 +32,8 @@ WINDOWS = "x86_64-pc-windows-msvc"
 BRIDGE_HEADER = aot.ROOT / "SSDProbe/Sources/AOTRuntimeABI.h"
 
 
-def image_layout(pe):
-    """Map the built fixture's sections and resolve its single named IAT slot."""
+def map_fixture_image(pe, *, is_dll=True):
+    """Map the bounded five-section fixture shared by the ABI v2 and v3 builds."""
     data = pe.read_bytes()
     if not 64 <= len(data) <= 65536 or data[:2] != b"MZ":
         raise ValueError("Expected a bounded synthetic PE")
@@ -43,14 +43,14 @@ def image_layout(pe):
     machine, count, _, _, _, opt_size, flags = struct.unpack_from("<HHIIIHH", data, offset + 4)
     opt = offset + 24
     (magic,) = struct.unpack_from("<H", data, opt)
-    if (machine, magic, opt_size, count) != (0x8664, 0x20B, 240, 5) or not flags & 0x2000:
-        raise ValueError("Expected the five-section AMD64 PE32+ DLL fixture")
+    if (machine, magic, opt_size, count) != (0x8664, 0x20B, 240, 5) or bool(flags & 0x2000) != is_dll:
+        raise ValueError("Unexpected AMD64 PE32+ fixture type")
     (entry,) = struct.unpack_from("<I", data, opt + 16)
     preferred, alignment = struct.unpack_from("<QI", data, opt + 24)
     size, headers = struct.unpack_from("<II", data, opt + 56)
     (directory_count,) = struct.unpack_from("<I", data, opt + 108)
     sections = opt + opt_size
-    if (entry or directory_count != 16 or alignment != 4096 or
+    if (bool(entry) == is_dll or directory_count != 16 or alignment != 4096 or
             not 65536 <= preferred <= (1 << 64) - 1 - size or preferred % 65536 or
             not sections + count * 40 <= headers <= min(size, len(data), 4096) or
             not size <= 65536 or size % alignment):
@@ -77,40 +77,57 @@ def image_layout(pe):
         raw_end = raw + raw_length
     if spans.keys() != {b".text", b".rdata", b".data", b".pdata", b".reloc"}:
         raise ValueError("Unexpected PE section names")
+    return image, spans, directories, preferred, entry
 
-    def within(name, rva, length):
-        base, size = spans[name]
-        if not base <= rva <= base + size - length or length <= 0:
-            raise ValueError(f"{name!r} does not contain RVA {rva:#x} ({length} bytes)")
 
-    def require_string(rva, expected):
-        text = expected.encode() + b"\0"
-        within(b".rdata", rva, len(text))
-        if image[rva:rva + len(text)] != text:
-            raise ValueError(f"Unexpected PE import name at RVA {rva:#x}")
+def within(spans, name, rva, length):
+    base, size = spans[name]
+    if not base <= rva <= base + size - length or length <= 0:
+        raise ValueError(f"{name!r} does not contain RVA {rva:#x} ({length} bytes)")
 
+
+def fixture_name(image, spans, rva):
+    within(spans, b".rdata", rva, 1)
+    base, size = spans[b".rdata"]
+    end = image.find(0, rva, min(base + size, rva + 64))
+    if end < 0:
+        raise ValueError("Unterminated fixture name")
+    name = image[rva:end].decode("ascii")
+    if not re.fullmatch(r"[a-zA-Z0-9_.]+", name):
+        raise ValueError("Invalid fixture name")
+    return name
+
+
+def named_import(image, spans, directories):
     imports, import_bytes = directories[1]
-    within(b".rdata", imports, 40)
+    within(spans, b".rdata", imports, 40)
     lookup, time, forward, dll, iat = struct.unpack_from("<IIIII", image, imports)
     if import_bytes != 40 or time or forward or any(image[imports + 20:imports + 40]):
         raise ValueError("Expected one PE import descriptor and its terminator")
-    require_string(dll, PROVIDER)
-    within(b".rdata", lookup, 16)
-    within(b".rdata", iat, 16)
+    within(spans, b".rdata", lookup, 16)
+    within(spans, b".rdata", iat, 16)
     hint_name, terminator = struct.unpack_from("<QQ", image, lookup)
-    within(b".rdata", hint_name, 2)
-    require_string(hint_name + 2, TRANSFORM)
+    within(spans, b".rdata", hint_name, 2)
     if (lookup == iat or lookup % 8 or iat % 8 or terminator or directories[12] != (iat, 16)
             or struct.unpack_from("<QQ", image, iat) != (hint_name, 0)):
         raise ValueError("Unexpected PE lookup or address table")
+    return fixture_name(image, spans, dll), fixture_name(image, spans, hint_name + 2), iat
+
+
+def image_layout(pe):
+    """Map ABI v2's fixture and resolve its single named IAT slot."""
+    image, spans, directories, preferred, _ = map_fixture_image(pe)
+    dll, symbol, iat = named_import(image, spans, directories)
+    if (dll, symbol) != (PROVIDER, TRANSFORM):
+        raise ValueError("Unexpected ABI v2 PE import name")
     reloc_rva, reloc_bytes = directories[5]
-    within(b".reloc", reloc_rva, reloc_bytes)
+    within(spans, b".reloc", reloc_rva, reloc_bytes)
     data_rva, data_bytes = spans[b".data"]
     text_rva, text_bytes = spans[b".text"]
     if reloc_bytes < 16 or data_bytes != 28:
         raise ValueError("Unexpected initialized data or relocation length")
     return image, {
-        "PREFERRED": preferred, "IMAGE_BYTES": size, "DATA_RVA": data_rva, "DATA_BYTES": data_bytes,
+        "PREFERRED": preferred, "IMAGE_BYTES": len(image), "DATA_RVA": data_rva, "DATA_BYTES": data_bytes,
         "RELOC_RVA": reloc_rva, "RELOC_BYTES": reloc_bytes, "IAT_RVA": iat,
         "TEXT_RVA": text_rva, "TEXT_BYTES": text_bytes,
     }
@@ -132,14 +149,15 @@ def generate_guest(clang, linker, scratch):
     return pe
 
 
-def compile_module(clang, linker, target, scratch, lifted, sources, sdk_root, headers):
+def compile_module(clang, linker, target, scratch, lifted, sources, sdk_root, headers, *,
+                   library=LIBRARY, install_name=INSTALL_NAME, exports=EXPORTS, bridge_header=BRIDGE_HEADER):
     objects = []
     includes = ["-isysroot", sdk_root] if sdk_root else ["-isystem", headers]
     for source in sources:
         obj = scratch / f"{target}-{source.stem}.o"
         ios.run_tool([clang, f"--target={target}", "-O2", "-ffreestanding", "-fvisibility=hidden",
                       "-fno-stack-protector", "-I", lifted, "-I", scratch, "-I", ios.FIXTURES,
-                      "-I", BRIDGE_HEADER.parent, *includes, "-c", source, "-o", obj])
+                      "-I", bridge_header.parent, *includes, "-c", source, "-o", obj])
         objects.append(obj)
     if target == WINDOWS:
         module = scratch / "recompiled-host.dll"
@@ -148,10 +166,10 @@ def compile_module(clang, linker, target, scratch, lifted, sources, sdk_root, he
         sdk_version, sdk_flags, _ = ios.sdk_inputs(sdk_root)
         if not sdk_root:
             sdk_flags = [ios.FIXTURES / "libSystem-aot-interface.tbd"]
-        module = scratch / LIBRARY
+        module = scratch / library
         ios.run_tool([linker, "-dylib", "-arch", "arm64", "-platform_version", "ios", "17.0", sdk_version,
-                      "-install_name", INSTALL_NAME, "-undefined", "error", "-no_adhoc_codesign",
-                      *(arg for symbol in EXPORTS for arg in ("-exported_symbol", symbol.decode())),
+                      "-install_name", install_name, "-undefined", "error", "-no_adhoc_codesign",
+                      *(arg for symbol in exports for arg in ("-exported_symbol", symbol.decode())),
                       "-o", module, *objects, *sdk_flags])
     return module
 
