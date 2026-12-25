@@ -12,7 +12,7 @@ Research checked on 2026-12-25. These projects serve different roles; none is a 
 
 ### Metal and Apple-platform direction
 
-[BareMetalVI](https://github.com/BareMetalVI/BareMetalVI) is the primary RDNA2 compiler candidate. Its `baremetal-shader` Rust crate is documented as translating Xbox GFX10 machine code to DXIL and includes synthetic shader tests and refusal diagnostics. Its `baremetal-metal` host is a macOS backend, not an iOS backend. The repository is GPL-3.0. No compiler code is integrated: the exact revision and dependency graph still need pinning and license review, and iOS ARM64 compilation has not been demonstrated. See [translator research](docs/RDNA2_TRANSLATOR_RESEARCH.md).
+[BareMetalVI](https://github.com/BareMetalVI/BareMetalVI) is the primary RDNA2 compiler candidate. Its `baremetal-shader` Rust crate is documented as translating Xbox GFX10 machine code to DXIL and includes synthetic shader tests and refusal diagnostics. Its `baremetal-metal` host is a macOS backend, not an iOS backend. The repository is GPL-3.0; MetalCity has selected GPL-3.0-only in [`LICENSE`](LICENSE). No compiler code is integrated yet: the exact revision and dependency graph still need pinning and license review, and iOS ARM64 compilation has not been demonstrated. See [translator research](docs/RDNA2_TRANSLATOR_RESEARCH.md).
 
 [VIvid](https://github.com/Deya012/VIvid) is now the closest end-to-end architecture reference. Its README describes a native macOS process, an x86-64-to-ARM64 ahead-of-time path, roughly 1,000 Windows/Xbox system functions reimplemented in Rust, and direct D3D12.X-to-Metal rendering through Apple's Metal Shader Converter. Its macOS launcher and run logs may also inform our app workflow. The project is still macOS-only and explicitly says it is not playable: it reaches the prologue, reports about 1–3 FPS in the world, and estimates shader translation at about 97%, with 636 shaders still refused. Stability and memory work remain open. These status figures are project-reported, not independent benchmarks. It is GPL-3.0 and credits work from VIctory and earlier macOS ports; inspect its license and full credits before reusing code.
 
@@ -46,7 +46,13 @@ VIvid makes the AOT ARM64 route worth studying, but it does not settle whether g
 
 It also has a 30-second SSD test and a five-minute mixed CPU and Metal memory test. The mixed test targets up to 5 GiB across an SSD-read CPU cache and staged shared Metal buffers, with a small compute shader running on one buffer. Diagnostics include compute pass count and time, sampled minimum headroom, and current and peak iOS thermal state. The target uses app-limit headroom at test start with a 128 MiB planning margin above the 1 GiB reserve. It stops after two consecutive one-second samples below 1 GiB and checks the reserve again at completion. LiveContainer reports host-process memory, and termination can still happen between samples. This synthetic test measures storage and memory behavior; it does not emulate game assets, Xbox APIs, or a console renderer. The diagnostic changes need a successful GitHub build and device run before they are considered verified.
 
-The app also contains an ARM64-linked C execution probe, a native MSL compute baseline with readback validation, a strict DXBC/DXIL container detector, a structured translation service boundary, and a bounded persistent shader cache. These are preparation and baseline components; no GFX10 decoder, DXIL emitter, Metal Shader Converter integration, or translated shader dispatch is implemented. The service reports the backend unavailable. The native MSL check is not an RDNA2 translation test.
+The app also contains an ARM64-linked C execution probe, a native MSL compute baseline with readback validation, a strict DXBC/DXIL container detector, a structured translation service boundary, and a bounded persistent shader cache. The Shader Lab v0.1 harness can load and dispatch a compiler-generated translated library, but no GFX10 decoder, DXIL emitter, or converter pipeline is integrated yet. The general translation service reports the backend unavailable. The native MSL check is not an RDNA2 translation test.
+
+### Verified iPhone 17 baseline supplied by the user
+
+Use the latest device log as the current native hardware baseline. The five-minute mixed SSD + Metal test streamed about 10,280 MiB at 34.3 MiB/s, stabilized around 4.92–4.94 GB footprint with at least 1.06 GB sampled headroom, stayed thermally nominal, completed 160 compute passes, and reported 60 FPS. The bundled AOT C probe passed twice with repeatable checksums. Native Metal compute passed twice with all 64 values validated; this is a native MSL control, not RDNA2 translation. The separate 30-second SSD test streamed about 36.2 MiB/s at 60 FPS with zero Metal stress buffers. Two later five-minute starts have unknown outcomes because no completion/failure lines were recorded. Do not repeat these tests just to re-establish this baseline.
+
+Shader Lab v0.1 now has an app-side harness for a compiler-generated translated library: manifest/hash checks, Metal library and pipeline loading, output-checked dispatch, persistent cache write, and cache reload/dispatch. The compiler-generated GFX10 fixture and pinned BareMetalVI integration remain blocked; therefore no RDNA2 stage or A19 translated-shader result is claimed. See [`SSDProbe/README.md`](SSDProbe/README.md#shader-lab-v01).
 
 ## Build and storage constraints
 
@@ -62,10 +68,11 @@ Keep title data, keys, and generated game assets out of the repository and CI ar
 2. Verify SSD folder selection, sustained reads, disconnect behavior, and recovery on the iPhone.
 3. Run the mixed CPU and Metal memory test in stages; record memory footprint, headroom, throughput, compute failures, and temperature. Set a lower target if the system becomes unstable.
 4. Prove the signed iOS execution path for a small, game-independent AOT-generated ARM64 module; do not assume macOS AOT behavior transfers to iOS.
-5. Resolve BareMetalVI GPL-3.0 compatibility, pin and audit its compiler revision, then prove a standalone host and iOS ARM64 build of the shader crate.
-6. Add a verified synthetic GFX10 compute fixture, explicit refusal tests, and host DXIL output validation.
-7. Test Apple's converter path from DXIL to a library, then add on-device library/pipeline/dispatch/readback validation.
-8. Reassess feasibility before expanding toward a full compatibility layer.
+5. Pin BareMetalVI's compiler revision and audit its transitive dependencies under GPL-3.0-only, then prove a standalone host and iOS ARM64 build of the shader crate.
+6. Pin BareMetalVI's revision, audit its dependency licenses, and generate a synthetic GFX10 compute fixture through its actual decoder, IR, and DXIL emitter.
+7. Convert that exact DXIL with Apple's Metal Shader Converter and record compiler/converter versions, stage logs, and artifact hashes in the Shader Lab bundle manifest.
+8. Run Shader Lab on iPhone and require translated library load, correct dispatch output, persistent cache write, and a later cache hit before claiming A19 translation success.
+9. Reassess feasibility before expanding toward a full compatibility layer.
 
 ## Project links
 

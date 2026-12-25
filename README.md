@@ -1,5 +1,7 @@
 # MetalCity
 
+MetalCity source is licensed under GPL-3.0-only; see [`LICENSE`](LICENSE) and preserve third-party notices.
+
 MetalCity is a research project exploring whether Xbox Series X|S software could run locally on iPhone through an iOS compatibility layer. Its current prototype, SSD Probe, tests external-drive access, sustained reads, memory pressure, and a small Metal workload. It does not run Xbox games.
 
 Large game data is intended to stay on an external SSD and be read in place. The IPA should contain the launcher and essential runtime files, not a copy of the full game. Builds run on GitHub-hosted macOS runners because the project has no Mac.
@@ -10,10 +12,10 @@ Large game data is intended to stay on an external SSD and be read in place. The
 
 The probe is a storage and memory experiment. It does not establish that a console game, its assets, or its shaders can run on iPhone. See [Project Summary](PROJECT_SUMMARY.md) for the current project shortlist, goals, constraints, and feasibility risks.
 
-The app includes separate native-code and native Metal compute diagnostics, plus an experimental shader service/cache boundary. No RDNA2 translation backend is integrated yet. See the [translator research](docs/RDNA2_TRANSLATOR_RESEARCH.md) and [Apple converter notes](docs/APPLE_METAL_CONVERTER.md).
+The app includes separate native-code and native Metal compute diagnostics, plus Shader Lab v0.1's device-side translated-library validation and persistent-cache path. Shader Lab requires a real BareMetalVI-generated GFX10 → IR → DXIL artifact converted by Apple's Metal Shader Converter. The compiler fixture and pinned integration are not present yet, so translation remains blocked; the native Metal control is never counted as a translation pass. See [Shader Lab status](SSDProbe/README.md#shader-lab-v01), the [translator research](docs/RDNA2_TRANSLATOR_RESEARCH.md), and [Apple converter notes](docs/APPLE_METAL_CONVERTER.md).
 
 ## Build
 
 The [SSD Probe workflow](.github/workflows/ssd-probe.yml) uses XcodeGen and Xcode on a GitHub macOS runner. It uploads an unsigned IPA artifact. The artifact needs a signing and installation path before device use; a successful CI build confirms compilation only.
 
-The [Shader Subsystem CI workflow](.github/workflows/shader-subsystem.yml) runs the container/cache unit tests on an iOS Simulator and builds an unsigned ARM64 iOS app. Its log explicitly marks RDNA2 translation and conversion as blocked. It does not test the iPhone GPU or A19.
+The [Shader Subsystem CI workflow](.github/workflows/shader-subsystem.yml) runs the container/cache unit tests on an iOS Simulator, builds an unsigned ARM64 iOS app, and reports Shader Lab's compiler/backend stages independently. With the current checkout it explicitly marks GFX10 translation and conversion as blocked. Simulator CI does not test the iPhone GPU or A19.

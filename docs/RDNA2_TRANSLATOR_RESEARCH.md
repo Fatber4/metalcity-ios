@@ -21,7 +21,7 @@ DXC is not part of the RDNA2 decode step. It compiles HLSL source to DXIL or SPI
 
 ## What this repository implements today
 
-The current app has no RDNA2 decoder, DXIL generator, Metal converter integration, shader cache, or translated-shader dispatch. The implementation in this milestone adds structured interfaces, strict DXBC/DXIL container validation, an internal cache, a native MSL compute baseline, and CI coverage for those parts. A well-formed DXIL container is not labeled as an Xbox shader and is not reported as translated. The RDNA2 backend explicitly returns unavailable until the selected compiler is legally and technically integrated.
+The app has no integrated RDNA2 decoder, DXIL generator, or Metal conversion pipeline. Shader Lab v0.1 adds a device harness that accepts a compiler-generated GFX10/DXIL/metallib artifact bundle, checks hashes and a stage log, loads and dispatches the translated library, validates output, and exercises persistent cache write/read. With no generated fixture in the repository, the app continues to report translation blocked. A well-formed DXIL container is not labeled as an Xbox shader.
 
 ## Source-level findings
 
@@ -31,7 +31,7 @@ The current app has no RDNA2 decoder, DXIL generator, Metal converter integratio
 - The architecture notes describe `baremetal_shader::ir::build`, control-flow structuring that removes EXEC from the per-lane representation, range analysis for register-relative moves, resource tracing, and DXIL emission.
 - The project describes synthetic instruction/control-flow/resource tests and native Metal tests. Its shader refusal paths are diagnostics, not silent success.
 - `crates/baremetal-metal` is a macOS Metal host, not an iOS backend. The project requires an Apple Silicon Mac, macOS 15+, and Metal Shader Converter tooling for its supported host workflow.
-- The repository is GPL-3.0. The shader crate cannot be copied or linked into this project without an explicit distribution and license decision. Its exact upstream commit and full dependency graph were not retrievable from this restricted environment, so no revision is pinned here.
+- The repository is GPL-3.0. MetalCity selected GPL-3.0-only, but the exact upstream commit and full dependency graph still need pinning and audit; no compiler source has been integrated yet.
 - Its GFX10 instruction coverage is the strongest candidate among the inspected repositories, but the project's own README says several hundred shaders remain refused and that translation does not prove correctness. No independent coverage claim is made here.
 
 ### VIvid
@@ -48,8 +48,7 @@ DXC compiles HLSL to DXIL and SPIR-V. It is not a GFX10 machine-code decoder. Th
 
 ## Integration gates
 
-1. Make a project license decision compatible with the candidate compiler's GPL-3.0 terms, or obtain a separately licensed implementation. Do not copy code before that decision.
-2. Pin an exact upstream revision and audit every transitive crate and build script.
+1. Pin an exact upstream revision and audit every transitive crate and build script under the project's GPL-3.0-only license.
 3. Build the isolated shader crate for macOS ARM64 and iOS ARM64. The external macOS host compiling does not prove the compiler crate is iOS-compatible.
 4. Establish a legally usable synthetic GFX10 compute fixture with stage metadata and known expected semantics.
 5. Demonstrate explicit unsupported-instruction reporting and DXIL validation on the host.

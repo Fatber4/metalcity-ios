@@ -58,13 +58,26 @@ jobs:
             -arch arm64 \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a ../shader-subsystem-ci.log
-      - name: Report unavailable translation stages explicitly
+      - name: Report Shader Lab stages explicitly
         if: always()
         run: |
-          echo 'BLOCKED: BareMetalVI GFX10 compiler is not integrated; no RDNA2 shader was decoded.' | tee -a shader-subsystem-ci.log
-          echo 'BLOCKED: Only a synthetic DXBC container-header fixture exists; no valid RDNA2 shader or DXIL program fixture is present.' | tee -a shader-subsystem-ci.log
-          echo 'BLOCKED: Apple converter was not invoked because no valid translated DXIL fixture exists.' | tee -a shader-subsystem-ci.log
-          echo 'NOT TESTED: iPhone GPU execution and A19 compatibility require a physical device.' | tee -a shader-subsystem-ci.log
+          if test -f SSDProbe/Resources/ShaderLab/ShaderLabFixture.json && test -f SSDProbe/Resources/ShaderLab/ShaderLabFixture.gfx10 && test -f SSDProbe/Resources/ShaderLab/ShaderLabFixture.dxil && test -f SSDProbe/Resources/ShaderLab/ShaderLabBuild.log && test -f SSDProbe/Resources/ShaderLab/ShaderLabTranslated.metallib; then
+            echo 'CONFIGURED: Shader Lab fixture manifest and translated library are present in the app resources.' | tee -a shader-subsystem-ci.log
+            echo 'NOT TESTED: iOS Simulator cannot establish A19 GPU execution; install the IPA on iPhone and run Shader Lab.' | tee -a shader-subsystem-ci.log
+          else
+            echo 'Shader Lab v0.1 stage report:' | tee -a shader-subsystem-ci.log
+            echo '1 Native Metal baseline: previously DEVICE VERIFIED by user; not rerun by this workflow.' | tee -a shader-subsystem-ci.log
+            echo '2 RDNA2 decoding: BLOCKED — no pinned BareMetalVI compiler revision or synthetic input fixture.' | tee -a shader-subsystem-ci.log
+            echo '3 IR generation: BLOCKED — no compiler-generated fixture pipeline.' | tee -a shader-subsystem-ci.log
+            echo '4 DXIL/backend generation: BLOCKED — no output from the selected GFX10 compiler.' | tee -a shader-subsystem-ci.log
+            echo '5 Metal conversion: BLOCKED — no valid compiler-generated DXIL fixture.' | tee -a shader-subsystem-ci.log
+            echo '6 Metal library loading: NOT RUN.' | tee -a shader-subsystem-ci.log
+            echo '7 GPU dispatch: NOT RUN.' | tee -a shader-subsystem-ci.log
+            echo '8 Correct output validation: NOT RUN.' | tee -a shader-subsystem-ci.log
+            echo '9 Persistent cache write: NOT RUN.' | tee -a shader-subsystem-ci.log
+            echo '10 Subsequent cache hit: NOT RUN.' | tee -a shader-subsystem-ci.log
+            echo 'The app will display the same blocked report; the native Metal control is not substituted.' | tee -a shader-subsystem-ci.log
+          fi
       - name: Package unsigned diagnostic IPA
         run: |
           mkdir -p ipa/Payload

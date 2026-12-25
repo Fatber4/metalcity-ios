@@ -25,6 +25,8 @@ struct ContentView: View {
     @State private var isRunningAOTProbe = false
     @State private var metalShaderSummary = "Not run yet"
     @State private var isRunningMetalShaderProbe = false
+    @State private var shaderLabSummary = "Not run yet"
+    @State private var isRunningShaderLab = false
 
     var body: some View {
         NavigationStack {
@@ -96,10 +98,30 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("Shader Lab v0.1 · translated RDNA2") {
+                    Text(shaderLabSummary)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningShaderLab ? "Running Shader Lab…" : "Run translated shader test") {
+                        runShaderLab()
+                    }
+                    .disabled(isRunningShaderLab)
+                    Text("Requires a Metal library produced from the bundled synthetic GFX10 fixture by the selected RDNA2 compiler and Apple’s converter. A missing fixture or provenance record is reported as blocked; the native Metal control is never substituted.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("RDNA2 translation subsystem") {
                     Text("Backend status: unavailable. The project has not integrated a verified GFX10 decoder or DXIL-to-Metal backend. Unknown shader bytes and unsupported instructions are not reported as translated.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+
+                Section("License") {
+                    Text("MetalCity is licensed under GPL-3.0-only. This software is provided without warranty.")
+                        .font(.footnote)
+                    Link("View the GPL-3.0 license", destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!)
+                    Link("MetalCity source code", destination: URL(string: "https://github.com/Fatber4/metalcity-ios")!)
                 }
 
                 Section("Read probe") {
@@ -239,6 +261,22 @@ struct ContentView: View {
                 metalShaderSummary = report
                 isRunningMetalShaderProbe = false
                 log("Native Metal compute baseline: \(report)")
+            }
+        }
+    }
+
+    private func runShaderLab() {
+        guard !isRunningShaderLab else { return }
+        isRunningShaderLab = true
+        shaderLabSummary = "Running staged translation evidence check…"
+        log("Shader Lab v0.1 started; native Metal baseline is a separate control")
+
+        Task.detached(priority: .userInitiated) {
+            let report = await ShaderLabDiagnostic.run()
+            await MainActor.run {
+                shaderLabSummary = report.lines.joined(separator: "\n")
+                for line in report.lines { log("Shader Lab: \(line)") }
+                isRunningShaderLab = false
             }
         }
     }
