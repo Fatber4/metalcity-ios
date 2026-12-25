@@ -18,4 +18,4 @@ Use BareMetalVI's `baremetal-shader` as the primary compiler candidate and Apple
 - No inspected project provides a ready-made iOS runtime.
 - No repository's shader percentage is treated as an independent instruction-coverage measurement.
 - A compiler returning DXIL is not proof the shader is semantically correct.
-- A macOS converter run is not proof the generated library loads or runs on A19.
+- A macOS converter run is not proof the generated library loads or runs on the iPhone 17 reference device or later iPhone models.

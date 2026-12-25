@@ -100,9 +100,10 @@ iPhone app. Replace the temporary packaged-library test with an on-device path
 that consumes the synthetic GFX10 input, generates DXIL, converts it in-process,
 loads the returned library, binds the fixture's root constants/output descriptor,
 validates all 64 results for each case, and persists/reloads the converted
-library in the device cache. Apple's converter is documented as offering the C
-API on iOS beginning with version 3.1; SDK/link availability and A19 execution
-still require validation. The upstream [native host GPU
+library in the target iPhone's internal app cache. Apple's converter is documented as offering the C
+API on iOS beginning with version 3.1; SDK/link availability and execution on
+the iPhone 17 reference device still require validation. Results on that device
+will not establish support across later iPhone generations. The upstream [native host GPU
 documentation](https://github.com/BareMetalVI/BareMetalVI/blob/main/docs/native-host-gpu.md)
 provides context for the test path. [Apple documents](https://developer.apple.com/metal/shader-converter/)
 the converter as a CLI and a C library, with library support on iOS starting

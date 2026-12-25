@@ -5,7 +5,7 @@ import Metal
 
 /// Temporary device harness for a packaged translated-library artifact.
 /// Target architecture performs GFX10-to-DXIL and libmetalirconverter work
-/// in-process on iPhone, then stores the resulting library in the device cache.
+/// in-process on iPhone, then stores the resulting library in the target iPhone's internal app cache.
 enum ShaderLabDiagnostic {
     private struct Manifest: Decodable {
         let schemaVersion: Int

@@ -27,7 +27,7 @@ The project's target is the `libmetalirconverter` C API inside the iOS app. The 
 
 - The app currently targets iOS 17. Apple's page says converter-produced Metal libraries require Argument Buffers Tier 2 and macOS 14/iOS 17 or newer for the documented feature set.
 - Availability of the C library in the selected Xcode/iOS SDK, linker settings, runtime availability, and the iPhone's Metal feature support remain to be tested.
-- A19 support for a feature must be queried from `MTLDevice` at runtime where the API allows it. Do not infer the feature set from a Mac runner.
+- Query required Metal features from `MTLDevice` at runtime where the API allows it. The iPhone 17 reference-device test does not establish feature support across later iPhone models; do not infer device support from a Mac runner.
 - Do not assume macOS Metal binary archives or compiled pipeline state artifacts can be reused on iPhone. Use device- and compatibility-specific cache keys and validate archive behavior on-device.
 
 ## Current status

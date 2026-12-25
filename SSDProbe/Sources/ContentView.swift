@@ -118,10 +118,10 @@ struct ContentView: View {
                 }
 
                 Section("License") {
-                    Text("MetalCity is licensed under GPL-3.0-only. This software is provided without warranty.")
+                    Text("MetalCity iOS is licensed under GPL-3.0-only. This software is provided without warranty.")
                         .font(.footnote)
                     Link("View the GPL-3.0 license", destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!)
-                    Link("MetalCity source code", destination: URL(string: "https://github.com/Fatber4/metalcity-ios")!)
+                    Link("MetalCity iOS source code", destination: URL(string: "https://github.com/Fatber4/metalcity-ios")!)
                 }
 
                 Section("Read probe") {

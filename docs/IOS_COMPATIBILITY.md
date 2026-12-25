@@ -12,7 +12,7 @@ The first integration should be a no-game standalone Rust test target built for 
 
 ## Metal converter and runtime
 
-The command-line converter is a macOS build tool. It cannot run as an iOS app process. Apple documents `libmetalirconverter` as the C API and lists iOS support beginning with version 3.1. This is the project's intended on-device conversion path, but it is not verified for this project. CI should confirm the selected SDK exposes and links the API in the app target; the iPhone run must then create the converter, convert the synthetic DXIL, load the returned library, create a pipeline, dispatch with the shader's real resource ABI, validate readback, and write/reload the persistent device cache.
+The command-line converter is a macOS build tool. It cannot run as an iOS app process. Apple documents `libmetalirconverter` as the C API and lists iOS support beginning with version 3.1. This is the project's intended on-device conversion path, but it is not verified for this project. CI should confirm the selected SDK exposes and links the API in the app target; the iPhone run must then create the converter, convert the synthetic DXIL, load the returned library, create a pipeline, dispatch with the shader's real resource ABI, validate readback, and write/reload the persistent cache in the target iPhone's internal app storage.
 
 ## Signing and dynamic code
 
@@ -20,8 +20,8 @@ The current ARM64 probe compiles a C function into the app executable. It tests 
 
 ## GPU capabilities
 
-The runtime reports `MTLDevice.name`, Apple GPU family checks exposed by the build SDK, argument-buffer tier, relevant limits, and memory/thermal metrics. With the GitHub runner's Xcode 16.4 SDK, Apple10 cannot be queried by its named Swift enum case, so the diagnostic marks that limitation instead of assuming Apple9 is the highest device family. A GitHub macOS runner cannot establish A19 feature availability. Only the iPhone test can establish A19 behavior.
+The runtime reports `MTLDevice.name`, Apple GPU family checks exposed by the build SDK, argument-buffer tier, relevant limits, and memory/thermal metrics. With the GitHub runner's Xcode 16.4 SDK, Apple10 cannot be queried by its named Swift enum case, so the diagnostic marks that limitation instead of assuming Apple9 is the highest device family. The current reference test device is iPhone 17. A run on it establishes behavior only for that tested device; it does not establish compatibility across newer iPhone models. Validate required Metal features and runtime behavior on each intended device generation.
 
 ## External SSD
 
-Retain the existing document picker and security-scoped URL model. A future translation request should read a bounded shader range or verified standalone shader input from a selected URL, use cancellation and progress, and preserve the caller's security scope. Never scan/copy a full game directory into internal storage. Container-specific extraction must wait until a real format is identified.
+The current storage goal is direct, in-place reads from a user-selected external SSD. Retain the document picker and security-scoped URL model, use bounded shader reads with cancellation and progress, and preserve the caller's security scope. Do not copy the full game directory into app storage in this current design. Reading files already stored on iPhone internal storage may be considered later through a separately designed source path. Container-specific extraction must wait until a real format is identified.

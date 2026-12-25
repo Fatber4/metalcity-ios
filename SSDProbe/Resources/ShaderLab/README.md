@@ -1,6 +1,6 @@
 # Temporary Shader Lab packaged-artifact harness
 
-This contract documents the current transitional harness only. The project target is runtime compilation on iPhone: generate DXIL on-device, convert it through `libmetalirconverter`, then store the resulting Metal library in the bounded device cache. A CI-produced `.metallib` is not the production shader path. Replace this packaged-library contract when the runtime compiler is integrated.
+This contract documents the current transitional harness only. The project target is runtime compilation on iPhone: generate DXIL on-device, convert it through `libmetalirconverter`, then store the resulting Metal library in the target iPhone's bounded internal app cache. A CI-produced `.metallib` is not the production shader path. Replace this packaged-library contract when the runtime compiler is integrated.
 
 This folder is the app-resource location for a compiler-generated Shader Lab
 fixture. The app deliberately reports translation blocked while either required
@@ -56,7 +56,7 @@ The current temporary compute entry point reads `uint` values from buffer index
 root-constant/output-descriptor ABI. The runtime path must bind the translated
 shader's actual resources, validate its known outputs, store the converted
 library on iPhone, and confirm a later cache hit. Provenance is an audit record from CI; device execution and
-correct output are separately required before reporting A19 translation success.
+correct output are separately required before reporting translation success on the tested iPhone 17. Broader device support requires separate validation for each intended newer iPhone generation.
 The device hashes the bundled GFX10 input, DXIL, build log, and Metal library to
 ensure the manifest refers to the same files that ship in the app. These hashes
 establish artifact identity; CI's captured compiler and converter commands
