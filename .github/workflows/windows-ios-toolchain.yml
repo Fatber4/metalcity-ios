@@ -1,0 +1,63 @@
+name: Windows iOS Toolchain Support
+
+on:
+  push:
+    branches: [feature/windows-ios-toolchain]
+  pull_request:
+    paths:
+      - "tools/windows/**"
+      - "SSDProbe/**"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - ".github/actions/build-ios-shader-compiler/**"
+      - ".github/workflows/windows-ios-toolchain.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generic-ios-ipa:
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Mach-O validation and local IPA packaging with synthetic inputs
+        run: python3 -m unittest discover -s tools/windows -v 2>&1 | tee windows-ios-toolchain.log
+      - name: Build linked shader compiler
+        uses: ./.github/actions/build-ios-shader-compiler
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build and test generic app
+        working-directory: SSDProbe
+        run: |
+          xcodebuild -version | tee -a ../windows-ios-toolchain.log
+          xcodegen generate
+          device_id="$(xcrun simctl list devices available | awk -F '[()]' '!found && /iPhone/ {print $2; found = 1}')"
+          test -n "$device_id"
+          xcodebuild test -project SSDProbe.xcodeproj -scheme SSDProbe \
+            -destination "platform=iOS Simulator,id=$device_id" -derivedDataPath build \
+            -resultBundlePath build/WindowsToolchainTests.xcresult CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee -a ../windows-ios-toolchain.log
+          xcodebuild build -project SSDProbe.xcodeproj -scheme SSDProbe \
+            -configuration Release -sdk iphoneos -arch arm64 -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee -a ../windows-ios-toolchain.log
+      - name: Package unsigned generic app
+        run: |
+          mkdir -p ipa/Payload
+          ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
+          test ! -e ipa/Payload/SSDProbe.app/Frameworks/MetalCityTest.framework
+          (cd ipa && zip -qr ../MetalCity-generic-unsigned.ipa Payload)
+          unzip -tq MetalCity-generic-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-ios-toolchain
+          path: |
+            MetalCity-generic-unsigned.ipa
+            windows-ios-toolchain.log
+            SSDProbe/build/WindowsToolchainTests.xcresult
+            SSDProbe/build/RustLibraries/*.log
+          if-no-files-found: warn

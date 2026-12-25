@@ -10,6 +10,8 @@ The app includes a small C function compiled as part of the iOS app and a button
 
 The **Native Metal compute baseline** compiles an app-owned MSL kernel, dispatches 64 elements, and verifies all results. It logs the Metal device name, GPU families known to the build SDK, unified-memory capability, recommended working-set size, compile/pipeline time, and dispatch/wait time. If the build SDK predates a newer family enum, the log says that family could not be queried. This is native MSL execution only; it is not evidence that an RDNA2 shader translates or runs.
 
+The separate **CPU Toolchain** section tests a locally packaged Windows-built ARM64 module. Use the generic IPA and package the fixture before signing. [Windows toolchain and device procedure](../docs/WINDOWS_AOT_TOOLCHAIN.md)
+
 ## Shader subsystem status
 
 The app includes a bounded DXBC/DXIL container detector, a translation service boundary and a persistent internal shader cache. The new C ABI adapter links the pinned BareMetalVI GFX10-to-DXIL compiler into the app when the configured build succeeds. It supports the synthetic compute fixture's root-constant layout. The general translation service still has no Metal conversion backend.

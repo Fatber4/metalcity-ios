@@ -38,7 +38,7 @@ The project's target is the `libmetalirconverter` C API inside the iOS app. The 
 
 **Historical CI repair** — Commit `707ef60` exposed a Swift heap-size mismatch and ShellCheck SC2337. The checked integer conversion and captured dependency output resolved the reported build blockers. The subsequent converter-enabled build succeeded.
 
-**DEVICE VERIFIED** — The supplied base iPhone 17 log reports 3/3 iterations, 1,536 exact matches across 24 dispatches, intact guards and 94.82 ms total. Conversion took 8.47, 0.93 and 0.79 ms. First pipeline creation took 61.70 ms. Footprint was 27.4 MB before and 42.7 MB after cleanup, with 5.96 GB minimum sampled headroom. The converter-enabled CI build and packaging succeeded. Persistent cache reuse remains pending.
+**DEVICE VERIFIED** — The supplied base iPhone 17 log reports 3/3 uncached iterations, 1,536 exact matches across 24 dispatches, intact guards and 94.82 ms total. Conversion took 8.47, 0.93 and 0.79 ms. First pipeline creation took 61.70 ms. Footprint was 27.4 MB before and 42.7 MB after cleanup, with 5.96 GB minimum sampled headroom. The converter-enabled CI build and packaging succeeded. The later cache result is recorded below.
 
 The supplied CI logs also report a Node.js 20 deprecation warning for `actions/checkout@v4` and `actions/upload-artifact@v4`. The warning was non-blocking in those runs.
 
@@ -69,7 +69,7 @@ Shader Lab stores regenerable libraries under the app's internal `Library/Caches
 
 The key includes the original shader SHA-256, stage, compiler revision, converter version, options, cache schema, binding ABI and platform, GPU and OS identifiers. Artifact writes and manifest updates use atomic file replacement. A startup scan reconciles missing files and artifacts left by interrupted writes. Reads validate the stored size and hash. The cache evicts least-recently-used entries within its budget. If Metal rejects a cached library, entry point or pipeline, Shader Lab invalidates the entry and attempts a fresh build once.
 
-The cache path is implemented. Verification of a disk hit and GPU readback in a fresh iPhone process is pending.
+**DEVICE VERIFIED** — On the base iPhone 17 with iOS 27.3 under LiveContainer installed via SideStore, cold PID 18817 wrote a 5,340-byte library in a 30.89 ms total run. The warm run in PID 18837 loaded a library with the same SHA-256 from disk in a 19.09 ms total run and logged zero compiler and converter calls. Both runs matched all 512 expected values and preserved every output guard. CI commit `89778d1` passed 19 simulator tests and built the converter-enabled IPA.
 
 1. Run **Shader Subsystem CI** with `enable_ios_converter` enabled. Install `SSDProbe-rdna2-gpu-unsigned.ipa` from `shader-subsystem-ci`, signing the app and nested dylib.
 2. Leave the external SSD disconnected. Tap **Clear shader test cache**, then **Run cached translated shader**. Expect `Disk cache MISS`, one invocation of each compiler stage, a successful disk write, and 512 exact outputs with guards intact. Use **Copy log** before closing the app.

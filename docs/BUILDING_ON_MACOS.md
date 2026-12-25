@@ -112,6 +112,8 @@ The resulting file is `SSDProbe-unsigned.ipa` in the `SSDProbe` directory. It is
 
 ## Build with GitHub Actions instead
 
+For the Windows CPU Toolchain diagnostic, use **Windows iOS Toolchain Support** to build `MetalCity-generic-unsigned.ipa`. Build the synthetic library and prepare the test IPA locally on Windows. [Windows build and package instructions](WINDOWS_AOT_TOOLCHAIN.md)
+
 Push the source and run **Build SSD Probe** from the repository's Actions tab, or push a change matching that workflow's path filters. Download the `ssd-probe-unsigned-ipa` artifact from the completed workflow run. The runner performs the same XcodeGen and Xcode build steps without requiring a Mac on your side.
 
 The Actions artifact and local unsigned IPA only establish that the app compiled and was packaged. Physical-device behavior must be checked on the iPhone, and iPhone 17 results do not automatically establish support for other models.

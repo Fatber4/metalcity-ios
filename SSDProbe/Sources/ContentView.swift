@@ -23,6 +23,8 @@ struct ContentView: View {
     @State private var debugLines: [String] = []
     @State private var aotSummary = "Not run yet"
     @State private var isRunningAOTProbe = false
+    @State private var windowsARM64Report = "Not run yet"
+    @State private var isRunningWindowsARM64 = false
     @State private var metalShaderSummary = "Not run yet"
     @State private var isRunningMetalShaderProbe = false
     @State private var shaderLabSummary = "Not run yet"
@@ -113,6 +115,24 @@ struct ContentView: View {
                     Text("Runs the linked BareMetalVI compiler on the bundled 28-byte input. It validates the DXIL container and reports memory samples. No SSD is needed. Metal conversion and GPU dispatch are separate stages.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+
+                Section("CPU Toolchain") {
+                    Button(isRunningWindowsARM64 ? "Running…" : "Run Windows-built ARM64 library test") {
+                        isRunningWindowsARM64 = true
+                        Task {
+                            let report = await Task.detached(priority: .userInitiated) {
+                                WindowsARM64Diagnostic.run()
+                            }.value
+                            windowsARM64Report = report.joined(separator: "\n")
+                            for line in report { log("Windows ARM64: \(line)") }
+                            isRunningWindowsARM64 = false
+                        }
+                    }
+                    .disabled(isRunningWindowsARM64)
+                    Text(windowsARM64Report)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
                 }
 
                 Section("Translated RDNA2 GPU test") {

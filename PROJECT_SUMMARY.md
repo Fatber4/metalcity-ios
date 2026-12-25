@@ -96,7 +96,9 @@ A separate branch may investigate [Utsuro](https://github.com/Leviidev/Utsuro) a
 
 ### Verified shader progress
 
-The persistent library cache now has a Shader Lab diagnostic with disk lookup, invalidation and a compile fallback. The simulator suite includes synthetic cache tests. The next acceptance gate is a cold-run write followed by a fresh-process disk hit with zero compiler and converter calls and successful GPU readback. Windows toolchain and AOT work follow that gate. [Cache procedure](docs/APPLE_METAL_CONVERTER.md#persistent-library-cache)
+The persistent library cache passed its cold-run write and fresh-process disk hit on the base iPhone 17 under LiveContainer via SideStore on iOS 27.3. The warm run matched the cold library SHA-256, reported zero compiler and converter invocations, and validated all 512 GPU outputs and their guards. CI commit `89778d1` passed 19 simulator tests and built the converter-enabled IPA. [Cache procedure and results](docs/APPLE_METAL_CONVERTER.md#persistent-library-cache)
+
+The current milestone is the Windows iOS toolchain proof. Windows Clang and LLD 21.1.8 built a synthetic iOS ARM64 dylib and the PowerShell packaging path embedded it as a framework in an unsigned IPA. Signing and standalone physical-device verification remain pending. The next milestone integrates actual BareMetalVI AOT output from a synthetic x86-64 input. [Toolchain and device procedure](docs/WINDOWS_AOT_TOOLCHAIN.md)
 
 The base iPhone 17 translated the bundled synthetic GFX10 fixture to DXIL and Metal and validated GPU output in 3/3 iterations. All 1,536 values matched across 24 dispatches, with guards intact. Total runtime was 94.82 ms. Conversion took 8.47 ms, 0.93 ms and 0.79 ms within one process. First pipeline creation took 61.70 ms. Footprint rose from 27.4 MB to 42.7 MB after cleanup, with at least 5.96 GB sampled headroom.
 

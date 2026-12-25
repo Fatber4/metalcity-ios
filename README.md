@@ -12,11 +12,11 @@ The current storage goal is to read large game data directly from an external SS
 
 ## Current prototype
 
-[SSD Probe](SSDProbe/README.md) is the active milestone. It lets the user select an SSD folder through Files, reads the largest file directly from that folder, measures sequential and scattered reads, and offers a quick SSD stream test or a five-minute mixed CPU and Metal memory test.
+[SSD Probe](SSDProbe/README.md) measures in-place external SSD reads and mixed CPU and Metal workloads. The current milestone builds a synthetic iOS ARM64 dylib on Windows, embeds it in a generic IPA, and checks its signed execution on iPhone. The Windows build and unsigned packaging passed locally. The new CI build and standalone iPhone execution are pending. [Windows-to-iOS toolchain](docs/WINDOWS_AOT_TOOLCHAIN.md)
 
 The probe is a storage and memory experiment. Its current hardware results are from the iPhone 17 reference test device; they do not establish compatibility across later iPhone models or prove that a console game, its assets, or its shaders can run on iPhone. See [Project Summary](PROJECT_SUMMARY.md) for the current project shortlist, goals, constraints, and feasibility risks.
 
-Shader Lab compiled the bundled GFX10 fixture to DXIL and Metal on the base iPhone 17 and verified all 1,536 outputs across three iterations. The new cached diagnostic stores the converted Metal library in internal app storage. Disk reuse across app launches is the next device acceptance test. [Shader cache procedure](docs/APPLE_METAL_CONVERTER.md#persistent-library-cache)
+Shader Lab compiled the bundled GFX10 fixture to DXIL and Metal on the base iPhone 17 and verified all 1,536 outputs across three iterations. A separate fresh-process cache test loaded the saved library with zero compiler and converter calls and validated all 512 GPU values again. [Shader cache procedure and results](docs/APPLE_METAL_CONVERTER.md#persistent-library-cache)
 
 ## Build
 
