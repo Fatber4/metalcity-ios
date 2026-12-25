@@ -12,6 +12,7 @@ on:
       - ".github/actions/build-ios-shader-compiler/**"
       - ".github/workflows/windows-ios-toolchain.yml"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

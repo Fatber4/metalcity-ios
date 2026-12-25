@@ -12,6 +12,8 @@ The **Native Metal compute baseline** compiles an app-owned MSL kernel, dispatch
 
 The separate **CPU Toolchain** section tests a locally packaged Windows-built ARM64 module. Use the generic IPA and package the fixture before signing. [Windows toolchain and device procedure](../docs/WINDOWS_AOT_TOOLCHAIN.md)
 
+**Run recompiled x86-64 test** in the same section loads the separate BareMetalVI fixture framework and checks six outputs. [AOT build and device procedure](../docs/BAREMETALVI_AOT.md)
+
 ## Shader subsystem status
 
 The app includes a bounded DXBC/DXIL container detector, a translation service boundary and a persistent internal shader cache. The new C ABI adapter links the pinned BareMetalVI GFX10-to-DXIL compiler into the app when the configured build succeeds. It supports the synthetic compute fixture's root-constant layout. The general translation service still has no Metal conversion backend.

@@ -22,7 +22,7 @@ The command-line converter is a macOS build tool. The iOS C library and persiste
 
 The current ARM64 probe compiles a C function into the app executable. It tests a normal AOT-linked function after installation, not generation or loading of arbitrary executable pages. It provides no evidence about code-signing restrictions for a future dynamic translator. Avoid JIT claims until a separate, signed, game-independent experiment demonstrates the required behavior under the actual installation method.
 
-The separate CPU Toolchain diagnostic loads a framework from a fixed app-bundle path. Windows built and packaged the fixture for pre-installation signing. Standalone loading and execution remain device acceptance gates. [Windows toolchain](WINDOWS_AOT_TOOLCHAIN.md)
+The separate CPU Toolchain diagnostic loaded a Windows-built framework from a fixed app-bundle path and passed all five native calls in a standalone SideStore installation on the base iPhone 17. Future game modules require separate ABI and runtime validation. [Windows toolchain](WINDOWS_AOT_TOOLCHAIN.md)
 
 ## GPU capabilities
 

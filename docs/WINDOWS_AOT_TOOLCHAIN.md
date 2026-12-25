@@ -8,11 +8,11 @@
 
 **LOCALLY VALIDATED** — The Python suite checks archive safety, metadata, export validation, replacement, input preservation and cleanup after output-validation failure. The default synthetic link interface was used for the real Windows build. The optional Apple SDK path still needs a build with an authorized iPhoneOS SDK.
 
-**CI VERIFIED (previous milestone)** — Commit `89778d1` passed 19 simulator tests and built the converter-enabled IPA. The new Windows toolchain workflow and its iOS build are pending.
+**CI VERIFIED** — Commit `8164af1` passed 10 toolchain tests, four Rust bridge tests, and 20 simulator tests. CI built and uploaded `MetalCity-generic-unsigned.ipa`. The downloaded generic IPA matched the local packaging input, and the unsigned framework executable matched the Windows-built dylib byte for byte. Commit `89778d1` previously passed 19 simulator tests and built the converter-enabled IPA. [Windows toolchain CI run](https://github.com/Fatber4/metalcity-ios/actions/runs/51827713988)
 
 **DEVICE VERIFIED (previous milestone)** — The base iPhone 17/A19 on iOS 27.3 under LiveContainer installed via SideStore passed both shader-cache runs. Cold PID 18817 wrote a 5,340-byte library in a 30.89 ms total run, with one compiler and one converter invocation. Warm PID 18837 loaded a library with the same SHA-256 in a 19.09 ms total run, with zero invocations of either stage. Both runs matched all 512 GPU values and preserved all guards.
 
-**Device acceptance pending** — Sign the new app and framework, install the IPA as a standalone app, and verify all five C calls on a physical iPhone. The initial target remains newer iPhones with at least 8 GB physical RAM, with the base iPhone 17 as the reference device. Apple Silicon Mac support is future research.
+**DEVICE VERIFIED** — The user installed the locally packaged IPA directly through SideStore and launched MetalCity from its own Home Screen icon on a base iPhone 17 running iOS 27.3 (24C69). MetalCity loaded the signed framework, resolved `metalcity_test_add`, and matched all five expected results. The bundled ARM64 C probe and native Metal compute check also passed. The native library test took 21.160 ms overall, with 25 MB footprint and 3.27 GB process headroom before and after the test. This result closes the synthetic Windows-to-iOS toolchain milestone. The initial target remains newer iPhones with at least 8 GB physical RAM. Apple Silicon Mac support is future research.
 
 ## Windows requirements
 
@@ -74,6 +74,8 @@ Replace the example credential arguments with private local paths. For an encryp
 - **SYMBOL FAIL** — Check that the installed framework came from the validated build. `llvm-objdump --macho --exports-trie` must show `_metalcity_test_add`. The C symbol used by `dlsym` has no leading underscore.
 
 ## Next milestone and pinned upstream findings
+
+The synthetic BareMetalVI lift is now implemented and its Windows build and differential checks passed. Follow the [AOT fixture guide](BAREMETALVI_AOT.md) for the separate framework, provenance report and iPhone acceptance test.
 
 The gitignored checkout of BareMetalVI-iOS is pinned to `e704259a1e9da89fb20d0daf8e182c8268bab8b3`. Its Windows path runs `baremetal-recomp lift-split` from `tools/lift-win/lift_win.py::main`. `crates/baremetal-recomp/src/lift.rs::lift_part` and `lift_function` emit C, then the script compiles `tu_*.c`, `table.c`, and `rt_unit.c` with Clang 19.1.7 into `.o` files. It builds `rt_host.c` with `-DRT_MULTI` and links `librt.dylib` and per-image dylibs using `ld64.lld -dylib -arch arm64 -platform_version ios 17.0 17.0`. It generates system import stubs through `tools/ios/link_stubs.py`. The compiler version overlap makes our toolchain a candidate for synthetic lifted output. Imports, compiler flags, runtime ABI and multi-image linking still need tests. [Pinned Windows lift source](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/tools/lift-win/lift_win.py)
 

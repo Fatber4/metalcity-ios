@@ -25,6 +25,8 @@ struct ContentView: View {
     @State private var isRunningAOTProbe = false
     @State private var windowsARM64Report = "Not run yet"
     @State private var isRunningWindowsARM64 = false
+    @State private var bareMetalAOTReport = "Not run yet"
+    @State private var isRunningBareMetalAOT = false
     @State private var metalShaderSummary = "Not run yet"
     @State private var isRunningMetalShaderProbe = false
     @State private var shaderLabSummary = "Not run yet"
@@ -129,8 +131,23 @@ struct ContentView: View {
                             isRunningWindowsARM64 = false
                         }
                     }
-                    .disabled(isRunningWindowsARM64)
+                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT)
                     Text(windowsARM64Report)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningBareMetalAOT ? "Running…" : "Run recompiled x86-64 test") {
+                        isRunningBareMetalAOT = true
+                        Task {
+                            let report = await Task.detached(priority: .userInitiated) {
+                                BareMetalAOTDiagnostic.run()
+                            }.value
+                            bareMetalAOTReport = report.joined(separator: "\n")
+                            for line in report { log("BareMetalVI AOT: \(line)") }
+                            isRunningBareMetalAOT = false
+                        }
+                    }
+                    .disabled(isRunningWindowsARM64 || isRunningBareMetalAOT)
+                    Text(bareMetalAOTReport)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }

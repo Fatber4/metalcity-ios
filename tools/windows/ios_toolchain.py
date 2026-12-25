@@ -81,7 +81,7 @@ def has_regular_export(trie, name):
             return False
 
 
-def inspect_macho(data, *, library=True):
+def inspect_macho(data, *, library=True, expected_install_name=INSTALL_NAME, required_exports=(EXPORT,)):
     if len(data) < 32:
         raise ValueError("Truncated Mach-O header")
     magic, cpu, subtype, kind, count, size, _, _ = struct.unpack_from("<8I", data)
@@ -135,15 +135,16 @@ def inspect_macho(data, *, library=True):
     if offset != end or not target or target[0] != 2 or not target[1] or target[2] < target[1]:
         raise ValueError("Expected iOS device LC_BUILD_VERSION metadata")
     if library:
-        if target[1] != MINIMUM_OS or install_name != INSTALL_NAME:
-            raise ValueError(f"Expected iOS 17.0.0 minimum OS and install name {INSTALL_NAME}")
+        if target[1] != MINIMUM_OS or install_name != expected_install_name:
+            raise ValueError(f"Expected iOS 17.0.0 minimum OS and install name {expected_install_name}")
         if dependencies != [(0xC, SYSTEM_LIBRARY)]:
             raise ValueError(f"Expected only the required {SYSTEM_LIBRARY} dependency")
         start, length = export or legacy_export or (0, 0)
         if start < end or not length or start + length > len(data):
             raise ValueError("Missing or invalid Mach-O export trie")
-        if not has_regular_export(data[start:start + length], EXPORT):
-            raise ValueError(f"Missing regular export {EXPORT.decode()}")
+        for symbol in required_exports:
+            if not has_regular_export(data[start:start + length], symbol):
+                raise ValueError(f"Missing regular export {symbol.decode()}")
     return {
         "architecture": "arm64", "platform": "iOS device",
         "minimumOS": version_string(target[1]), "linkedSDKVersion": version_string(target[2]),
@@ -301,21 +302,30 @@ def validate_app(archive, entries):
     return executable
 
 
-def package(generic, library, output):
+def package(generic, library, output, *, executable_name="MetalCityTest", bundle_suffix="toolchain",
+            required_exports=(EXPORT,), provenance=None):
     if output.resolve() in (generic.resolve(), library.resolve()) or output.exists():
         raise ValueError("Select a new output path. Input files and existing output are preserved")
     if not output.parent.is_dir():
         raise ValueError("Create the output directory before packaging")
     data = read_library(library)
-    metadata = inspect_macho(data)
+    framework_path = f"{APP}/Frameworks/{executable_name}.framework"
+    embedded_library = f"{framework_path}/{executable_name}"
+    metadata = inspect_macho(data, expected_install_name=f"@rpath/{executable_name}.framework/{executable_name}",
+                             required_exports=required_exports)
+    digest = hashlib.sha256(data).hexdigest()
     framework_info = plistlib.dumps({
-        "CFBundleIdentifier": "dev.metalcity.ssdprobe.toolchain",
-        "CFBundleExecutable": "MetalCityTest", "CFBundleName": "MetalCityTest",
+        "CFBundleIdentifier": f"dev.metalcity.ssdprobe.{bundle_suffix}",
+        "CFBundleExecutable": executable_name, "CFBundleName": executable_name,
         "CFBundlePackageType": "FMWK", "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
         "CFBundleSupportedPlatforms": ["iPhoneOS"], "MinimumOSVersion": "17.0",
     })
-    additions = {EMBEDDED_LIBRARY: data, FRAMEWORK_PLIST: framework_info}
+    additions = {embedded_library: data, f"{framework_path}/Info.plist": framework_info}
+    if provenance is not None:
+        if provenance.get("librarySHA256") != digest or provenance.get("libraryBytes") != len(data):
+            raise ValueError("AOT manifest does not describe the supplied unsigned framework")
+        additions[f"{framework_path}/AOTManifest.json"] = json.dumps(provenance, indent=2).encode() + b"\n"
     replaced = False
     with tempfile.TemporaryDirectory(prefix=".metalcity-ipa-", dir=output.parent) as temp:
         scratch = Path(temp)
@@ -324,16 +334,16 @@ def package(generic, library, output):
         with zipfile.ZipFile(generic) as original:
             entries = zip_entries(original)
             executable = validate_app(original, entries)
-            reserved = {path.casefold(): path for path in [*additions, FRAMEWORK_APP_PATH, f"{APP}/Frameworks"]}
+            reserved = {path.casefold(): path for path in [*additions, framework_path, f"{APP}/Frameworks"]}
             for name, info in entries.items():
                 if reserved.get(name.casefold(), name) != name:
                     raise ValueError(f"Case-colliding framework path: {name}")
-                if name.startswith(f"{FRAMEWORK_APP_PATH}/_CodeSignature"):
+                if name.startswith(f"{framework_path}/_CodeSignature"):
                     raise ValueError("The test framework must be unsigned before replacement")
                 if name in additions:
                     if info.is_dir():
                         raise ValueError(f"Framework file is a directory: {name}")
-                    if name == EMBEDDED_LIBRARY:
+                    if name == embedded_library:
                         replaced = True
                     continue
                 destination = extracted / name
@@ -360,7 +370,7 @@ def package(generic, library, output):
                 for name in additions:
                     info = zipfile.ZipInfo(name)
                     info.create_system = 3
-                    permissions = 0o755 if name == EMBEDDED_LIBRARY else 0o644
+                    permissions = 0o755 if name == embedded_library else 0o644
                     info.external_attr = (stat.S_IFREG | permissions) << 16
                     info.compress_type = zipfile.ZIP_DEFLATED
                     result.writestr(info, (extracted / name).read_bytes())
@@ -373,8 +383,8 @@ def package(generic, library, output):
                     raise ValueError(f"Repacked IPA contains unexpected bytes at {name}")
         pending.rename(output)
     return {
-        "output": str(output), "embedded": EMBEDDED_LIBRARY, "replacedExistingLibrary": replaced,
-        "librarySHA256": hashlib.sha256(data).hexdigest(), "signingRequired": True, **metadata,
+        "output": str(output), "embedded": embedded_library, "replacedExistingLibrary": replaced,
+        "librarySHA256": digest, "signingRequired": True, **metadata,
     }
 
 

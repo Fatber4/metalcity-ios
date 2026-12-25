@@ -25,7 +25,11 @@ def sample_macho(*, library=True, cpu=0x0100000C, platform=2, export=tool.EXPORT
     trie = b""
     if library:
         commands.extend((dylib_command(0xD, install_name), dylib_command(0xC, dependency)))
-        trie = b"\x00\x01" + export + b"\0" + bytes([4 + len(export)]) + b"\x02\x00\x01\x00"
+        exports = (export,) if isinstance(export, bytes) else export
+        root_size = 2 + sum(len(name) + 2 for name in exports)
+        trie = bytes([0, len(exports)]) + b"".join(
+            name + b"\0" + bytes([root_size + 4 * index]) for index, name in enumerate(exports)
+        ) + b"\x02\x00\x01\x00" * len(exports)
         commands.append(struct.pack("<4I", 0x80000033, 16, 48 + sum(map(len, commands)), len(trie)))
     header = struct.pack("<8I", 0xFEEDFACF, cpu, 0, 6 if library else 2, len(commands),
                          sum(map(len, commands)), 0, 0)
