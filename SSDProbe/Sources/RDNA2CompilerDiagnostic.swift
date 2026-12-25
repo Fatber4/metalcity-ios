@@ -6,7 +6,16 @@ import Foundation
 enum RDNA2CompilerDiagnostic {
     private static let fixtureSHA256 = "e5ae48fb87de34e163d8f89f0a42fe507e94bf3891c73157a48d45ef6db526f9"
     private static let referenceDXILSHA256 = "d974eaa44e33bd58db62878ef220b0981d19eab7c44571ebfa23b702cb035387"
-    private static let revision = "36930a80903423245552408fea77ebf63c233739"
+    static let revision = "36930a80903423245552408fea77ebf63c233739"
+    private static let userSGPRs: UInt32 = 5
+    private static let rsrc2: UInt32 = 0
+    private static let threadCount: UInt32 = 64
+    private static let wave64: UInt8 = 1
+
+    static var fixtureOptions: [String: String] {
+        ["userSGPRs": String(userSGPRs), "rsrc2": String(rsrc2),
+         "threadCountX": String(threadCount), "guestWave64": String(wave64)]
+    }
 
     struct Report: Sendable {
         let lines: [String]
@@ -39,7 +48,7 @@ enum RDNA2CompilerDiagnostic {
         }
     }
 
-    static func measured(_ operation: @escaping @Sendable () -> [String]) async -> Report {
+    static func measured(_ operation: @escaping @Sendable () async -> [String]) async -> Report {
         let before = MemorySnapshot.current()
         let sampler = Task.detached(priority: .utility) {
             var samples = Samples(maximumFootprint: nil, minimumHeadroom: before.availableBytes, count: 0)
@@ -50,7 +59,7 @@ enum RDNA2CompilerDiagnostic {
             }
             return samples
         }
-        let result = await Task.detached(priority: .userInitiated) { operation() }.value
+        let result = await Task.detached(priority: .userInitiated) { await operation() }.value
         let after = MemorySnapshot.current()
         sampler.cancel()
         let samples = await sampler.value
@@ -62,6 +71,8 @@ enum RDNA2CompilerDiagnostic {
     }
 
     static func withCompiledFixture<T>(
+        input fixture: Data? = nil,
+        onInvoke: () -> Void = {},
         lines: inout [String],
         useDXIL: (UnsafeRawBufferPointer, inout [String]) throws -> T
     ) throws -> T {
@@ -71,10 +82,7 @@ enum RDNA2CompilerDiagnostic {
         let environment = "iOS device"
         #endif
         lines.append("RDNA2 to DXIL on \(environment), BareMetalVI @ \(revision)")
-        guard let url = Bundle.main.url(forResource: "ShaderLabFixture", withExtension: "gfx10") else {
-            throw FixtureError("Bundled synthetic GFX10 input is missing.")
-        }
-        let input = try Data(contentsOf: url, options: .mappedIfSafe)
+        let input = try fixture ?? fixtureInput()
         let inputHash = digest(input)
         lines.append("Input: \(input.count) bytes, SHA-256 \(inputHash)")
         guard inputHash == fixtureSHA256 else {
@@ -85,11 +93,12 @@ enum RDNA2CompilerDiagnostic {
         defer { metalcity_shader_buffer_release(&output) }
         var error = [CChar](repeating: 0, count: 1024)
         let started = ContinuousClock.now
+        onInvoke()
         let status = input.withUnsafeBytes { inputBytes in
             error.withUnsafeMutableBufferPointer { errorBytes in
                 metalcity_translate_gfx10_compute(
                     inputBytes.bindMemory(to: UInt8.self).baseAddress, input.count,
-                    5, 0, 64, 1, &output, errorBytes.baseAddress, errorBytes.count
+                    userSGPRs, rsrc2, threadCount, wave64, &output, errorBytes.baseAddress, errorBytes.count
                 )
             }
         }
@@ -123,6 +132,17 @@ enum RDNA2CompilerDiagnostic {
         lines.append("DXIL reference hash: PASS")
         lines.append("PASS: GFX10 decoded and emitted a structurally bounded DXIL container")
         return try useDXIL(UnsafeRawBufferPointer(start: bytes, count: outputLength), &lines)
+    }
+
+    static func fixtureInput() throws -> Data {
+        guard let url = Bundle.main.url(forResource: "ShaderLabFixture", withExtension: "gfx10") else {
+            throw FixtureError("Bundled synthetic GFX10 input is missing.")
+        }
+        let input = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard digest(input) == fixtureSHA256 else {
+            throw FixtureError("Fixture hash differs from the pinned synthetic input.")
+        }
+        return input
     }
 
     private struct FixtureError: LocalizedError {

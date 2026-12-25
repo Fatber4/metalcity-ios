@@ -19,6 +19,8 @@ Target newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is t
 
 Measure available process memory and Metal capabilities at runtime. Adapt asset caches, texture residency and streaming budgets to those measurements. Higher-memory devices use the same runtime with larger budgets where appropriate. Record compatibility through actual device testing, since physical RAM alone does not guarantee support.
 
+Future work may extend support to additional iPhones and Apple Silicon Macs through a shared Metal-based runtime. Reuse portable compiler, Metal, CPU runtime and cache components where practical. Keep document-picker access, app lifecycle and other iOS integration separate from macOS application integration. Each platform needs its own OS, GPU and runtime validation.
+
 ## Relevant projects
 
 Research checked on 2026-12-25. These projects serve different roles; none is a ready-made iPhone runtime.
@@ -94,7 +96,9 @@ A separate branch may investigate [Utsuro](https://github.com/Leviidev/Utsuro) a
 
 ### Verified shader progress
 
-The base iPhone 17 translated the bundled synthetic GFX10 fixture to DXIL and Metal and validated GPU output in 3/3 iterations. All 1,536 values matched across 24 dispatches, with guards intact. Total runtime was 94.82 ms. Conversion took 8.47 ms, 0.93 ms and 0.79 ms. First pipeline creation took 61.70 ms. Footprint rose from 27.4 MB to 42.7 MB after cleanup, with at least 5.96 GB sampled headroom. Persistent cache reuse across launches remains unverified. The next implementation milestone is persistent caching.
+The persistent library cache now has a Shader Lab diagnostic with disk lookup, invalidation and a compile fallback. The simulator suite includes synthetic cache tests. The next acceptance gate is a cold-run write followed by a fresh-process disk hit with zero compiler and converter calls and successful GPU readback. Windows toolchain and AOT work follow that gate. [Cache procedure](docs/APPLE_METAL_CONVERTER.md#persistent-library-cache)
+
+The base iPhone 17 translated the bundled synthetic GFX10 fixture to DXIL and Metal and validated GPU output in 3/3 iterations. All 1,536 values matched across 24 dispatches, with guards intact. Total runtime was 94.82 ms. Conversion took 8.47 ms, 0.93 ms and 0.79 ms within one process. First pipeline creation took 61.70 ms. Footprint rose from 27.4 MB to 42.7 MB after cleanup, with at least 5.96 GB sampled headroom.
 
 
 ## Project links

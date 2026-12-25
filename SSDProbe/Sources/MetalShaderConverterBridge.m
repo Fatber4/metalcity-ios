@@ -164,6 +164,34 @@ id<MTLLibrary> metalcity_msc_load(MCConvertedShader *shader, id<MTLDevice> devic
 #endif
 }
 
+NSData *metalcity_msc_copy_library(MCConvertedShader *shader) {
+#if METALCITY_HAS_MSC
+    dispatch_data_t data = IRMetalLibGetBytecodeData(shader.binary);
+    if (!data || dispatch_data_get_size(data) != shader.byteCount) return nil;
+    const void *bytes = NULL;
+    size_t count = 0;
+    dispatch_data_t mapping __attribute__((objc_precise_lifetime)) =
+        dispatch_data_create_map(data, &bytes, &count);
+    if (!mapping || !bytes || count != shader.byteCount) return nil;
+    return [NSData dataWithBytes:bytes length:count];
+#else
+    return nil;
+#endif
+}
+
+id<MTLLibrary> metalcity_msc_load_library_bytes(const void *bytes, size_t count, id<MTLDevice> device, NSError **error) {
+    if (!bytes || !count || count > 16 * 1024 * 1024) {
+        SetConverterError(error, 1, @"Invalid cached Metal library size.");
+        return nil;
+    }
+    dispatch_data_t data = dispatch_data_create(bytes, count, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    if (!data) {
+        SetConverterError(error, 1, @"Could not allocate Metal library storage.");
+        return nil;
+    }
+    return [device newLibraryWithData:data error:error];
+}
+
 NSUInteger metalcity_msc_heap_size(void) {
 #if METALCITY_HAS_MSC
     return 4 * sizeof(IRDescriptorTableEntry);

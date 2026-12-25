@@ -1,5 +1,9 @@
 # iOS compatibility assessment
 
+The initial target is newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary physical test device. iOS determines available process memory dynamically. The roughly 6 GB of headroom observed on that device describes prior test conditions. Set budgets from measured process memory, Metal capabilities and workload requirements.
+
+Future support for additional iPhones and Apple Silicon Macs would reuse portable compiler, CPU runtime, Metal and cache code where practical. Keep the document picker, app lifecycle and other platform integration in separate adapters. Establish each platform's compatibility through testing.
+
 ## Current app baseline
 
 SSD Probe is an XcodeGen iOS app with deployment target iOS 17. The workflow is configured to build an unsigned `iphoneos` app and package it as an IPA. The app includes Swift, SwiftUI, UIKit, Foundation, Metal and a pinned Rust compiler adapter. CI verified the compiler linkage, and the synthetic diagnostic passed on the iPhone 17 reference device.

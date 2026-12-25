@@ -152,6 +152,120 @@ final class ShaderSubsystemTests: XCTestCase {
         XCTAssertNil(cached)
     }
 
+    func testCacheKeyIsCanonicalAndVersionsInvalidate() {
+        let input = Data([1, 2, 3])
+        func key(compiler: String = "commit-a", converter: String = "4.0.1",
+                 options: [String: String], schema: Int = 2) -> String {
+            ShaderCacheKey(input: input, shaderStage: "compute", compilerVersion: compiler,
+                           backendVersion: converter, options: options, targetArchitecture: "iOS ARM64",
+                           targetGPUCompatibility: "test GPU", metalLibraryFormatVersion: "test ABI",
+                           schemaVersion: schema).identifier
+        }
+        let options = ["bounds": "on", "wave": "32"]
+        let original = key(options: options)
+        XCTAssertEqual(original, key(options: ["wave": "32", "bounds": "on"]))
+        XCTAssertNotEqual(original, key(compiler: "commit-b", options: options))
+        XCTAssertNotEqual(original, key(converter: "4.0.2", options: options))
+        XCTAssertNotEqual(original, key(options: ["bounds": "off", "wave": "32"]))
+        XCTAssertNotEqual(original, key(options: options, schema: 3))
+    }
+
+    func testReopenedDiskCacheBypassesBuildAndRecoversRejectedLibrary() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = makeKey(Data([7]))
+        let original = Data([1, 2, 3])
+        let replacement = Data([4, 5, 6])
+        do {
+            let writer = try ShaderCache(rootURL: root, maximumBytes: 64)
+            _ = try await writer.store(original, key: key, kind: .translatedMetalLibrary)
+        }
+        let reader = try ShaderCache(rootURL: root, maximumBytes: 64)
+        var buildCalls = 0
+        var lines: [String] = []
+        let cached = try await CachedMetalLibrary.resolve(cache: reader, key: key, lines: &lines) { _ in
+            buildCalls += 1
+            return replacement
+        } prepare: { bytes, _ in bytes }
+        XCTAssertEqual(cached, original)
+        XCTAssertEqual(buildCalls, 0)
+        XCTAssertTrue(lines.contains { $0.contains("Disk cache HIT") })
+
+        var prepared: [Data] = []
+        let recovered = try await CachedMetalLibrary.resolve(cache: reader, key: key, lines: &lines) { _ in
+            buildCalls += 1
+            return replacement
+        } prepare: { bytes, _ in
+            prepared.append(bytes)
+            guard bytes == replacement else { throw ShaderCacheError.invalidArtifact }
+            return bytes
+        }
+        XCTAssertEqual(recovered, replacement)
+        XCTAssertEqual(prepared, [original, replacement])
+        XCTAssertEqual(buildCalls, 1)
+        XCTAssertTrue(lines.contains("Cache entry invalidated"))
+        let saved = try await reader.lookup(key: key, kind: .translatedMetalLibrary)
+        XCTAssertEqual(saved, replacement)
+    }
+
+    func testCacheRecoversInterruptedWritesAndRejectsSameSizeCorruption() async throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fileManager.removeItem(at: root) }
+        let key = makeKey(Data([7]))
+        let missingKey = makeKey(Data([8]))
+        let orphanKey = makeKey(Data([9]))
+        let artifact = Data([1, 2, 3])
+        do {
+            let writer = try ShaderCache(rootURL: root, maximumBytes: 64)
+            _ = try await writer.store(artifact, key: key, kind: .translatedMetalLibrary)
+            _ = try await writer.store(artifact, key: missingKey, kind: .translatedMetalLibrary)
+        }
+        func url(for key: ShaderCacheKey) -> URL {
+            root.appendingPathComponent("translated/\(key.identifier).metallib")
+        }
+        try Data([0, 0, 0]).write(to: url(for: key))
+        try fileManager.removeItem(at: url(for: missingKey))
+        try artifact.write(to: url(for: orphanKey))
+        let reader = try ShaderCache(rootURL: root, maximumBytes: 64)
+        XCTAssertFalse(fileManager.fileExists(atPath: url(for: orphanKey).path))
+        let missing = try await reader.lookup(key: missingKey, kind: .translatedMetalLibrary)
+        XCTAssertNil(missing)
+        let corrupt = try await reader.lookup(key: key, kind: .translatedMetalLibrary)
+        XCTAssertNil(corrupt)
+        XCTAssertFalse(fileManager.fileExists(atPath: url(for: key).path))
+        let size = await reader.cacheSizeBytes()
+        XCTAssertEqual(size, 0)
+    }
+
+    func testCacheReopensWithinLowerLimitAndRecoversMalformedManifest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = makeKey(Data([1]))
+        let second = makeKey(Data([2]))
+        let artifact = Data(repeating: 3, count: 6)
+        do {
+            let writer = try ShaderCache(rootURL: root, maximumBytes: 16)
+            _ = try await writer.store(artifact, key: first, kind: .translatedMetalLibrary)
+            try await Task.sleep(nanoseconds: 20_000_000)
+            _ = try await writer.store(artifact, key: second, kind: .translatedMetalLibrary)
+        }
+        do {
+            let bounded = try ShaderCache(rootURL: root, maximumBytes: 8)
+            let evicted = try await bounded.lookup(key: first, kind: .translatedMetalLibrary)
+            let retained = try await bounded.lookup(key: second, kind: .translatedMetalLibrary)
+            XCTAssertNil(evicted)
+            XCTAssertEqual(retained, artifact)
+        }
+        try Data("{".utf8).write(to: root.appendingPathComponent("manifest.json"), options: .atomic)
+        let recovered = try ShaderCache(rootURL: root, maximumBytes: 8)
+        let removed = try await recovered.lookup(key: second, kind: .translatedMetalLibrary)
+        XCTAssertNil(removed)
+        XCTAssertEqual(recovered.startupDiscardedArtifacts, 1)
+        let write = try await recovered.store(artifact, key: second, kind: .translatedMetalLibrary)
+        XCTAssertEqual(write, .written)
+    }
+
     func testInputReadIsBoundedAndReadsOnlyTheSelectedFile() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let bytes = makeContainer(partFourCC: "DXIL")

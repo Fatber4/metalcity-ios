@@ -18,6 +18,9 @@ MCConvertedShader * _Nullable metalcity_msc_convert(
     const void *bytes, size_t count, NSError * _Nullable * _Nullable error);
 id<MTLLibrary> _Nullable metalcity_msc_load(
     MCConvertedShader *shader, id<MTLDevice> device, NSError * _Nullable * _Nullable error);
+NSData * _Nullable metalcity_msc_copy_library(MCConvertedShader *shader);
+id<MTLLibrary> _Nullable metalcity_msc_load_library_bytes(
+    const void * _Nullable bytes, size_t count, id<MTLDevice> device, NSError * _Nullable * _Nullable error);
 
 /// Writes the four raw-buffer descriptors and binds the converter's argument and heap slots.
 /// The caller retains the buffers through command completion.

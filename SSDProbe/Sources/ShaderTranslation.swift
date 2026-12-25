@@ -152,8 +152,9 @@ struct ShaderCacheKey: Sendable {
     let targetArchitecture: String
     let targetGPUCompatibility: String
     let metalLibraryFormatVersion: String
+    let schemaVersion: Int
 
-    init(input: Data, metadata: Data? = nil, shaderStage: String = "unspecified", compilerVersion: String, backendVersion: String, options: [String: String], targetArchitecture: String, targetGPUCompatibility: String, metalLibraryFormatVersion: String) {
+    init(input: Data, metadata: Data? = nil, shaderStage: String = "unspecified", compilerVersion: String, backendVersion: String, options: [String: String], targetArchitecture: String, targetGPUCompatibility: String, metalLibraryFormatVersion: String, schemaVersion: Int = 1) {
         self.inputSHA256 = SHA256.hash(data: input).map { String(format: "%02x", $0) }.joined()
         self.metadataSHA256 = SHA256.hash(data: metadata ?? Data()).map { String(format: "%02x", $0) }.joined()
         self.shaderStage = shaderStage
@@ -163,6 +164,7 @@ struct ShaderCacheKey: Sendable {
         self.targetArchitecture = targetArchitecture
         self.targetGPUCompatibility = targetGPUCompatibility
         self.metalLibraryFormatVersion = metalLibraryFormatVersion
+        self.schemaVersion = schemaVersion
     }
 
     var identifier: String {
@@ -171,7 +173,9 @@ struct ShaderCacheKey: Sendable {
             return "\(optionKey.utf8.count):\(optionKey)\(optionValue.utf8.count):\(optionValue)"
         }.joined()
         let fields = [inputSHA256, metadataSHA256, shaderStage, compilerVersion, backendVersion, optionPairs, targetArchitecture, targetGPUCompatibility, metalLibraryFormatVersion]
-        let canonical = fields.map { "\($0.utf8.count):\($0)" }.joined()
+        // Preserve identifiers for existing schema-1 callers.
+        let versionedFields = schemaVersion == 1 ? fields : fields + [String(schemaVersion)]
+        let canonical = versionedFields.map { "\($0.utf8.count):\($0)" }.joined()
         return SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
@@ -207,7 +211,7 @@ enum ShaderCacheWriteResult: Sendable, Equatable {
 
 enum ShaderCacheError: Error {
     case artifactExceedsCacheLimit
-    case corruptManifest
+    case invalidArtifact
 }
 
 actor ShaderCache {
@@ -227,14 +231,16 @@ actor ShaderCache {
 
     let rootURL: URL
     let maximumBytes: Int
+    let startupDiscardedArtifacts: Int
+    private let maximumArtifactBytes: Int
     private let fileManager: FileManager
     private var manifest = Manifest()
     private let encoder: JSONEncoder
-    private let decoder = JSONDecoder()
 
-    init(rootURL: URL? = nil, maximumBytes: Int = 512 * 1_024 * 1_024, fileManager: FileManager = .default) throws {
+    init(rootURL: URL? = nil, maximumBytes: Int = 512 * 1_024 * 1_024, maximumArtifactBytes: Int? = nil, fileManager: FileManager = .default) throws {
         self.fileManager = fileManager
         self.maximumBytes = max(0, maximumBytes)
+        self.maximumArtifactBytes = max(0, min(maximumBytes, maximumArtifactBytes ?? maximumBytes))
         self.encoder = JSONEncoder()
         self.encoder.outputFormatting = [.sortedKeys]
 
@@ -247,62 +253,61 @@ actor ShaderCache {
 
         try fileManager.createDirectory(at: self.rootURL, withIntermediateDirectories: true)
         for name in ["translated", "metadata", "pipelines", "archives"] {
-            try fileManager.createDirectory(at: self.rootURL.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
-        }
-        let manifestURL = self.rootURL.appendingPathComponent("manifest.json")
-        if fileManager.fileExists(atPath: manifestURL.path) {
-            do {
-                self.manifest = try decoder.decode(Manifest.self, from: Data(contentsOf: manifestURL))
-                if self.manifest.schemaVersion != 1 { self.manifest = Manifest() }
-            } catch {
-                self.manifest = Manifest()
+            let directory = self.rootURL.appendingPathComponent(name, isDirectory: true)
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+                throw ShaderCacheError.invalidArtifact
             }
         }
+        let manifestURL = self.rootURL.appendingPathComponent("manifest.json")
+        let recovery = try Self.reconcile(root: self.rootURL, manifestURL: manifestURL,
+                                         maximumBytes: self.maximumBytes, maximumArtifactBytes: self.maximumArtifactBytes,
+                                         fileManager: fileManager)
+        self.manifest = recovery.manifest
+        self.startupDiscardedArtifacts = recovery.discarded
     }
 
-    func lookup(key: ShaderCacheKey, kind: ShaderCacheArtifactKind) throws -> Data? {
+    func lookup(key: ShaderCacheKey, kind: ShaderCacheArtifactKind, reportInvalidEntry: Bool = false) throws -> Data? {
         let recordID = Self.recordID(key.identifier, kind)
         guard var entry = manifest.entries[recordID] else { return nil }
         let url = rootURL.appendingPathComponent(entry.relativePath)
-        guard fileManager.fileExists(atPath: url.path) else {
-            manifest.entries.removeValue(forKey: recordID)
-            try saveManifest()
-            return nil
-        }
+        let data: Data
         do {
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false, values.fileSize == entry.byteCount else {
+                throw ShaderCacheError.invalidArtifact
+            }
+            data = try Data(contentsOf: url, options: .mappedIfSafe)
             let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             guard data.count == entry.byteCount, digest == entry.artifactSHA256 else {
-                try invalidate(recordID: recordID, entry: entry)
-                return nil
+                throw ShaderCacheError.invalidArtifact
             }
-            entry.lastAccess = Date()
-            manifest.entries[recordID] = entry
-            try saveManifest()
-            return data
         } catch {
             try invalidate(recordID: recordID, entry: entry)
+            if reportInvalidEntry { throw ShaderCacheError.invalidArtifact }
             return nil
         }
+        entry.lastAccess = Date()
+        manifest.entries[recordID] = entry
+        try saveManifest()
+        return data
     }
 
     @discardableResult
     func store(_ data: Data, key: ShaderCacheKey, kind: ShaderCacheArtifactKind) throws -> ShaderCacheWriteResult {
-        guard data.count <= maximumBytes else { throw ShaderCacheError.artifactExceedsCacheLimit }
+        guard !data.isEmpty, data.count <= maximumArtifactBytes else { throw ShaderCacheError.artifactExceedsCacheLimit }
         let recordID = Self.recordID(key.identifier, kind)
         let relativePath = "\(kind.directoryName)/\(key.identifier).\(kind.fileExtension)"
         let destination = rootURL.appendingPathComponent(relativePath)
-        if let existing = manifest.entries[recordID], existing.byteCount == data.count,
-           fileManager.fileExists(atPath: destination.path),
-           let cached = try? Data(contentsOf: destination), cached == data {
+        if try lookup(key: key, kind: kind) == data {
             return .duplicate
         }
 
+        try evictToLimit(reserving: data.count, replacing: recordID)
         try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: destination, options: .atomic)
         let artifactHash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         manifest.entries[recordID] = Entry(identifier: key.identifier, kind: kind, relativePath: relativePath, byteCount: data.count, artifactSHA256: artifactHash, lastAccess: Date())
-        try evictToLimit()
         try saveManifest()
         return .written
     }
@@ -323,6 +328,11 @@ actor ShaderCache {
         manifest.entries.values.reduce(0) { $0 + $1.byteCount }
     }
 
+    func invalidate(key: ShaderCacheKey, kind: ShaderCacheArtifactKind) throws {
+        let recordID = Self.recordID(key.identifier, kind)
+        if let entry = manifest.entries[recordID] { try invalidate(recordID: recordID, entry: entry) }
+    }
+
     private static func recordID(_ identifier: String, _ kind: ShaderCacheArtifactKind) -> String {
         "\(kind.rawValue):\(identifier)"
     }
@@ -334,14 +344,51 @@ actor ShaderCache {
         try saveManifest()
     }
 
-    private func evictToLimit() throws {
-        var total = cacheSizeBytes()
-        for (recordID, entry) in manifest.entries.values.sorted(by: { $0.lastAccess < $1.lastAccess }).map({ (Self.recordID($0.identifier, $0.kind), $0) }) where total > maximumBytes {
+    private func evictToLimit(reserving bytes: Int, replacing replacement: String) throws {
+        var total = cacheSizeBytes() - (manifest.entries[replacement]?.byteCount ?? 0)
+        for (recordID, entry) in manifest.entries.sorted(by: { $0.value.lastAccess < $1.value.lastAccess })
+        where recordID != replacement && (total > maximumBytes - bytes || manifest.entries.count >= 4096) {
             let url = rootURL.appendingPathComponent(entry.relativePath)
             if fileManager.fileExists(atPath: url.path) { try fileManager.removeItem(at: url) }
             manifest.entries.removeValue(forKey: recordID)
             total -= entry.byteCount
         }
+    }
+
+    private static func reconcile(root: URL, manifestURL: URL, maximumBytes: Int, maximumArtifactBytes: Int,
+                                  fileManager: FileManager) throws -> (manifest: Manifest, discarded: Int) {
+        var result = Manifest()
+        var remaining = maximumBytes
+        if let values = try? manifestURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
+           values.isRegularFile == true, values.isSymbolicLink == false, let size = values.fileSize, size <= 8 * 1024 * 1024,
+           let data = try? Data(contentsOf: manifestURL), let old = try? JSONDecoder().decode(Manifest.self, from: data),
+           old.schemaVersion == result.schemaVersion {
+            for (recordID, entry) in old.entries.sorted(by: { $0.value.lastAccess > $1.value.lastAccess }) {
+                guard entry.identifier.utf8.count == 64,
+                      entry.identifier.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                      recordID == Self.recordID(entry.identifier, entry.kind),
+                      entry.relativePath == "\(entry.kind.directoryName)/\(entry.identifier).\(entry.kind.fileExtension)",
+                      entry.byteCount > 0, entry.byteCount <= min(remaining, maximumArtifactBytes),
+                      result.entries.count < 4096 else { continue }
+                let url = root.appendingPathComponent(entry.relativePath)
+                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
+                      values.isRegularFile == true, values.isSymbolicLink == false,
+                      values.fileSize == entry.byteCount else { continue }
+                result.entries[recordID] = entry
+                remaining -= entry.byteCount
+            }
+        }
+        let retained = Set(result.entries.values.map(\.relativePath))
+        var discarded = 0
+        for name in Set(ShaderCacheArtifactKind.allCases.map(\.directoryName)) {
+            let directory = root.appendingPathComponent(name, isDirectory: true)
+            for url in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            where !retained.contains("\(name)/\(url.lastPathComponent)") {
+                try fileManager.removeItem(at: url)
+                discarded += 1
+            }
+        }
+        return (result, discarded)
     }
 
     private func saveManifest() throws {
@@ -353,6 +400,71 @@ actor ShaderCache {
 struct ShaderTranslationDiagnostic: Sendable {
     let code: String
     let message: String
+}
+
+enum CachedMetalLibrary {
+    /// The caller validates Metal library loading, entry point and pipeline creation in prepare.
+    static func resolve<Prepared>(
+        cache: ShaderCache?, key: ShaderCacheKey, lines: inout [String],
+        build: (inout [String]) throws -> Data,
+        prepare: (Data, inout [String]) throws -> Prepared
+    ) async throws -> Prepared {
+        let kind = ShaderCacheArtifactKind.translatedMetalLibrary
+        lines.append("Cache key: \(key.identifier)")
+        if let cache {
+            let started = ContinuousClock.now
+            let bytes: Data?
+            do {
+                bytes = try await cache.lookup(key: key, kind: kind, reportInvalidEntry: true)
+                lines.append("Disk cache \(bytes == nil ? "MISS" : "HIT"), read \(milliseconds(since: started))")
+            } catch {
+                bytes = nil
+                lines.append("Disk cache MISS, read \(milliseconds(since: started)), invalid entry or read error: \(error)")
+            }
+            if let bytes {
+                lines.append(libraryDescription(bytes))
+                do {
+                    let prepared = try prepare(bytes, &lines)
+                    lines.append("Library write: skipped on hit")
+                    return prepared
+                } catch {
+                    lines.append("Cached library rejected: \(error.localizedDescription). Retrying with one fresh translation.")
+                    do {
+                        try await cache.invalidate(key: key, kind: kind)
+                        lines.append("Cache entry invalidated")
+                    } catch {
+                        lines.append("Cache invalidation failed: \(error.localizedDescription)")
+                    }
+                }
+            }
+        } else {
+            lines.append("Disk cache unavailable, compiling without persistence")
+        }
+
+        let bytes = try build(&lines)
+        lines.append(libraryDescription(bytes))
+        let prepared = try prepare(bytes, &lines)
+        if let cache {
+            let started = ContinuousClock.now
+            do {
+                let result = try await cache.store(bytes, key: key, kind: kind)
+                lines.append("Disk cache write: \(result), \(milliseconds(since: started))")
+            } catch {
+                lines.append("Disk cache write failed after \(milliseconds(since: started)): \(error)")
+            }
+        }
+        return prepared
+    }
+
+    private static func milliseconds(since start: ContinuousClock.Instant) -> String {
+        let parts = start.duration(to: .now).components
+        return String(format: "%.2f ms", Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1e15)
+    }
+
+    private static func libraryDescription(_ data: Data) -> String {
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return "Metal library: \(data.count) bytes, SHA-256 \(hash)"
+    }
 }
 
 struct ShaderTranslationResult: Sendable {

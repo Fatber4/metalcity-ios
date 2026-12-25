@@ -2,7 +2,11 @@
 
 MetalCity iOS source is licensed under GPL-3.0-only; see [`LICENSE`](LICENSE) and preserve third-party notices.
 
-MetalCity iOS aims to become a reusable Xbox Series X|S compatibility runtime for newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary physical test device. Its measured process headroom of approximately 6 GB provides a constrained profiling baseline. Runtime budgets should adapt to actual available process memory and Metal capabilities. Device compatibility requires testing.
+MetalCity aims to become a reusable Xbox Series X|S compatibility runtime. It initially targets newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary development and testing device. Future development may extend support to additional iPhones and Apple Silicon Macs through a shared Metal-based runtime.
+
+iOS determines available process memory dynamically. The base iPhone 17 showed approximately 6 GB of process headroom under tested conditions. Runtime budgets should adapt to measured headroom and Metal capabilities, allowing larger caches, texture residency and streaming budgets where appropriate. Platform compatibility requires device and OS testing.
+
+The planned distribution pairs a generic IPA with local Windows AOT compilation and game-specific IPA packaging. Original assets stay on external SSD. The iPhone translates shaders and stores reusable Metal libraries internally. The project roadmap explains the platform boundaries and planned Windows ABI validation. [Project summary](PROJECT_SUMMARY.md)
 
 The current storage goal is to read large game data directly from an external SSD. Support for game files already stored on iPhone internal storage may be considered later; it is outside the current milestone. The IPA should contain the launcher and essential runtime files, not a copy of the full game. You can build the project locally on a Mac with Xcode, or use GitHub-hosted macOS runners. Runner-based builds are the primary supported workflow, so owning a Mac is not required.
 
@@ -12,7 +16,7 @@ The current storage goal is to read large game data directly from an external SS
 
 The probe is a storage and memory experiment. Its current hardware results are from the iPhone 17 reference test device; they do not establish compatibility across later iPhone models or prove that a console game, its assets, or its shaders can run on iPhone. See [Project Summary](PROJECT_SUMMARY.md) for the current project shortlist, goals, constraints, and feasibility risks.
 
-The target shader path compiles GFX10 to DXIL and converts DXIL to a Metal library on the target iPhone, then stores that library in the iPhone's internal app cache. Game files remain on the external SSD in the current storage design. CI builds the compiler and validates synthetic inputs; it is not the production shader-compilation location. The Shader Lab diagnostic compiled the bundled synthetic GFX10 input and executed the converted Metal shader on the base iPhone 17. All 3 iterations passed with 1,536 exact output matches. Persistent cache reuse across launches remains the next milestone.
+Shader Lab compiled the bundled GFX10 fixture to DXIL and Metal on the base iPhone 17 and verified all 1,536 outputs across three iterations. The new cached diagnostic stores the converted Metal library in internal app storage. Disk reuse across app launches is the next device acceptance test. [Shader cache procedure](docs/APPLE_METAL_CONVERTER.md#persistent-library-cache)
 
 ## Build
 

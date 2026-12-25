@@ -120,11 +120,19 @@ struct ContentView: View {
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                     Button(isRunningTranslatedGPU ? "Running translated shader…" : "Run translated RDNA2 shader on GPU") {
+                        runTranslatedShaderDiagnostic(useCache: false)
+                    }
+                    .disabled(isRunningTranslatedGPU || isRunningRDNA2Compiler || isReading)
+                    Button("Run cached translated shader") {
+                        runTranslatedShaderDiagnostic(useCache: true)
+                    }
+                    .disabled(isRunningTranslatedGPU || isRunningRDNA2Compiler || isReading)
+                    Button("Clear shader test cache") {
                         isRunningTranslatedGPU = true
                         Task {
-                            let report = await TranslatedRDNA2Diagnostic.run()
-                            translatedGPUReport = report.lines.joined(separator: "\n")
-                            for line in report.lines { log("Translated RDNA2: \(line)") }
+                            let message = await TranslatedRDNA2Diagnostic.clearCache()
+                            translatedGPUReport = message
+                            log("Translated RDNA2: \(message)")
                             isRunningTranslatedGPU = false
                         }
                     }
@@ -311,6 +319,22 @@ struct ContentView: View {
                 for line in report.lines { log("Shader Lab: \(line)") }
                 isRunningShaderLab = false
             }
+        }
+    }
+
+    private func runTranslatedShaderDiagnostic(useCache: Bool) {
+        isRunningTranslatedGPU = true
+        translatedGPUReport = "Running translated shader…"
+        Task {
+            let report: RDNA2CompilerDiagnostic.Report
+            if useCache {
+                report = await TranslatedRDNA2Diagnostic.runCached()
+            } else {
+                report = await TranslatedRDNA2Diagnostic.run()
+            }
+            translatedGPUReport = report.lines.joined(separator: "\n")
+            for line in report.lines { log("Translated RDNA2: \(line)") }
+            isRunningTranslatedGPU = false
         }
     }
 

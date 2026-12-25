@@ -63,6 +63,19 @@ The pinned BareMetalVI fixture lowers to four inline DWORDs at `b0, space0`, a p
 3. Open SSD Probe on the base iPhone 17 and tap **Run translated RDNA2 shader on GPU**. This uses the bundled input and can run with the SSD disconnected.
 4. Send the Actions run URL, `shader-subsystem-ci.log`, `converter-sdk.json`, the full app log, the iOS version and the signing method. If the app fails before displaying its log, send the installation error or iOS crash report. A successful device result includes converter version, stage times, the case comparisons, all three iteration results and the memory snapshots.
 
+## Persistent library cache
+
+Shader Lab stores regenerable libraries under the app's internal `Library/Caches/MetalCity/ShaderLabMetalLibraries`. iOS can reclaim these files and excludes the Caches directory from backups. The default diagnostic budget is 64 MiB total and 16 MiB per library. The cache constructor accepts alternate limits. Cached payloads are Metal libraries. The diagnostic creates the pipeline on every run. [Apple backup guidance](https://developer.apple.com/documentation/foundation/optimizing-your-app-s-data-for-icloud-backup)
+
+The key includes the original shader SHA-256, stage, compiler revision, converter version, options, cache schema, binding ABI and platform, GPU and OS identifiers. Artifact writes and manifest updates use atomic file replacement. A startup scan reconciles missing files and artifacts left by interrupted writes. Reads validate the stored size and hash. The cache evicts least-recently-used entries within its budget. If Metal rejects a cached library, entry point or pipeline, Shader Lab invalidates the entry and attempts a fresh build once.
+
+The cache path is implemented. Verification of a disk hit and GPU readback in a fresh iPhone process is pending.
+
+1. Run **Shader Subsystem CI** with `enable_ios_converter` enabled. Install `SSDProbe-rdna2-gpu-unsigned.ipa` from `shader-subsystem-ci`, signing the app and nested dylib.
+2. Leave the external SSD disconnected. Tap **Clear shader test cache**, then **Run cached translated shader**. Expect `Disk cache MISS`, one invocation of each compiler stage, a successful disk write, and 512 exact outputs with guards intact. Use **Copy log** before closing the app.
+3. Force-quit from the app switcher. Relaunch the same installation, leave its cache intact, and tap **Run cached translated shader**. Expect a new process PID, the same key and library SHA-256, `Disk cache HIT`, zero invocations of each compiler stage, pipeline creation and 512 exact outputs with guards intact.
+4. Send both full app logs, iOS version, signing method and workflow URL. If the build fails, send `shader-subsystem-ci.log`. If installation or launch fails, send the exact error or crash report.
+
 ## References
 
 - [Apple: Get started with Metal shader converter](https://developer.apple.com/metal/shader-converter/)

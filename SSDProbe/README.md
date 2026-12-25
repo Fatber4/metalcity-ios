@@ -2,7 +2,7 @@
 
 SSD Probe is an iOS prototype for measuring reads from a user-selected folder on an external SSD. Direct, in-place external-SSD access is the current storage goal. Reading game data already stored on iPhone internal storage may be considered as a later option; this probe does not implement that path.
 
-The probe tests storage and memory behavior only. It does not load Xbox executables, translate console shaders, or run GTA VI.
+The app also includes diagnostic probes for native code and synthetic shader translation. Game runtime integration remains planned.
 
 ## ARM64 AOT execution probe
 
@@ -33,12 +33,7 @@ This procedure verifies the app's native MSL and linked C probes on the device. 
 
 ## Run Shader Lab v0.1
 
-1. Trigger **Shader Subsystem CI** from the repository's Actions tab (`workflow_dispatch`, no inputs).
-2. Check `shader-subsystem-ci.log`. In the current checkout, stages 2–5 are explicitly `BLOCKED` and stages 6–10 are `NOT RUN`; the app bundle has no compiler-generated fixture yet.
-3. If CI later reports the full fixture set as configured, install `SSDProbe-shader-diagnostic-unsigned.ipa` on the iPhone using the existing signing/sideloading path, open **Run translated shader test**, and copy the app log.
-4. Send the workflow URL, `shader-subsystem-ci.log`, and the copied iPhone log. A device success requires stages 2–10 to be backed by the pinned compiler build log and the translated library to dispatch with all expected values correct. The native Metal control alone does not count.
-
-The app's current run can validate that it compiles and packages and that its no-fixture path reports blocked stages. It cannot yet execute an RDNA2-translated shader. The [RDNA2 Compiler Probe](../docs/RDNA2_COMPILER_PROBE.md) separately runs upstream synthetic compiler tests and audits dumped DXIL on macOS; it does not convert or execute that output.
+The converter-enabled IPA has separate buttons for the uncached three-iteration GPU check and the persistent cache diagnostic. Follow the [cold-run and relaunch procedure](../docs/APPLE_METAL_CONVERTER.md#persistent-library-cache) to verify disk caching. Both tests use the bundled synthetic compute shader.
 
 ## Tests
 

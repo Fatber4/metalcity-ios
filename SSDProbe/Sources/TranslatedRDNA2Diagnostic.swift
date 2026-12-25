@@ -19,6 +19,112 @@ enum TranslatedRDNA2Diagnostic {
         (0x3f800000, -1000, 0x00000000),
     ]
 
+    private static let maximumCacheBytes = 64 * 1024 * 1024
+    private static let cacheSetup: Result<ShaderCache, Error> = Result {
+        let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                     appropriateFor: nil, create: true)
+        return try ShaderCache(rootURL: directory.appendingPathComponent("MetalCity/ShaderLabMetalLibraries", isDirectory: true),
+                               maximumBytes: maximumCacheBytes, maximumArtifactBytes: 16 * 1024 * 1024)
+    }
+
+    static func clearCache() async -> String {
+        do {
+            let cache = try cacheSetup.get()
+            try await cache.invalidateAll()
+            return "Shader Lab disk cache cleared (0 bytes)"
+        } catch {
+            return "Shader Lab disk cache clear failed: \(error.localizedDescription)"
+        }
+    }
+
+    static func runCached() async -> RDNA2CompilerDiagnostic.Report {
+        await RDNA2CompilerDiagnostic.measured {
+            #if targetEnvironment(simulator)
+            return ["BLOCKED: Translated GPU execution requires the iOS device build."]
+            #else
+            return await runCachedOnDevice()
+            #endif
+        }
+    }
+
+    private static func runCachedOnDevice() async -> [String] {
+        let started = ContinuousClock.now
+        guard let version = metalcity_msc_version() else {
+            return ["BLOCKED: Install the converter-enabled Shader Subsystem CI IPA."]
+        }
+        guard let device = MTLCreateSystemDefaultDevice(), device.argumentBuffersSupport == .tier2 else {
+            return ["BLOCKED: Metal Argument Buffers Tier 2 is required."]
+        }
+
+        let process = ProcessInfo.processInfo
+        var lines = ["Shader Lab disk cache, process PID \(process.processIdentifier), converter \(version), GPU \(device.name)"]
+        let cache: ShaderCache?
+        switch cacheSetup {
+        case .success(let instance):
+            cache = instance
+            if instance.startupDiscardedArtifacts > 0 {
+                lines.append("Cache startup discarded \(instance.startupDiscardedArtifacts) untracked, incomplete or evicted artifacts")
+            }
+        case .failure(let error):
+            cache = nil
+            lines.append("Cache setup failed: \(error.localizedDescription)")
+        }
+        var compilerInvocations = 0
+        var converterInvocations = 0
+        var passed = false
+        do {
+            let input = try RDNA2CompilerDiagnostic.fixtureInput()
+            // Update the options and ABI label when the converter bridge's fixture contract changes.
+            var options = RDNA2CompilerDiagnostic.fixtureOptions
+            options["rootSignature"] = "1.1:b0-space0-4dwords,t0-space2-srv,direct-cbv-srv-uav"
+            options["compatibilityFlags"] = "bounds-check,disable-nan-inf-optimization"
+            options["hostWave32"] = "true"
+            options["deploymentTarget"] = "iOS 17.0.0"
+            options["entryPoint"] = "main->metalcity_ldexp"
+            let key = ShaderCacheKey(
+                input: input, shaderStage: "compute", compilerVersion: RDNA2CompilerDiagnostic.revision,
+                backendVersion: version, options: options,
+                targetArchitecture: "iOS ARM64",
+                targetGPUCompatibility: "\(device.name), tier2, \(process.operatingSystemVersionString)",
+                metalLibraryFormatVersion: "MSC compute fixture binding ABI v1", schemaVersion: 2
+            )
+            let pipeline = try await CachedMetalLibrary.resolve(cache: cache, key: key, lines: &lines) { log in
+                try autoreleasepool {
+                    let converted = try convert(input: input, onCompilerInvoke: { compilerInvocations += 1 },
+                                                onConverterInvoke: { converterInvocations += 1 }, lines: &log)
+                    guard let bytes = metalcity_msc_copy_library(converted) else {
+                        throw DiagnosticError(message: "Could not copy the converted Metal library.")
+                    }
+                    return bytes as Data
+                }
+            } prepare: { bytes, log in
+                try autoreleasepool {
+                    try preparePipeline(device: device, entryPoint: "metalcity_ldexp", lines: &log) {
+                        var error: NSError?
+                        let library = bytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+                            metalcity_msc_load_library_bytes(buffer.baseAddress, buffer.count, device, &error)
+                        }
+                        guard let library else {
+                            throw DiagnosticError(message: "Metal library load failed: \(describe(error))")
+                        }
+                        return library
+                    }
+                }
+            }
+            passed = autoreleasepool { dispatch(device: device, pipeline: pipeline, lines: &lines) }
+        } catch {
+            lines.append("Shader preparation failed: \(error.localizedDescription)")
+        }
+        lines.append("RDNA2 compiler invocations: \(compilerInvocations)")
+        lines.append("Metal converter invocations: \(converterInvocations)")
+        if let cache {
+            let bytes = await cache.cacheSizeBytes()
+            lines.append("Disk cache size: \(bytes) of \(maximumCacheBytes) artifact bytes")
+        }
+        lines.append("Cached shader diagnostic: \(passed ? "PASS" : "FAIL"), total elapsed \(elapsed(started))")
+        return lines
+    }
+
     static func run() async -> RDNA2CompilerDiagnostic.Report {
         await RDNA2CompilerDiagnostic.measured {
             #if targetEnvironment(simulator)
@@ -52,45 +158,62 @@ enum TranslatedRDNA2Diagnostic {
         return lines
     }
 
+    private static func convert(input: Data? = nil, onCompilerInvoke: () -> Void = {},
+                                onConverterInvoke: () -> Void = {}, lines: inout [String]) throws -> MCConvertedShader {
+        try RDNA2CompilerDiagnostic.withCompiledFixture(input: input, onInvoke: onCompilerInvoke, lines: &lines) { dxil, log in
+            log.append(memory("after DXIL generation"))
+            let started = ContinuousClock.now
+            var error: NSError?
+            guard let base = dxil.baseAddress else { throw DiagnosticError(message: "Empty DXIL.") }
+            onConverterInvoke()
+            guard let converted = metalcity_msc_convert(base, dxil.count, &error) else {
+                throw DiagnosticError(message: "DXIL to Metal conversion failed: \(describe(error))")
+            }
+            log.append("DXIL to Metal conversion: PASS, \(elapsed(started)), \(converted.byteCount) bytes")
+            log.append(memory("after Metal conversion"))
+            return converted
+        }
+    }
+
     private static func runIteration(device: MTLDevice, lines: inout [String]) -> Bool {
-        var stage = "RDNA2 to DXIL"
         do {
-            let converted = try RDNA2CompilerDiagnostic.withCompiledFixture(lines: &lines) { dxil, log in
-                log.append(memory("after DXIL generation"))
-                stage = "DXIL to Metal conversion"
-                let start = ContinuousClock.now
+            let converted = try convert(lines: &lines)
+            let pipeline = try preparePipeline(device: device, entryPoint: converted.entryPoint, lines: &lines) {
                 var error: NSError?
-                guard let base = dxil.baseAddress else { throw DiagnosticError(message: "Empty DXIL.") }
-                guard let converted = metalcity_msc_convert(base, dxil.count, &error) else {
+                guard let library = metalcity_msc_load(converted, device, &error) else {
                     throw DiagnosticError(message: describe(error))
                 }
-                log.append("DXIL to Metal conversion: PASS, \(elapsed(start)), \(converted.byteCount) bytes")
-                log.append(memory("after Metal conversion"))
-                return converted
+                return library
             }
+            return dispatch(device: device, pipeline: pipeline, lines: &lines)
+        } catch {
+            lines.append("Uncached shader preparation: FAIL, \(error.localizedDescription)")
+            return false
+        }
+    }
 
-            stage = "Metal library load"
-            let loadStart = ContinuousClock.now
-            var error: NSError?
-            guard let library = metalcity_msc_load(converted, device, &error) else {
-                throw DiagnosticError(message: describe(error))
-            }
-            lines.append("Metal library load: PASS, \(elapsed(loadStart))")
-            stage = "Compute entry point"
-            guard let function = library.makeFunction(name: converted.entryPoint), function.functionType == .kernel else {
-                throw DiagnosticError(message: "Expected compute function \(converted.entryPoint). Exports: \(library.functionNames)")
-            }
-            lines.append("Shader entry point: \(function.name)")
-            stage = "Compute pipeline"
-            let pipelineStart = ContinuousClock.now
-            let pipeline = try device.makeComputePipelineState(function: function)
-            guard pipeline.maxTotalThreadsPerThreadgroup >= lanes, pipeline.threadExecutionWidth == 32 else {
-                throw DiagnosticError(message: "Unexpected pipeline size or SIMD width: \(pipeline.maxTotalThreadsPerThreadgroup), \(pipeline.threadExecutionWidth)")
-            }
-            lines.append("Compute pipeline: PASS, \(elapsed(pipelineStart)), SIMD width \(pipeline.threadExecutionWidth)")
-            lines.append(memory("after pipeline creation"))
+    private static func preparePipeline(device: MTLDevice, entryPoint: String, lines: inout [String],
+                                        load: () throws -> MTLLibrary) throws -> MTLComputePipelineState {
+        let loadStart = ContinuousClock.now
+        let library = try load()
+        lines.append("Metal library load: PASS, \(elapsed(loadStart))")
+        guard let function = library.makeFunction(name: entryPoint), function.functionType == .kernel else {
+            throw DiagnosticError(message: "Expected compute function \(entryPoint). Exports: \(library.functionNames)")
+        }
+        lines.append("Shader entry point: \(function.name)")
+        let pipelineStart = ContinuousClock.now
+        let pipeline = try device.makeComputePipelineState(function: function)
+        guard pipeline.maxTotalThreadsPerThreadgroup >= lanes, pipeline.threadExecutionWidth == 32 else {
+            throw DiagnosticError(message: "Unexpected pipeline size or SIMD width: \(pipeline.maxTotalThreadsPerThreadgroup), \(pipeline.threadExecutionWidth)")
+        }
+        lines.append("Compute pipeline: PASS, \(elapsed(pipelineStart)), SIMD width \(pipeline.threadExecutionWidth)")
+        lines.append(memory("after pipeline creation"))
+        return pipeline
+    }
 
-            stage = "Compute buffer allocation"
+    private static func dispatch(device: MTLDevice, pipeline: MTLComputePipelineState, lines: inout [String]) -> Bool {
+        var stage = "Compute buffer allocation"
+        do {
             let wordBytes = MemoryLayout<UInt32>.stride
             let tableCount = level1Words + 2 * blockWords
             let reportedHeapSize = metalcity_msc_heap_size()
@@ -101,10 +224,9 @@ enum TranslatedRDNA2Diagnostic {
             // The bridge validates the reflected layout: four DWORDs followed by a GPU address.
             let constantCount = 4
             let constantBytes = constantCount * wordBytes
-            guard let constantOffset = Int(exactly: converted.constantOffset), constantOffset == 0,
-                  let pageTableOffset = Int(exactly: converted.pageTableOffset), pageTableOffset == constantBytes else {
-                throw DiagnosticError(message: "Invalid fixture argument offsets: \(converted.constantOffset), \(converted.pageTableOffset).")
-            }
+            // The converter admits only this reflected layout. The cache key versions that ABI.
+            let constantOffset = 0
+            let pageTableOffset = constantBytes
             let argumentBytes = constantBytes + MemoryLayout<UInt64>.stride
             guard let table = device.makeBuffer(length: tableCount * wordBytes, options: .storageModeShared),
                   let heap = device.makeBuffer(length: heapSize, options: .storageModeShared),
