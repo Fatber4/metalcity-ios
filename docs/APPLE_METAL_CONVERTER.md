@@ -36,7 +36,11 @@ The project's target is the `libmetalirconverter` C API inside the iOS app. The 
 
 **LOCALLY VALIDATED** — The pinned dependency archive and iOS slice hashes matched. The actual Mach-O load commands identify ARM64 iOS, minimum OS 13.0.0, SDK 26.4.0, `@rpath/libmetalirconverter.dylib` and system dependencies only. The matching headers report converter 4.0.1. The iPhone 17 baseline is still the separate GFX10-to-DXIL result.
 
-**CI VERIFIED / DEVICE VERIFIED** — Pending for conversion and GPU dispatch. The first run must prove that Xcode links the selected slice, the signer installs the nested library, and Metal can convert, load and run the fixture on the base iPhone.
+**CI repair pending verification** — On commit `707ef60956ca5329174040c97b0d20efe98b547b`, the standard device builds stopped at a Swift type mismatch. The bridge returns the descriptor heap size as `NSUInteger` (`UInt` in Swift) and `MTLDevice.makeBuffer` expects `Int`. The diagnostic now checks that the SDK-computed length fits both `Int` and the Metal device limit. The Shader Subsystem job stopped at ShellCheck SC2337. Packaging now checks `otool`'s exit status before searching its captured dependency list, and simulator selection consumes the full `simctl` output under `pipefail`. The separate [compiler probe](https://github.com/Fatber4/metalcity-ios/actions/runs/51792626628) succeeded in the supplied report, including all four FFI tests.
+
+**Pending CI and device verification** — Xcode 16.4 with the iPhoneOS 18.5 SDK still needs to build and package the repaired app. The converter link, nested library signing and installation, shader conversion, and GPU readback on the base iPhone 17 are still pending.
+
+The supplied CI logs also report a Node.js 20 deprecation warning for `actions/checkout@v4` and `actions/upload-artifact@v4`. The warning was non-blocking in those runs.
 
 ## SDK and packaging
 

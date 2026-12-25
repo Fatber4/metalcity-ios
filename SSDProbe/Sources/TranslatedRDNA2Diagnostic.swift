@@ -91,12 +91,24 @@ enum TranslatedRDNA2Diagnostic {
             lines.append(memory("after pipeline creation"))
 
             stage = "Compute buffer allocation"
+            let wordBytes = MemoryLayout<UInt32>.stride
             let tableCount = level1Words + 2 * blockWords
-            let heapSize = metalcity_msc_heap_size()
-            guard heapSize > 0,
-                  let table = device.makeBuffer(length: tableCount * 4, options: .storageModeShared),
+            let reportedHeapSize = metalcity_msc_heap_size()
+            guard let heapSize = Int(exactly: reportedHeapSize), heapSize > 0,
+                  heapSize <= device.maxBufferLength else {
+                throw DiagnosticError(message: "Invalid descriptor heap size \(reportedHeapSize); Metal buffer limit is \(device.maxBufferLength) bytes.")
+            }
+            // The bridge validates the reflected layout: four DWORDs followed by a GPU address.
+            let constantCount = 4
+            let constantBytes = constantCount * wordBytes
+            guard let constantOffset = Int(exactly: converted.constantOffset), constantOffset == 0,
+                  let pageTableOffset = Int(exactly: converted.pageTableOffset), pageTableOffset == constantBytes else {
+                throw DiagnosticError(message: "Invalid fixture argument offsets: \(converted.constantOffset), \(converted.pageTableOffset).")
+            }
+            let argumentBytes = constantBytes + MemoryLayout<UInt64>.stride
+            guard let table = device.makeBuffer(length: tableCount * wordBytes, options: .storageModeShared),
                   let heap = device.makeBuffer(length: heapSize, options: .storageModeShared),
-                  let arguments = device.makeBuffer(length: 24, options: .storageModeShared),
+                  let arguments = device.makeBuffer(length: argumentBytes, options: .storageModeShared),
                   let output = device.makeBuffer(length: pageBytes, options: .storageModeShared),
                   let queue = device.makeCommandQueue() else {
                 throw DiagnosticError(message: "Could not allocate the fixture's Metal resources.")
@@ -108,16 +120,17 @@ enum TranslatedRDNA2Diagnostic {
             let pageEntry = level1Words + blockWords + 2 * Int(guestPage >> 16)
             tableWords[pageEntry] = 2
             tableWords[pageEntry + 1] = guestPage
-            arguments.contents().storeBytes(of: table.gpuAddress, toByteOffset: Int(converted.pageTableOffset), as: UInt64.self)
+            arguments.contents().storeBytes(of: table.gpuAddress, toByteOffset: pageTableOffset, as: UInt64.self)
 
-            let words = output.contents().bindMemory(to: UInt32.self, capacity: pageBytes / 4)
+            let outputWordCount = pageBytes / wordBytes
+            let words = output.contents().bindMemory(to: UInt32.self, capacity: outputWordCount)
             var summaries: [String] = []
             var dispatchTime: Duration = .zero
             for test in cases {
                 stage = "GPU dispatch/completion (exponent \(test.exponent))"
-                for index in 0..<(pageBytes / 4) { words[index] = sentinel }
-                let args = arguments.contents().advanced(by: Int(converted.constantOffset))
-                    .bindMemory(to: UInt32.self, capacity: 4)
+                for index in 0..<outputWordCount { words[index] = sentinel }
+                let args = arguments.contents().advanced(by: constantOffset)
+                    .bindMemory(to: UInt32.self, capacity: constantCount)
                 args[0] = test.input
                 args[1] = UInt32(bitPattern: test.exponent)
                 args[2] = guestPage
@@ -142,7 +155,7 @@ enum TranslatedRDNA2Diagnostic {
                 if let lane = (0..<lanes).first(where: { words[$0] != test.expected }) {
                     throw DiagnosticError(message: "lane \(lane) expected \(hex(test.expected)), got \(hex(words[lane]))")
                 }
-                if let word = (lanes..<(pageBytes / 4)).first(where: { words[$0] != sentinel }) {
+                if let word = (lanes..<outputWordCount).first(where: { words[$0] != sentinel }) {
                     throw DiagnosticError(message: "Output guard at word \(word) changed to \(hex(words[word]))")
                 }
                 summaries.append("x=\(hex(test.input)) e=\(test.exponent): \(hex(test.expected))/\(hex(words[0])) (\(milliseconds(caseTime)))")

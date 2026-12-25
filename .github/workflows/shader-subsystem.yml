@@ -53,7 +53,7 @@ jobs:
         working-directory: SSDProbe
         run: |
           set -o pipefail
-          DEVICE_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
+          DEVICE_ID="$(xcrun simctl list devices available | awk -F '[()]' '!found && /iPhone/ {print $2; found = 1}')"
           test -n "$DEVICE_ID"
           echo "Simulator destination: $DEVICE_ID" | tee -a ../shader-subsystem-ci.log
           xcodebuild test \
@@ -108,6 +108,7 @@ jobs:
             echo 'Physical iPhone execution requires a device test.'
           } | tee -a shader-subsystem-ci.log
       - name: Package unsigned diagnostic IPA
+        shell: bash
         env:
           ENABLE_IOS_CONVERTER: ${{ inputs.enable_ios_converter }}
         run: |
@@ -117,8 +118,12 @@ jobs:
           ipa_name=SSDProbe-shader-diagnostic-unsigned.ipa
           if [[ "$ENABLE_IOS_CONVERTER" == true ]]; then
             sdk=SSDProbe/build/MetalShaderConverter
-            otool -L "$app/SSDProbe" | tee -a shader-subsystem-ci.log
-            otool -L "$app/SSDProbe" | grep -Fq '@rpath/libmetalirconverter.dylib'
+            dependencies="$(otool -L "$app/SSDProbe")"
+            printf '%s\n' "$dependencies" | tee -a shader-subsystem-ci.log
+            if ! grep -Eq '^[[:space:]]+@rpath/libmetalirconverter\.dylib[[:space:]]+\(' <<< "$dependencies"; then
+              echo 'The iOS executable is missing the Metal Shader Converter dependency.' >&2
+              exit 1
+            fi
             mkdir -p "$app/Frameworks"
             cp "$sdk/libmetalirconverter.dylib" "$app/Frameworks/"
             ditto "$sdk/notices" "$app/MetalShaderConverterNotices"
