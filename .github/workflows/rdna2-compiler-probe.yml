@@ -1,0 +1,74 @@
+name: RDNA2 Compiler Probe
+
+on:
+  push:
+    paths:
+      - "tools/run_baremetalvi_shader_probe.py"
+      - "docs/RDNA2_TRANSLATOR_RESEARCH.md"
+      - "docs/RDNA2_COMPILER_PROBE.md"
+      - ".github/workflows/rdna2-compiler-probe.yml"
+  pull_request:
+    paths:
+      - "tools/run_baremetalvi_shader_probe.py"
+      - "docs/RDNA2_TRANSLATOR_RESEARCH.md"
+      - "docs/RDNA2_COMPILER_PROBE.md"
+      - ".github/workflows/rdna2-compiler-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baremetalvi-synthetic-compiler-tests:
+    name: BareMetalVI synthetic GFX10 to DXIL tests
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Check out MetalCity
+        uses: actions/checkout@v4
+
+      - name: Check out pinned BareMetalVI compiler
+        uses: actions/checkout@v4
+        with:
+          repository: BareMetalVI/BareMetalVI
+          ref: 36930a80
+          path: .external/BareMetalVI
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Validate workflow syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install actionlint
+          actionlint .github/workflows/rdna2-compiler-probe.yml
+
+      - name: Record compiler revision and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version | tee rdna2-compiler-probe-environment.log
+          cargo --version | tee -a rdna2-compiler-probe-environment.log
+          git -C .external/BareMetalVI rev-parse HEAD | tee -a rdna2-compiler-probe-environment.log
+          git -C .external/BareMetalVI status --short | tee -a rdna2-compiler-probe-environment.log
+
+      - name: Run real synthetic GFX10 compiler tests and audit emitted DXIL
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/run_baremetalvi_shader_probe.py \
+            --compiler-dir .external/BareMetalVI \
+            --output-dir rdna2-compiler-artifacts
+
+      - name: Upload compiler logs and DXIL outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdna2-compiler-probe
+          path: |
+            rdna2-compiler-probe-environment.log
+            rdna2-compiler-artifacts/
+          if-no-files-found: warn
+          retention-days: 30

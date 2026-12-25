@@ -31,7 +31,7 @@ The app has no integrated RDNA2 decoder, DXIL generator, or Metal conversion pip
 - The architecture notes describe `baremetal_shader::ir::build`, control-flow structuring that removes EXEC from the per-lane representation, range analysis for register-relative moves, resource tracing, and DXIL emission.
 - The project describes synthetic instruction/control-flow/resource tests and native Metal tests. Its shader refusal paths are diagnostics, not silent success.
 - `crates/baremetal-metal` is a macOS Metal host, not an iOS backend. The project requires an Apple Silicon Mac, macOS 15+, and Metal Shader Converter tooling for its supported host workflow.
-- The repository is GPL-3.0. MetalCity selected GPL-3.0-only, but the exact upstream commit and full dependency graph still need pinning and audit; no compiler source has been integrated yet.
+- The repository is GPL-3.0. MetalCity selected GPL-3.0-only. The new host probe checks out upstream commit prefix `36930a80` and records its resolved full hash, then runs the upstream synthetic `baremetal-shader` tests with `BAREMETAL_DUMP_DXIL`. This is a test harness integration only: no compiler source is linked into MetalCity, and the complete dependency/license graph still needs an audit before source reuse or distribution.
 - Its GFX10 instruction coverage is the strongest candidate among the inspected repositories, but the project's own README says several hundred shaders remain refused and that translation does not prove correctness. No independent coverage claim is made here.
 
 ### VIvid
@@ -48,9 +48,10 @@ DXC compiles HLSL to DXIL and SPIR-V. It is not a GFX10 machine-code decoder. Th
 
 ## Integration gates
 
-1. Pin an exact upstream revision and audit every transitive crate and build script under the project's GPL-3.0-only license.
-3. Build the isolated shader crate for macOS ARM64 and iOS ARM64. The external macOS host compiling does not prove the compiler crate is iOS-compatible.
-4. Establish a legally usable synthetic GFX10 compute fixture with stage metadata and known expected semantics.
+1. Run the new macOS-hosted [RDNA2 Compiler Probe](../.github/workflows/rdna2-compiler-probe.yml); inspect the actual compiler test log and dumped DXIL artifacts. This workflow is configured, not yet CI verified.
+2. Map one emitted DXIL file to its exact upstream synthetic instruction test and export the instruction words, stage metadata, and known semantics as a deterministic fixture. The current dump has not yet passed that provenance/semantics gate.
+3. Audit every transitive crate and build script for the pinned upstream revision under the project's GPL-3.0-only license.
+4. Build the isolated shader crate for macOS ARM64 and iOS ARM64. The external macOS host test does not prove compiler crate iOS compatibility.
 5. Demonstrate explicit unsupported-instruction reporting and DXIL validation on the host.
 6. Confirm the iOS SDK exposes the required `libmetalirconverter` API and that the A19 supports the converter's generated library features.
 7. Run conversion, library loading, pipeline creation, dispatch, and readback on a physical iPhone before claiming A19 support.

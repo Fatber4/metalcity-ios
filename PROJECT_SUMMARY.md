@@ -52,7 +52,7 @@ The app also contains an ARM64-linked C execution probe, a native MSL compute ba
 
 Use the latest device log as the current native hardware baseline. The five-minute mixed SSD + Metal test streamed about 10,280 MiB at 34.3 MiB/s, stabilized around 4.92–4.94 GB footprint with at least 1.06 GB sampled headroom, stayed thermally nominal, completed 160 compute passes, and reported 60 FPS. The bundled AOT C probe passed twice with repeatable checksums. Native Metal compute passed twice with all 64 values validated; this is a native MSL control, not RDNA2 translation. The separate 30-second SSD test streamed about 36.2 MiB/s at 60 FPS with zero Metal stress buffers. Two later five-minute starts have unknown outcomes because no completion/failure lines were recorded. Do not repeat these tests just to re-establish this baseline.
 
-Shader Lab v0.1 now has an app-side harness for a compiler-generated translated library: manifest/hash checks, Metal library and pipeline loading, output-checked dispatch, persistent cache write, and cache reload/dispatch. The compiler-generated GFX10 fixture and pinned BareMetalVI integration remain blocked; therefore no RDNA2 stage or A19 translated-shader result is claimed. See [`SSDProbe/README.md`](SSDProbe/README.md#shader-lab-v01).
+Shader Lab v0.1 has an app-side harness for a compiler-generated translated library: manifest/hash checks, Metal library and pipeline loading, output-checked dispatch, persistent cache write, and cache reload/dispatch. A new macOS workflow is configured to run BareMetalVI's synthetic GFX10 shader tests and validate dumped DXIL. That host probe is not yet CI verified, has not identified an app-ready compute fixture, and does not provide a Metal library or iPhone result. The app translation stages remain blocked/not run. See [`docs/RDNA2_COMPILER_PROBE.md`](docs/RDNA2_COMPILER_PROBE.md) and [`SSDProbe/README.md`](SSDProbe/README.md#shader-lab-v01).
 
 ## Build and storage constraints
 
@@ -68,11 +68,12 @@ Keep title data, keys, and generated game assets out of the repository and CI ar
 2. Verify SSD folder selection, sustained reads, disconnect behavior, and recovery on the iPhone.
 3. Run the mixed CPU and Metal memory test in stages; record memory footprint, headroom, throughput, compute failures, and temperature. Set a lower target if the system becomes unstable.
 4. Prove the signed iOS execution path for a small, game-independent AOT-generated ARM64 module; do not assume macOS AOT behavior transfers to iOS.
-5. Pin BareMetalVI's compiler revision and audit its transitive dependencies under GPL-3.0-only, then prove a standalone host and iOS ARM64 build of the shader crate.
-6. Pin BareMetalVI's revision, audit its dependency licenses, and generate a synthetic GFX10 compute fixture through its actual decoder, IR, and DXIL emitter.
-7. Convert that exact DXIL with Apple's Metal Shader Converter and record compiler/converter versions, stage logs, and artifact hashes in the Shader Lab bundle manifest.
-8. Run Shader Lab on iPhone and require translated library load, correct dispatch output, persistent cache write, and a later cache hit before claiming A19 translation success.
-9. Reassess feasibility before expanding toward a full compatibility layer.
+5. Run the configured macOS compiler probe and inspect its compiler logs and generated DXIL artifacts.
+6. Map an emitted DXIL output to its exact synthetic GFX10 test and establish explicit expected compute semantics; audit all transitive dependency licenses under GPL-3.0-only before source reuse.
+7. Prove a standalone host and iOS ARM64 build of the shader crate, then establish a supported Apple Metal conversion path.
+8. Convert that exact DXIL with Apple's Metal Shader Converter and record compiler/converter versions, stage logs, and artifact hashes in the Shader Lab bundle manifest.
+9. Run Shader Lab on iPhone and require translated library load, correct dispatch output, persistent cache write, and a later cache hit before claiming A19 translation success.
+10. Reassess feasibility before expanding toward a full compatibility layer.
 
 ## Project links
 
