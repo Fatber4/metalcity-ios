@@ -45,9 +45,12 @@ mapping does not itself establish that shader's expected output. Apple
 conversion, Metal library loading, and iPhone GPU execution remain unverified.
 
 The artifact contains the pinned upstream test source and per-test DXIL. The
-artifact upload completed successfully (87 files, 157,870 bytes). This records
-the compiler structural test outputs; it does not mean a translated shader has
-run on Metal.
+artifact upload completed successfully (87 files, 157,870 bytes). The next
+probe revision exports the pinned `baremetal-gpu` Rust sources and crate manifest
+to the same artifact so the GPU value tests can be audited against this exact
+compiler revision. That source export is implemented locally but is not yet CI
+verified. This records compiler structural test outputs; it does not mean a
+translated shader has run on Metal.
 
 ## What this proves
 
@@ -75,13 +78,14 @@ therefore not yet a valid Shader Lab correctness fixture. The other mapped
 Wave32 tests likewise exercise lowering and emission properties; do not treat
 their passing Rust assertions as GPU result validation.
 
-Next, add or select a compiler-owned GPU value test that has synthetic input
-words, explicit resource bindings and dispatch dimensions, and expected
-readback values. BareMetalVI documents GPU value tests in `baremetal-gpu`; for
-example, its native host GPU documentation describes tests that compare Metal
-readbacks with expected values. Check that the selected test exists at the
-pinned compiler revision and export its exact synthetic fixture and oracle.
-Only then connect the generated DXIL to the app harness. [Apple documents](https://developer.apple.com/metal/shader-converter/)
+Next, run the updated probe and inspect the exported pinned `baremetal-gpu`
+sources. Select a test that has synthetic input words, explicit resource
+bindings and dispatch dimensions, and expected readback values. BareMetalVI
+documents GPU value tests in `baremetal-gpu`; its [native host GPU
+documentation](https://github.com/BareMetalVI/BareMetalVI/blob/main/docs/native-host-gpu.md)
+describes tests that compare Metal readbacks with expected values. Confirm the
+selected test exists at the pinned revision, then export its exact synthetic
+fixture and oracle before connecting generated DXIL to the app harness. [Apple documents](https://developer.apple.com/metal/shader-converter/)
 the converter as a CLI and a C library, with library support on iOS starting
 at converter 3.1; its CLI is a separate download. Verify which supported
 delivery path can be used by this project, then add conversion validation. The

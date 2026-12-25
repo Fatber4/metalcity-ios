@@ -207,6 +207,37 @@ def main() -> int:
         flush=True,
     )
 
+    # Include the exact pinned GPU crate sources so a later fixture can be
+    # selected from an existing value-checked Metal test, rather than inventing
+    # a DXIL shader based on lowering-only unit tests.
+    gpu_crate = compiler_dir / "crates" / "baremetal-gpu"
+    gpu_source_files = [gpu_crate / "Cargo.toml"]
+    for source_root in (gpu_crate / "src", gpu_crate / "tests"):
+        if source_root.exists():
+            gpu_source_files.extend(sorted(source_root.rglob("*.rs")))
+    gpu_source_files = [path for path in gpu_source_files if path.is_file()]
+    if not gpu_source_files or not (gpu_crate / "Cargo.toml").is_file():
+        print("[gpu_source_audit] FAIL pinned baremetal-gpu sources not found", flush=True)
+        return 8
+    gpu_source_records = []
+    gpu_artifact_root = output_dir / "baremetal-gpu-source"
+    for path in gpu_source_files:
+        relative = path.relative_to(gpu_crate)
+        destination = gpu_artifact_root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+        record = {
+            "upstreamPath": path.relative_to(compiler_dir).as_posix(),
+            "artifactPath": destination.relative_to(output_dir).as_posix(),
+            "bytes": destination.stat().st_size,
+            "sha256": sha256(destination),
+        }
+        gpu_source_records.append(record)
+    print(
+        f"[gpu_source_audit] PASS exported {len(gpu_source_records)} pinned Rust/Cargo source files",
+        flush=True,
+    )
+
     manifest = {
         "schemaVersion": 1,
         "compiler": "BareMetalVI/baremetal-shader",
@@ -218,6 +249,11 @@ def main() -> int:
             "upstreamPath": source_path.relative_to(compiler_dir).as_posix(),
             "artifactPath": source_artifact.name,
             "sha256": source_sha,
+        },
+        "nativeGpuSource": {
+            "cratePath": "crates/baremetal-gpu",
+            "files": gpu_source_records,
+            "purpose": "Review pinned GPU value tests and their explicit readback assertions before selecting a fixture",
         },
         "syntheticFixtureProvenance": (
             "Instruction words are embedded in BareMetalVI baremetal-shader's "
@@ -235,6 +271,7 @@ def main() -> int:
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     print(f"[dxil_dump] PASS validated {len(records)} compiler-generated DXIL output(s)", flush=True)
+    print("[gpu_value_test] NOT RUN; pinned GPU source exported for fixture selection", flush=True)
     print("[metal_conversion] NOT RUN; requires Apple's separately distributed converter", flush=True)
     print("[device_execution] NOT RUN; requires a compiler-compatible fixture and iPhone", flush=True)
     return 0
