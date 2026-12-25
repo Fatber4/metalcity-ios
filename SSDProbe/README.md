@@ -8,7 +8,7 @@ The probe tests storage and memory behavior only. It does not load Xbox executab
 
 The app includes a small C function compiled as part of the iOS app and a button that calls it, checks a repeatable result, and reports whether the function was compiled for ARM64. This is a narrow integration probe for native code linked into the app. It does not test a runtime x86-64 translator, executable-memory allocation, dynamically generated code, Xbox APIs, or game compatibility.
 
-The **Native Metal compute baseline** compiles an app-owned MSL kernel, dispatches 64 elements, and verifies all results. It logs the Metal device name, queried Apple GPU families, unified-memory capability, recommended working-set size, compile/pipeline time, and dispatch/wait time. This is native MSL execution only; it is not evidence that an RDNA2 shader translates or runs.
+The **Native Metal compute baseline** compiles an app-owned MSL kernel, dispatches 64 elements, and verifies all results. It logs the Metal device name, GPU families known to the build SDK, unified-memory capability, recommended working-set size, compile/pipeline time, and dispatch/wait time. If the build SDK predates a newer family enum, the log says that family could not be queried. This is native MSL execution only; it is not evidence that an RDNA2 shader translates or runs.
 
 ## Shader subsystem status
 

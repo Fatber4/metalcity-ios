@@ -20,7 +20,7 @@ The current ARM64 probe compiles a C function into the app executable. It tests 
 
 ## GPU capabilities
 
-The runtime should report `MTLDevice.name`, family/feature checks available to the deployment SDK, argument-buffer tier, relevant limits, and memory/thermal metrics. A GitHub macOS runner can compile or run host Metal tests but cannot establish A19 feature availability. Only the iPhone test can establish A19 behavior.
+The runtime reports `MTLDevice.name`, Apple GPU family checks exposed by the build SDK, argument-buffer tier, relevant limits, and memory/thermal metrics. With the GitHub runner's Xcode 16.4 SDK, Apple10 cannot be queried by its named Swift enum case, so the diagnostic marks that limitation instead of assuming Apple9 is the highest device family. A GitHub macOS runner cannot establish A19 feature availability. Only the iPhone test can establish A19 behavior.
 
 ## External SSD
 

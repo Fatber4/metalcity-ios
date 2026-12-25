@@ -65,16 +65,13 @@ enum MetalShaderDiagnostic {
             ("Apple4", .apple4), ("Apple5", .apple5), ("Apple6", .apple6),
             ("Apple7", .apple7), ("Apple8", .apple8), ("Apple9", .apple9)
         ]
-        var families = knownFamilies.compactMap { name, family in device.supportsFamily(family) ? name : nil }
-        if #available(iOS 26.0, *), device.supportsFamily(.apple10) {
-            families.append("Apple10")
-        }
+        let families = knownFamilies.compactMap { name, family in device.supportsFamily(family) ? name : nil }
         let workingSet = ByteCountFormatter.string(fromByteCount: Int64(device.recommendedMaxWorkingSetSize), countStyle: .memory)
         let memory = MemorySnapshot.current()
         let footprint = memory.footprintBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory) } ?? "unavailable"
         let headroom = ByteCountFormatter.string(fromByteCount: Int64(memory.availableBytes), countStyle: .memory)
         let argumentTier = device.argumentBuffersSupport == .tier2 ? "Tier 2" : "Tier 1"
-        return "PASS — library load: PASS; pipeline create: PASS; dispatch: PASS; output validation: PASS (64/64 values). Device: \(hardwareIdentifier()); OS: \(ProcessInfo.processInfo.operatingSystemVersionString); GPU: \(device.name); reported Apple GPU families: \(families.isEmpty ? "none from queried range" : families.joined(separator: ", ")); argument buffers: \(argumentTier); unified memory: \(device.hasUnifiedMemory); max threads/group: \(pipeline.maxTotalThreadsPerThreadgroup); recommended working set: \(workingSet); app footprint: \(footprint); app-limit headroom: \(headroom); thermal state: \(thermalLabel()); library + pipeline: \(String(format: "%.2f", compileTime)) ms; dispatch + wait: \(String(format: "%.2f", dispatchTime)) ms. This is native MSL, not translated RDNA2."
+        return "PASS — library load: PASS; pipeline create: PASS; dispatch: PASS; output validation: PASS (64/64 values). Device: \(hardwareIdentifier()); OS: \(ProcessInfo.processInfo.operatingSystemVersionString); GPU: \(device.name); reported Apple GPU families (SDK-known Apple1–Apple9): \(families.isEmpty ? "none from queried range" : families.joined(separator: ", ")); Apple10 query: unavailable in this build SDK; argument buffers: \(argumentTier); unified memory: \(device.hasUnifiedMemory); max threads/group: \(pipeline.maxTotalThreadsPerThreadgroup); recommended working set: \(workingSet); app footprint: \(footprint); app-limit headroom: \(headroom); thermal state: \(thermalLabel()); library + pipeline: \(String(format: "%.2f", compileTime)) ms; dispatch + wait: \(String(format: "%.2f", dispatchTime)) ms. This is native MSL, not translated RDNA2."
     }
 
     private static func hardwareIdentifier() -> String {
