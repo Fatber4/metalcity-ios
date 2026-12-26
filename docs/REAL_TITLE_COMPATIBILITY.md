@@ -46,6 +46,27 @@ LLVM 21.1.8 built a synthetic EXE and three DLLs at distinct preferred bases. St
 
 The existing AOT fixture comparisons passed on Windows. ABI v1 matched 134 cases, ABI v2 matched 24 cases, and ABI v3 matched eight cases plus nine dependency rejections. ABI v3 used the new resolver only for preparation. The new forwarder fixture has no lifted execution result.
 
+## Controlled title inspection
+
+Windows matched the original PE to the prior AOT report and regenerated the lift with the same compiler binary and function list. The original framework used an analysis install name and exported only the lifted unit. The inspection framework relinks that lift with a private host entry point and the bounded mapped image. Its Mach-O validation requires thin iPhoneOS ARM64, minimum iOS 17, the diagnostic export, and absence of native initializer and terminator records. The earlier report lacked a recorded framework digest. Preparation records the observed prior framework digest and fresh generated-source digests for comparison.
+
+The adapter uses the existing MetalCity PE inventory and the pinned BareMetalVI-iOS `e704259a1e9da89fb20d0daf8e182c8268bab8b3` `rt_host.c` registry, `rt_image_add` and `lookup`. The upstream `native/image.rs::relocate` informed the DIR64 checks. The probe projects image RVAs into one bounded non-executable buffer and verifies current values against a Windows-generated fixup plan. PE section flags classify mappings for inspection. The adapter does not install a guest thread, dispatch any guest function, run TLS callbacks, or invoke the DLL entry point. Backing storage and the runtime lookup table are released on return. [Microsoft PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+
+The local build found 17 DIR64 fixups, 60 discovered functions, five code exports and 22 import slots. Static resolution classified three local export candidates, one Windows clock API-set candidate and 18 unverified API-set mappings. No provider or verified Xbox signature is available in this one-module diagnostic, so the import slots remain unbound. The selected PE has no static TLS directory and contains 552 bytes of exception metadata. Thread isolation on separate host threads, Win64 unwind and initialization remain open. The private report lists original and reference-rebased values. The iPhone diagnostic reports counts, stage durations and memory samples taken before and after the synchronous inspection.
+
+After pushing the feature branch when authorized, run **Windows iOS Toolchain Support** on that branch. Download `MetalCity-generic-unsigned.ipa` from its `windows-ios-toolchain` artifact. Put it at `build/MetalCity-generic-unsigned.ipa`. From the repository root in an x64 Visual Studio Developer PowerShell, use the same local LLVM and compiler cache as the prior AOT run.
+
+```powershell
+$env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
+$env:CARGO_TARGET_DIR = (Resolve-Path .\build\loader-abi-v3\cargo).Path
+python .\tools\windows\title_inspection.py prepare $OriginalDll $PriorAotDirectory .\build\title-inspection\device
+python .\tools\windows\title_inspection.py package .\build\MetalCity-generic-unsigned.ipa .\build\title-inspection\device .\build\title-inspection\device\MetalCity-title-inspection-unsigned.ipa
+```
+
+Set `$OriginalDll` to the original PE on the SSD and `$PriorAotDirectory` to the earlier AOT directory with `report.json`, `funcs.log` and `analysis.dylib`. Skip preparation if the `device` directory already contains a successful local build. Keep the output IPA on your local devices.
+
+Import the IPA via **SideStore → My Apps → +**, let SideStore sign the app and nested framework, then open the standalone app from the Home Screen. Under **Diagnostics → CPU and System APIs**, tap **Inspect prepared title module**. Return the framework load, manifest ABI, inspection status, image registration, relocation, import classification and binding, mapping, initialization, cleanup and timing lines, plus the memory measurements and device details. The device test should report status 0, one registered image, 17 verified relocations, 22 inspected imports, zero bindings, 60 mapped functions and zero live allocations. Physical device verification is pending.
+
 ## Bounded CPU AOT on Windows
 
 ### Selected DLL readiness

@@ -1,15 +1,20 @@
 import json
+from io import BytesIO
 import os
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
 
-from analyze_title import inspect_module
+from analyze_title import inspect_module, PE
 import aot_fixture as aot
+import aot_multimodule as multi
 import ios_toolchain as ios
 from title_aot import Experiment, MAX_IMAGE, run, select_module
+from title_import_resolver import ImportResolver
+import title_inspection
 
 
 def module(path, code=4096, image=32768, tls=False):
@@ -57,6 +62,55 @@ class AnalysisTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("METALCITY_TEST_TITLE_AOT") == "1", "requires the pinned AOT build job")
 class PinnedToolchainTests(unittest.TestCase):
+    def test_controlled_inspection_rebuilds_synthetic_pe_and_rejects_bad_metadata(self):
+        upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
+        target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
+        llvm = Path(os.environ["METALCITY_LLVM_BIN"]).resolve()
+        compiler = aot.prepare_recompiler(upstream, target)
+        clang = ios.find_tool("clang", llvm)
+        linker = ios.find_tool("lld-link", llvm)
+        root = aot.ROOT / "build/title-inspection"
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            parent = Path(directory)
+            game, engine, _ = multi.generate(clang, linker, parent)
+            module = inspect_module(game, game.name)
+            resolver = ImportResolver([module, inspect_module(engine, engine.name)])
+            bindings = [dict(row, resolution=resolver.resolve(row["module"], row["function"]))
+                        for row in module["imports"]]
+            self.assertEqual(bindings[0]["resolution"]["status"], "local export candidate")
+            data = game.read_bytes()
+            preferred, image, _, fixups, slots = title_inspection.image_plan(data, module, bindings)
+            self.assertEqual((len(fixups), len(slots)), (1, 1))
+            slot, target_rva = fixups[0]
+            self.assertEqual(struct.unpack_from("<Q", image, slot)[0], preferred + target_rva)
+            with self.assertRaisesRegex(ValueError, "import report disagrees"):
+                title_inspection.image_plan(data, module, [])
+            pe = PE(BytesIO(data), len(data))
+            corrupt = bytearray(data)
+            struct.pack_into("<Q", corrupt, pe.offset(slot, 8), (1 << 64) - 1)
+            with self.assertRaisesRegex(ValueError, "DIR64 target"):
+                title_inspection.image_plan(corrupt, module, bindings)
+
+            prior = parent / "prior"
+            prior.mkdir()
+            experiment = Experiment(prior, 60)
+            digest = aot.digest(game)
+            experiment.report.update(inputSHA256=digest, compilerSHA256=aot.digest(compiler),
+                                     selected=dict(tls=module["tls"], exceptionBytes=module["exceptionDirectoryBytes"],
+                                                   relocations=module["relocations"], importSlots=1), imports=bindings)
+            self.assertTrue(run(experiment, game, dict(path=game.name, sha256=digest), compiler, upstream, llvm, None),
+                            experiment.report)
+            output = parent / "prepared"
+            title_inspection.prepare(game, prior, output, upstream, llvm)
+            manifest = json.loads((output / "manifest.json").read_text())
+            self.assertFalse(manifest["initializationEnabled"])
+            self.assertEqual((manifest["relocationCount"], manifest["importCount"], manifest["importsBound"]), (1, 1, 0))
+            self.assertEqual(manifest["librarySHA256"], aot.digest(output / "analysis.dylib"))
+            self.assertFalse((output / "intermediates").exists())
+            with self.assertRaisesRegex(ValueError, "PE changed"):
+                title_inspection.prepare(engine, prior, parent / "mismatched", upstream, llvm)
+
     def test_lifts_synthetic_fixture_and_rejects_unsupported_instruction(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"])
         target = Path(os.environ["CARGO_TARGET_DIR"])

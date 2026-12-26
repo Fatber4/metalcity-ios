@@ -6,6 +6,7 @@
 #include "AOTRuntimeABI.h"
 #include "AOTMultiModuleABI.h"
 #include "UpstreamRuntimeABI.h"
+#include "TitleInspectionABI.h"
 #include "SystemAPIProbeABI.h"
 #include "GuestSSDProbeABI.h"
 #include "GuestSSDFile.h"

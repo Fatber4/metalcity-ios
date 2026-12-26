@@ -290,6 +290,18 @@ struct DiagnosticsView: View {
                         }
                     }
                     .disabled(isRunningCPUFramework)
+                    Button("Inspect prepared title module") {
+                        isRunningAOTMultiModule = true
+                        Task {
+                            let report = await Task.detached(priority: .userInitiated) {
+                                TitleInspectionDiagnostic.run()
+                            }.value
+                            aotMultiModuleReport = report.joined(separator: "\n")
+                            for line in report { log("Title inspection \(line)") }
+                            isRunningAOTMultiModule = false
+                        }
+                    }
+                    .disabled(isRunningCPUFramework)
                     Button(isRunningSystemAPI ? "Running…" : "Run system API bridge test") {
                         isRunningSystemAPI = true
                         Task {

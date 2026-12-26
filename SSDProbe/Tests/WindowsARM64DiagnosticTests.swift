@@ -2,6 +2,11 @@ import XCTest
 @testable import SSDProbe
 
 final class WindowsARM64DiagnosticTests: XCTestCase {
+    func testGenericAppReportsAbsentTitleInspectionFramework() {
+        let report = TitleInspectionDiagnostic.run()
+        XCTAssertTrue(report.contains { $0.hasPrefix("ABSENT:") })
+        XCTAssertFalse(report.contains { $0.hasPrefix("Inspection status") })
+    }
     func testGenericAppReportsAbsentUpstreamRuntimeFramework() {
         let report = UpstreamRuntimeDiagnostic.run()
         XCTAssertTrue(report.contains { $0.hasSuffix("/Frameworks/MetalCityUpstreamRuntime.framework/MetalCityUpstreamRuntime") })

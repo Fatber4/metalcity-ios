@@ -1,5 +1,7 @@
 # Windows-to-iOS ARM64 toolchain proof
 
+The controlled title diagnostic uses the same local framework packager and a generic unsigned IPA from the matching device build. [Private Windows packaging and SideStore acceptance](REAL_TITLE_COMPATIBILITY.md#controlled-title-inspection)
+
 For prepared large-asset streaming, combine the existing `-LargeStreamFixture` build and `package --large` with the synthetic AppX metadata. The packager writes a schema 3 manifest and embeds the ARM64 module. [Windows commands and device acceptance](PREPARED_GAME_STREAMING.md)
 
 The generic IPA opens the launcher and diagnostics. For the Game Library launch test, use the [prepared synthetic runtime guide](PREPARED_GAME_RUNTIME.md), which embeds the short Guest SSD fixture and schema 2 runtime manifest. The standalone C diagnostic route below uses schema 1.

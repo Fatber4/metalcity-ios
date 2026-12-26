@@ -8,6 +8,8 @@ The local title experiment reuses this compiler pin, the Windows toolchain looku
 
 ## Upstream runtime diagnostic
 
+The supplied iPhone log confirms repeated ABI 1 sessions with two images, two DIR64 fixups, two imports, native-matching outputs 167 and 177, and zero remaining allocations or handles. Both repeat launches reported approximately 0.10 ms of runtime execution and 3.26 GB of process headroom. The real-title preparation path reuses the same pinned host and adds a read-only function lookup diagnostic. [Controlled title inspection](REAL_TITLE_COMPATIBILITY.md#controlled-title-inspection)
+
 Run **BareMetalVI AOT Subsystem CI** on `feature/upstream-runtime-integration` after pushing it. The Windows job generates the ABI v3 synthetic EXE and DLL, checks native Windows outputs of 167 and 177, and links a separate ARM64 framework using the pinned `rt_host.c`. The `upstream-runtime-windows-evidence` artifact contains the framework, manifest and logs. A dependent packaging job pairs it with the generic app from the same run and publishes `upstream-runtime-unsigned-ipa`.
 
 1. Download `MetalCity-upstream-runtime-unsigned.ipa` and sign the nested framework and app using the existing sideload procedure. [Build and installation guide](BUILDING.md)

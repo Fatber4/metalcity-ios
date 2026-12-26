@@ -69,6 +69,8 @@ The bounded Windows experiment lifted 60 discovered functions with the pinned Ba
 
 ## Launcher and diagnostics
 
+The pinned synthetic RT_MULTI diagnostic passed repeated iPhone sessions with native-matching results and zero reported live allocations or handles. The local title inspection framework was built against the exact original PE on Windows. Registration, relocation and address mapping results for the real DLL await the iPhone run. [Controlled title inspection](docs/REAL_TITLE_COMPATIBILITY.md#controlled-title-inspection)
+
 The upstream runtime diagnostic links two synthetic PE lifts with the pinned BareMetalVI-iOS RT_MULTI host. Windows checked the native reference and the ARM64 framework structure. The signed iPhone test will compare the lifted outputs and report registration, relocation, dispatch, context and cleanup results. [Runtime acceptance procedure](docs/BAREMETALVI_AOT.md#upstream-runtime-diagnostic)
 
 Prepared streaming is implemented in Game Library through the signed large-stream framework, schema 3 manifest, and existing named guest file service. Windows verified the lifted guest against deterministic and sparse data above 4 GiB. The iPhone 17 passed the prepared Quick and Sustained runs with complete cleanup. [Prepared streaming milestone](docs/PREPARED_GAME_STREAMING.md)

@@ -229,7 +229,7 @@ def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
     experiment.passed("inspect", **metadata)
 
 
-def run(experiment, image, inventory, recompiler, upstream, llvm_bin, sdk_root):
+def run(experiment, image, inventory, recompiler, upstream, llvm_bin, sdk_root, *, inspection_adapter=None):
     scratch = experiment.output / "intermediates"
     try:
         data, current = check_input(image, inventory)
@@ -277,7 +277,8 @@ def run(experiment, image, inventory, recompiler, upstream, llvm_bin, sdk_root):
         if not 0 < generated <= MAX_GENERATED:
             raise ValueError("Generated source exceeds the AOT budget")
         experiment.passed("lift", functionCount=count, stubCount=0, generatedBytes=generated)
-        compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root)
+        link_options = inspection_adapter(scratch, data, current) if inspection_adapter else {}
+        compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root, **link_options)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         experiment.report["error"] = str(error)
         return False

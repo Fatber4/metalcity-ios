@@ -85,7 +85,8 @@ def has_regular_export(trie, name):
             return False
 
 
-def inspect_macho(data, *, library=True, expected_install_name=INSTALL_NAME, required_exports=(EXPORT,)):
+def inspect_macho(data, *, library=True, expected_install_name=INSTALL_NAME, required_exports=(EXPORT,),
+                  forbid_initializers=False):
     if len(data) < 32:
         raise ValueError("Truncated Mach-O header")
     magic, cpu, subtype, kind, count, size, _, _ = struct.unpack_from("<8I", data)
@@ -106,6 +107,16 @@ def inspect_macho(data, *, library=True, expected_install_name=INSTALL_NAME, req
         cmd, length = struct.unpack_from("<2I", data, offset)
         if length < 8 or length % 8 or offset + length > end:
             raise ValueError("Invalid Mach-O load command length")
+        if forbid_initializers:
+            if cmd in (0x11, 0x1A):
+                raise ValueError("Unexpected Mach-O initialization routine")
+            if cmd == 0x19:
+                if length < 72 or length != 72 + 80 * struct.unpack_from("<I", data, offset + 64)[0]:
+                    raise ValueError("Invalid Mach-O segment section table")
+                for section in range(offset + 72, offset + length, 80):
+                    flags = struct.unpack_from("<I", data, section + 64)[0]
+                    if flags & 0xFF in (0x9, 0xA, 0x16):
+                        raise ValueError("Unexpected Mach-O initializer or terminator section")
         if cmd == 0x32:
             if length < 24 or target is not None:
                 raise ValueError("Invalid or duplicate Mach-O build version")
