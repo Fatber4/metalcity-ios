@@ -65,7 +65,7 @@ struct LauncherView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
+                Section("Game Info") {
                     if let game = packagedGame {
                         LabeledContent("Packaged for", value: game.name)
                         LabeledContent("Game version", value: game.version)
@@ -78,10 +78,11 @@ struct LauncherView: View {
                             .font(.footnote)
                         Link("Repacking guide", destination: URL(string: "https://github.com/Fatber4/metalcity-ios/blob/feature/metalcity-launcher/docs/WINDOWS_AOT_TOOLCHAIN.md")!)
                     }
-                    LabeledContent("Build", value: buildIdentifier)
+                }
+
+                Section("App Info") {
+                    LabeledContent("App version and build", value: buildIdentifier)
                     LabeledContent("Device", value: "\(deviceModel) · iOS \(UIDevice.current.systemVersion)")
-                } header: {
-                    Text("Runtime")
                 }
 
                 Section {
