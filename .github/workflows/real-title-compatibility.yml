@@ -1,0 +1,27 @@
+name: Real Title Compatibility CI
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/real-title-compatibility, feature/title-dependency-tracing]
+    paths:
+      - 'tools/windows/**'
+      - '.github/workflows/real-title-compatibility.yml'
+permissions:
+  contents: read
+jobs:
+  analyzer:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run synthetic tests
+        run: python -m unittest discover -s tools/windows -v
+      - name: Validate PowerShell syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path tools/windows/analyze-title.ps1).Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
