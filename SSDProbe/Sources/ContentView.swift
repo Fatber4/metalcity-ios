@@ -1100,7 +1100,16 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
         func update(shouldPresent: Bool, coordinator: Coordinator) {
             self.coordinator = coordinator
             wantsPicker = shouldPresent
-            if shouldPresent { presentIfReady() }
+            if shouldPresent {
+                presentIfReady()
+            } else if pickerIsPresented {
+                finishPresentation()
+            }
+        }
+
+        private func finishPresentation() {
+            pickerIsPresented = false
+            wantsPicker = false
         }
 
         private func presentIfReady() {
@@ -1109,6 +1118,7 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
             picker.allowsMultipleSelection = false
             picker.delegate = coordinator
+            coordinator.onFinish = { [weak self] in self?.finishPresentation() }
             pickerIsPresented = true
             present(picker, animated: true) { [weak self] in
                 picker.presentationController?.delegate = self
@@ -1117,14 +1127,14 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
         }
 
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-            pickerIsPresented = false
-            wantsPicker = false
+            finishPresentation()
             onLog?("System document picker dismissed")
             coordinator?.cancel()
         }
     }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var onFinish: (() -> Void)?
         private var onPick: (URL) -> Void
         private var onCancel: () -> Void
         private var onLog: (String) -> Void
@@ -1146,6 +1156,7 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onFinish?()
             log("Delegate didPickDocumentsAt called with \(urls.count) URL(s)")
             guard let folderURL = urls.first else {
                 onCancel()
@@ -1155,6 +1166,7 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentAt url: URL) {
+            onFinish?()
             log("Deprecated single-URL selection callback received: \(url.lastPathComponent)")
             onPick(url)
         }
@@ -1165,6 +1177,7 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
         }
 
         func cancel() {
+            onFinish?()
             onCancel()
         }
     }
