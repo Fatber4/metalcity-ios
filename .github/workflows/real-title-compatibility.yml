@@ -16,8 +16,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run synthetic tests
-        run: python -m unittest discover -s tools/windows -v
+      - name: Run synthetic tests and build linked PE fixtures
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM/bin'
+          foreach ($tool in @('clang.exe', 'lld-link.exe')) {
+            if (!(Test-Path -LiteralPath (Join-Path $llvm $tool))) { throw "Missing runner LLVM tool: $tool" }
+          }
+          $env:METALCITY_LLVM_BIN = $llvm
+          python -m unittest discover -s tools/windows -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate PowerShell syntax
         shell: pwsh
         run: |

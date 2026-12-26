@@ -10,8 +10,8 @@ import struct
 import subprocess
 
 from game_manifest import read_game_metadata
+from title_import_resolver import ImportResolver, MAX_REACHABLE_MODULES, MAX_TRACED_IMPORTS, canonical_module
 
-CLOCKS = {"QueryPerformanceCounter", "QueryPerformanceFrequency", "GetTickCount64"}
 MAX_ITEMS = 65536
 
 
@@ -71,9 +71,9 @@ class PE:
     def at(self, fmt, rva):
         return self.unpack(fmt, self.offset(rva, struct.calcsize(fmt)))
 
-    def string(self, rva):
+    def string(self, rva, maximum=512):
         result = bytearray()
-        for i in range(512):
+        for i in range(min(maximum, 512)):
             c = self.read(self.offset(rva + i, 1), 1)
             if c == b"\0":
                 return result.decode("ascii", "replace")
@@ -97,7 +97,11 @@ class PE:
                     if not value:
                         break
                     symbol = "#" + str(value & 65535) if value >> 63 else self.string(value + 2)
-                    imports.append(dict(module=module, function=symbol))
+                    if value >> 63 and value & 0x7fff_ffff_ffff_0000:
+                        raise ValueError("Invalid ordinal import encoding")
+                    iat_rva = thunk + 8 * j
+                    self.offset(iat_rva, 8)
+                    imports.append(dict(module=module, function=symbol, iatRVA=iat_rva))
                     if len(imports) > MAX_ITEMS:
                         raise ValueError("Import limit exceeded")
                 else:
@@ -106,21 +110,33 @@ class PE:
                 raise ValueError("Unterminated import directory")
         rva, size = self.directory(0)
         if rva:
+            if size < 40 or rva + size > self.image_size:
+                raise ValueError("Invalid export directory range")
             fields = self.at("<IIHHIIIIIII", rva)
             base, functions, names, targets, strings, ordinals = fields[5:]
             if max(functions, names) > MAX_ITEMS:
                 raise ValueError("Export limit exceeded")
-            named = {}
+            named = collections.defaultdict(list)
+            seen_names = set()
             for i in range(names):
                 ordinal = self.at("<H", ordinals + 2 * i)[0]
                 if ordinal >= functions:
                     raise ValueError("Invalid export ordinal")
-                named[ordinal] = self.string(self.at("<I", strings + 4 * i)[0])
+                name = self.string(self.at("<I", strings + 4 * i)[0])
+                if name in seen_names:
+                    raise ValueError("Duplicate export name")
+                seen_names.add(name)
+                named[ordinal].append(name)
             for i in range(functions):
                 target = self.at("<I", targets + 4 * i)[0]
                 if target:
-                    exports.append(dict(ordinal=base+i, name=named.get(i), rva=target,
-                                        forwarded=rva <= target < rva + size))
+                    aliases = named[i]
+                    forwarded = rva <= target < rva + size
+                    if target >= self.image_size:
+                        raise ValueError("Export target outside image")
+                    exports.append(dict(ordinal=base+i, name=aliases[0] if aliases else None, names=aliases,
+                                        rva=target, forwarded=forwarded,
+                                        forwarder=self.string(target, rva + size - target) if forwarded else None))
         rva, size = self.directory(5)
         cursor = 0
         while rva and cursor < size:
@@ -134,31 +150,15 @@ class PE:
                     imageBase=hex(self.base), imageSize=self.image_size, entryRVA=hex(self.entry),
                     sections=self.sections, imports=imports, exports=exports, relocations=dict(relocations),
                     tls=bool(self.directory(9)[0]), exceptionDirectoryBytes=self.directory(3)[1],
-                    delayImportsPresent=bool(self.directory(13)[0]))
-
-
-def classify(module, function, title_exports):
-    if (module.casefold() == "kernel32.dll" and function in CLOCKS):
-        return "implemented with limitations"
-    if (module.casefold(), function) in title_exports:
-        return "resolved but unverified"
-    return "unknown" if function.startswith("#") else "missing"
+                    delayImportsPresent=bool(self.directory(13)[0]),
+                    iatDirectoryRVA=self.directory(12)[0], iatDirectoryBytes=self.directory(12)[1],
+                    tlsDirectoryRVA=self.directory(9)[0], tlsDirectoryBytes=self.directory(9)[1])
 
 
 def dependency_report(modules, entry_module=None):
     """Trace static DLL references through uniquely named local x86-64 modules."""
-    candidates = collections.defaultdict(list)
-    by_path = {}
-    exports = {}
-    for module in modules:
-        path = module["path"]
-        by_path[path] = module
-        candidates[PureWindowsPath(path).name.casefold()].append(path)
-        exports[path] = {}
-        for record in module["exports"]:
-            exports[path][f"#{record['ordinal']}"] = record
-            if record["name"]:
-                exports[path][record["name"]] = record
+    by_path = {module["path"]: module for module in modules}
+    resolver = ImportResolver(modules)
 
     executable_paths = [
         path for path in by_path if PureWindowsPath(path).suffix.casefold() == ".exe"
@@ -179,46 +179,36 @@ def dependency_report(modules, entry_module=None):
     parents = {root: None}
     pending = collections.deque([root])
     references = collections.defaultdict(set)
-    while pending:
+    resolutions = {}
+    visited_imports = 0
+    truncated = False
+    while pending and visited_imports < MAX_TRACED_IMPORTS:
         source = pending.popleft()
         for item in by_path[source]["imports"]:
-            name = item["module"].casefold()
-            function = item["function"]
-            matches = candidates[name]
-            if name.startswith(("api-ms-", "ext-ms-")):
-                contract = name.removesuffix(".dll")
-                if contract == "api-ms-win-core-profile-l1-1-0" and function in {
-                    "QueryPerformanceCounter", "QueryPerformanceFrequency"
-                }:
-                    status = "clock API-set candidate; Xbox mapping unverified"
-                else:
-                    status = "API-set mapping unverified"
-            elif len(matches) > 1:
-                status = "ambiguous local module"
-            elif matches:
-                target = matches[0]
-                if by_path[target]["architecture"] != "x86-64":
-                    status = "unsupported local module architecture"
-                else:
-                    if target not in depths:
-                        depths[target] = depths[source] + 1
-                        parents[target] = source
-                        pending.append(target)
-                    export = exports[target].get(function)
-                    if export is None:
-                        status = "local export missing"
-                    elif export["forwarded"]:
-                        status = "forwarded export unverified"
-                    else:
-                        status = "local export candidate"
-            else:
-                status = classify(name, function, set())
-            references[(name, function, status)].add(source)
+            if visited_imports >= MAX_TRACED_IMPORTS:
+                truncated = True
+                break
+            visited_imports += 1
+            key = (item["module"].casefold(), item["function"])
+            if key not in resolutions:
+                resolutions[key] = resolver.resolve(*key)
+            resolution = resolutions[key]
+            references[key].add(source)
+            for target in resolution["paths"]:
+                if target not in depths:
+                    if len(depths) >= MAX_REACHABLE_MODULES:
+                        truncated = True
+                        break
+                    depths[target] = depths[source] + 1
+                    parents[target] = source
+                    pending.append(target)
+    truncated = truncated or bool(pending)
 
     ranked = []
-    for (name, function, status), sources in references.items():
+    for (name, function), sources in references.items():
         ranked.append({
-            "module": name, "function": function, "status": status, "sources": sorted(sources),
+            "module": name, "function": function, "status": resolutions[name, function]["status"],
+            "resolution": resolutions[name, function], "sources": sorted(sources),
             "minimumDepth": min(depths[source] for source in sources),
         })
     ranked.sort(key=lambda item: (
@@ -226,21 +216,31 @@ def dependency_report(modules, entry_module=None):
     ))
     return {
         "entry": root,
+        "truncated": truncated,
         "modules": [
             {"path": path, "depth": depth, "via": parents[path],
              "tls": by_path[path]["tls"],
              "exceptionDirectoryBytes": by_path[path]["exceptionDirectoryBytes"],
              "delayImportsPresent": by_path[path]["delayImportsPresent"],
-             "relocations": by_path[path]["relocations"]}
+             "relocations": by_path[path]["relocations"],
+             **{field: by_path[path].get(field) for field in (
+                 "imageBase", "imageSize", "entryRVA", "iatDirectoryRVA", "iatDirectoryBytes",
+                 "tlsDirectoryRVA", "tlsDirectoryBytes")}}
             for path, depth in depths.items()
         ],
         "imports": ranked,
         "limitations": [
             "Static regular imports only. Delay loads and dynamic imports are outside the graph.",
-            "Module basename matches are candidates. Loader search order and forwarders are unverified.",
+            "Module basename matches and local forwarder chains are static candidates. Runtime search order and binding are unverified.",
             "Depth indicates proximity to the entry module. It does not establish execution order.",
         ],
     }
+
+
+def inspect_module(path, identity):
+    canonical_module(PureWindowsPath(identity).name)
+    with path.open("rb") as stream:
+        return dict(PE(stream, path.stat().st_size).inventory(), path=identity)
 
 
 def digest(path):
@@ -268,21 +268,23 @@ def analyze(root, output, entry_module=None):
         if root not in path.resolve().parents:
             continue
         try:
-            with path.open("rb") as stream:
-                record = PE(stream, path.stat().st_size).inventory()
-            record.update(path=str(path.relative_to(root)), sha256=digest(path))
+            record = inspect_module(path, str(path.relative_to(root)))
+            record["sha256"] = digest(path)
             modules.append(record)
         except (OSError, ValueError, struct.error) as error:
             errors.append({"path": str(path.relative_to(root)), "error": str(error)})
-    exports = {(Path(m["path"]).name.casefold(), e["name"]) for m in modules for e in m["exports"]
-               if e["name"] and not e["forwarded"]}
+    resolver = ImportResolver(modules)
     imports = []
+    statuses = {}
     for m in modules:
         for item in m["imports"]:
-            item["status"] = classify(item["module"], item["function"], exports)
+            key = (item["module"].casefold(), item["function"])
+            if key not in statuses:
+                statuses[key] = resolver.resolve(*key)["status"]
+            item["status"] = statuses[key]
             imports.append(dict(source=m["path"], **item))
-    missing = collections.Counter((i["module"].casefold(), i["function"]) for i in imports if i["status"] == "missing")
-    report = dict(analyzerVersion="1", metadata=metadata, modules=modules, errors=errors,
+    missing = collections.Counter((i["module"].casefold(), i["function"]) for i in imports if i["status"] in {"missing module", "local export missing"})
+    report = dict(analyzerVersion="2", metadata=metadata, modules=modules, errors=errors,
                   missingImports=[dict(module=k[0], function=k[1], references=v) for k,v in missing.most_common()],
                   cpuCoverage="PE metadata only; instruction decoding and lifting not evaluated",
                   shaderCoverage="No verified shader containers inspected",
@@ -299,17 +301,29 @@ def analyze(root, output, entry_module=None):
     write("dependency-report.json", trace)
     write("shader-summary.json", {"status": "uninspected", "reason": "No container selected"})
     with (output / "imports.csv").open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=["source", "module", "function", "status"])
+        writer = csv.DictWriter(stream, fieldnames=["source", "module", "function", "iatRVA", "status"])
         writer.writeheader()
         # Escape spreadsheet formula prefixes in untrusted PE names and symbols.
         for item in imports:
             writer.writerow({
-                key: "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+                key: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
                 for key, value in item.items()
             })
+    trace_summary = ""
+    if trace["entry"] is not None:
+        direct = sum(item["minimumDepth"] == 0 for item in trace["imports"])
+        transitive_only = len(trace["imports"]) - direct
+        trace_summary = (
+            f"Reachable modules: {len(trace['modules'])}\n\n"
+            f"Direct import pairs: {direct}\n\nTransitive-only pairs: {transitive_only}\n\n"
+            "See dependency-report.json for ranked imports, forwarder chains and unresolved mappings.\n\n"
+        )
+    else:
+        trace_summary = trace["status"] + ".\n\n"
     (output / "title-report.md").write_text(
         f"# Local title analysis\n\nModules: {len(modules)}\n\nMissing imports: {len(missing)}\n\n"
-        "CPU lifting and shader coverage remain unverified. Review title-report.json and imports.csv.\n",
+        + trace_summary
+        + "CPU lifting and shader coverage remain unverified. Review title-report.json and imports.csv.\n",
         encoding="utf-8")
     (output / "analysis.log").write_text(f"Analyzed {len(modules)} modules; {len(errors)} errors.\n", encoding="utf-8")
     return report

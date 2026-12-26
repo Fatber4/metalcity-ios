@@ -17,6 +17,8 @@ import zipfile
 import aot_fixture as aot
 import aot_runtime as runtime
 import ios_toolchain as ios
+from analyze_title import inspect_module
+from title_import_resolver import ImportResolver
 
 FIXTURE = "metalcity-pe-x64-multimodule-v3"
 ABI = 3
@@ -175,6 +177,18 @@ def compare_windows(twin, engine, translated):
     print("PASS: 8 native differential cases, 9 dependency rejection cases and invalid arguments")
 
 
+def validate_import_binding(game, engine, engine_meta, expected_iat, log):
+    game_image = inspect_module(game, game.name)
+    engine_image = inspect_module(engine, engine.name)
+    binding, = game_image["imports"]
+    result = ImportResolver([game_image, engine_image]).resolve(binding["module"], binding["function"])
+    if (result["status"], result.get("target"), result.get("rva"), binding["iatRVA"]) != (
+        "local export candidate", engine.name, engine_meta["exportRVA"], expected_iat
+    ):
+        raise ValueError(f"Synthetic ABI v3 import preflight disagrees with the verified binding: {result}")
+    log.write("Resolver preflight: synthetic ABI v3 IAT and export RVA agree\n")
+
+
 def build(output, upstream, llvm_bin, sdk_root, *, keep):
     if os.name != "nt":
         raise ValueError("Windows x64 is required for the native comparison")
@@ -197,6 +211,7 @@ def build(output, upstream, llvm_bin, sdk_root, *, keep):
                 if (game_meta["export"], import_module.lower(), import_name, engine_meta["export"]) != (
                         "game_run", "engine.dll", "engine_transform", "engine_transform"):
                     raise ValueError("Unexpected actual PE import/export pair")
+                validate_import_binding(game, engine, engine_meta, iat, log)
                 for path in (game, engine):
                     disassembly = ios.run_tool([objdump, "--private-headers", "-d", path])
                     (output / f"{path.name}-inspection.txt").write_text(disassembly + "\n", encoding="utf-8")

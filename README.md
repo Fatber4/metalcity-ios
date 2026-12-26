@@ -39,6 +39,8 @@ Windows recompiles x86-64 code ahead of time and prepares game-specific IPAs loc
 
 ## Roadmap and contributions
 
+The analyzer feature branch now includes static loader preflight for named and ordinal exports and local forwarders. Xbox system bindings and executable startup remain unverified. [Loader report guide](docs/REAL_TITLE_COMPATIBILITY.md)
+
 The next research milestone is entry-point dependency tracing, API-set resolution and prioritizing loader gaps. See the [roadmap](docs/ROADMAP.md) and [research summary](PROJECT_SUMMARY.md). Contributions with synthetic fixtures and reproducible tests are welcome. Use lawfully obtained software for local research and keep proprietary game files, keys, SDK materials, game-derived binaries and signing credentials local. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 MetalCity iOS is an independent project with no affiliation with or endorsement from Apple, Microsoft, or game publishers. Project source uses GPL-3.0-only. See the [license](LICENSE) and [third-party credits](THIRD_PARTY_NOTICES.md).

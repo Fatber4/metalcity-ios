@@ -97,6 +97,8 @@ ABI v2 supports this fixture's PE layout, three relocations, two leaf targets an
 
 ## ABI v3 cross-module fixture
 
+The Windows fixture performs a shared resolver preflight before lifting. The parsed IAT slot and terminal export RVA must match the existing ABI v3 fixture parser. The iOS ABI and runtime bridge remain unchanged. [Static resolver](REAL_TITLE_COMPATIBILITY.md)
+
 **CI VERIFIED.** Run 51861859625 passed 28 Windows recompiler tests, 21 Python tests and 23 macOS simulator tests. The generic iOS build succeeded. Both modules lifted without stubs and eight native comparisons and nine rejection cases passed.
 
 **DEVICE VERIFIED.** On the iPhone 17 running iOS 27.3, the signed framework loaded in 16.352 ms. The two-module diagnostic passed 10/10. Each image had one DIR64 relocation. The guest resolved the DLL export at 0x20001000, completed two calls and returns, read DLL-owned data twice, and produced 38, 131 and 167. All nine rejection cases passed. Execution took 0.143 ms and the full diagnostic took 20.474 ms. Footprint was 25.7 MB and sampled headroom was 3.27 GB before and after. The PE and unsigned framework hashes matched the Windows manifest. [CI run](https://github.com/Fatber4/metalcity-ios/actions/runs/51861859625)

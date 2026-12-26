@@ -2,7 +2,8 @@ import io
 import struct
 import unittest
 
-from analyze_title import PE, classify, dependency_report
+from analyze_title import PE, dependency_report
+from title_import_resolver import ImportResolver
 
 
 class InventoryTests(unittest.TestCase):
@@ -23,9 +24,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(result["imports"], [])
 
     def test_classification(self):
-        self.assertEqual(classify("KERNEL32.dll", "GetTickCount64", set()), "implemented with limitations")
-        self.assertEqual(classify("xbox.dll", "GetTickCount64", set()), "missing")
-        self.assertEqual(classify("a.dll", "#12", set()), "unknown")
+        resolver = ImportResolver([])
+        self.assertEqual(resolver.resolve("KERNEL32.dll", "GetTickCount64")["status"], "implemented with limitations")
+        self.assertEqual(resolver.resolve("xbox.dll", "GetTickCount64")["status"], "missing module")
+        self.assertEqual(resolver.resolve("a.dll", "#12")["status"], "missing module")
 
 
 class DependencyTests(unittest.TestCase):
