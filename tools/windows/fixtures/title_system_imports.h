@@ -15,6 +15,10 @@ enum TitleImportKind {
     TITLE_IMPORT_SET_LAST_ERROR,
     TITLE_IMPORT_CURRENT_PROCESS,
     TITLE_IMPORT_PC_TO_FILE_HEADER,
+    TITLE_IMPORT_SLIST_INIT,
+    TITLE_IMPORT_SLIST_PUSH,
+    TITLE_IMPORT_SLIST_FLUSH,
+    TITLE_IMPORT_STRCPY_S,
     TITLE_IMPORT_LIMIT
 };
 
@@ -145,6 +149,87 @@ static u8 *title_guest_output(u64 ptr, u32 width, u32 alignment) {
     return (u8 *)ptr;
 }
 
+/* Adapted from BareMetalVI-iOS host_posix/system.rs. The two words hold
+ * the first entry and depth. Only the matching HLE operations use this
+ * layout. The shared lock serializes header and link updates. */
+static u8 title_slist_lock;
+
+static void title_slist_acquire(void) {
+    while (__atomic_test_and_set(&title_slist_lock, __ATOMIC_ACQUIRE)) {}
+}
+
+static void title_slist_release(void) {
+    __atomic_clear(&title_slist_lock, __ATOMIC_RELEASE);
+}
+
+static void title_slist_reset(u8 *head) {
+    st64(head, 0);
+    st64(head + 8, 0);
+}
+
+static void title_slist_init_import(Cpu *cpu) {
+    u8 *head = title_guest_output(cpu->r[1], 16, 16);
+    if (!head) return;
+    title_slist_acquire();
+    title_slist_reset(head);
+    title_slist_release();
+}
+
+static void title_slist_push_import(Cpu *cpu) {
+    u8 *head = title_guest_output(cpu->r[1], 16, 16);
+    u8 *entry = title_guest_output(cpu->r[2], 8, 16);
+    cpu->r[0] = 0;
+    if (!head || !entry || head == entry) return;
+    title_slist_acquire();
+    u64 first = ld64(head), depth = ld64(head + 8);
+    if (depth != UINT64_MAX && first != (u64)entry &&
+        (!first || (first != (u64)head && title_guest_output(first, 8, 16)))) {
+        st64(entry, first);
+        st64(head, (u64)entry);
+        st64(head + 8, depth + 1);
+        cpu->r[0] = first;
+    }
+    title_slist_release();
+}
+
+static void title_slist_flush_import(Cpu *cpu) {
+    u8 *head = title_guest_output(cpu->r[1], 16, 16);
+    cpu->r[0] = 0;
+    if (!head) return;
+    title_slist_acquire();
+    u64 first = ld64(head);
+    if (!first || (first != (u64)head && title_guest_output(first, 8, 16))) {
+        cpu->r[0] = first;
+        title_slist_reset(head);
+    }
+    title_slist_release();
+}
+
+/* Adapted from ucrt/string.rs::g_put_s. Scan before writing and return
+ * Win64 CRT error codes. Guest invalid-parameter callbacks and errno are
+ * outside this bounded adapter. */
+static void title_strcpy_s_import(Cpu *cpu) {
+    u64 size = cpu->r[2], source = cpu->r[8];
+    cpu->r[0] = 22; /* EINVAL */
+    if (!size || size > UINT32_MAX) return;
+    u8 *dest = title_guest_output(cpu->r[1], (u32)size, 1);
+    if (!dest) return;
+    for (u32 i = 0; i < size && i < TITLE_STRING_LIMIT; ++i) {
+        if (i > UINT64_MAX - source || !title_access(source + i, 1, 0x40000000, 0)) {
+            dest[0] = 0;
+            return;
+        }
+        if (*(const u8 *)(source + i) != 0) continue;
+        u64 output = (u64)dest, width = i + 1;
+        if (output >= source ? output - source < width : source - output < width) return;
+        memcpy(dest, (const void *)source, width);
+        cpu->r[0] = 0;
+        return;
+    }
+    dest[0] = 0;
+    cpu->r[0] = 34; /* ERANGE */
+}
+
 /* Same lookup and output contract as native/seh/dispatch.rs, limited to
  * registered PE mappings and an owned writable guest output. */
 static void title_pc_to_file_header_import(Cpu *cpu) {
@@ -213,4 +298,8 @@ static const struct {
     [TITLE_IMPORT_SET_LAST_ERROR] = {"api-ms-win-core-errorhandling-l1-1-0.dll!SetLastError", title_set_last_error_import},
     [TITLE_IMPORT_CURRENT_PROCESS] = {"api-ms-win-core-processthreads-l1-1-0.dll!GetCurrentProcess", title_current_process_import},
     [TITLE_IMPORT_PC_TO_FILE_HEADER] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlPcToFileHeader", title_pc_to_file_header_import},
+    [TITLE_IMPORT_SLIST_INIT] = {"api-ms-win-core-interlocked-l1-1-0.dll!InitializeSListHead", title_slist_init_import},
+    [TITLE_IMPORT_SLIST_PUSH] = {"api-ms-win-core-interlocked-l1-1-0.dll!InterlockedPushEntrySList", title_slist_push_import},
+    [TITLE_IMPORT_SLIST_FLUSH] = {"api-ms-win-core-interlocked-l1-1-0.dll!InterlockedFlushSList", title_slist_flush_import},
+    [TITLE_IMPORT_STRCPY_S] = {"api-ms-win-crt-string-l1-1-0.dll!strcpy_s", title_strcpy_s_import},
 };

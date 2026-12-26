@@ -169,6 +169,29 @@ Windows runs the exact adapters from a project-owned lifted guest and compares t
 
 Use the [paired packaging procedure](#package-and-test-the-detailed-report) on `feature/baremetalvi-hle-integration` with a fresh output directory. The downloaded 0.4.9 generic app can also display this framework through the existing detailed interface. Dispatch **BareMetalVI AOT Subsystem CI** to test the source and build a matching generic IPA after publishing the branch. Use the `windows-ios-toolchain` artifact. Run **Verify prepared module imports** twice on iPhone. For the real pair expect status 0, 21/63 bound, 42 unresolved, 2/2 cross-module targets, zero invalid bindings and cleanup counts of zero. Send both full logs with the app build and signing method. Keep the private inventory, generated framework and IPA local.
 
+**DEVICE VERIFIED** — The initial HLE batch returned status 0 twice on iPhone 17. Both runs bound 9/22 primary and 12/41 dependency imports with 42 unresolved and zero invalid bindings. The diagnostic verified 209/209 relocations, 364/364 function mappings and both cross-module targets. Cleanup reported zero live allocations and handles. The larger sampled footprint was 34.2 MB and the minimum headroom was 3.26 GB. Times were 31.836 ms and 3.882 ms. Initialization stayed blocked.
+
+## Shared system services
+
+The private inventory deduplicates unresolved slots by normalized DLL and exact symbol or ordinal. The device-verified baseline has 42 unresolved slots and 42 distinct identities. Each inventory record includes its requesting image and IAT RVA, known provider and signature evidence, upstream source locations, and the remaining blocker. Generate the inventory with the `inventory` subcommand shown above, using the latest private report as input.
+
+**IMPLEMENTED** — The shared services batch adapts four handlers from BareMetalVI-iOS at `e704259a1e9da89fb20d0daf8e182c8268bab8b3`.
+
+| API group | Upstream source | Runtime scope |
+|---|---|---|
+| `InitializeSListHead`, `InterlockedPushEntrySList`, `InterlockedFlushSList` | `crates/baremetal-hle/src/host_posix/system.rs` under the same names | A locked two-word header with 16-byte alignment and checked guest addresses. The matching HLE operations share this opaque representation. Native and inlined header operations are outside the contract. |
+| `strcpy_s` | `crates/baremetal-hle/src/host_posix/ucrt/string.rs` and helpers `g_cpy_s` and `g_put_s` | Bounded scan, copy with terminator and checked failure paths. Guest errno and invalid-parameter callbacks are pending. |
+
+The public Win32 and CRT signatures come from Microsoft Learn. [SList API](https://learn.microsoft.com/en-us/windows/win32/api/interlockedapi/) · [strcpy_s](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/strcpy-s-wcscpy-s-mbscpy-s-mbscpy-s-l)
+
+**LOCALLY VALIDATED** — The Windows suite passes all 49 tests. The native and lifted synthetic PE both execute the four added imports with equivalent successful results. The raw adapter checks cover alignment, permissions, empty list behavior, return order, copy failure and buffer bounds. Private Windows preparation generated a 10/22 primary and 15/41 dependency plan with two cross-module bindings. The unsigned IPA passed packaging checks. The 25/63 count is a preparation result pending iPhone binding verification. Both real DLLs remain inspection only.
+
+The 38 remaining identities need guest module registration and verified export discovery with loader lifetime rules, FLS teardown with guest callbacks, critical-section ownership and waiters, process and CPU policy, CRT startup and shutdown, and guest exception and unwind state. Additional conversion and formatting imports need guest CRT error state and Win64 variadic argument handling. Start with the shared module registry, including module names, reference counts and valid export tokens. Then exercise the dependent groups in synthetic guests before preparing controlled initialization.
+
+For CI after publication, run **BareMetalVI AOT Subsystem CI** with its default inputs on `feature/complete-system-imports`. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. Reuse the [paired packaging commands](#package-and-test-the-detailed-report) with a fresh output directory. A previously built generic app with the detailed pair interface can also display the updated framework and will retain its existing app version.
+
+Install the locally repackaged IPA in SideStore. Run **Diagnostics → CPU and System APIs → Verify prepared module imports** twice. Compare both reports against the prepared counts of 10/22 and 15/41, 38 unresolved, zero invalid, 209/209 relocations, 364/364 function mappings, 2/2 cross-module bindings and zero live allocations or handles. Expect status 0 with initialization blocked. Return both complete reports with the app build, device model, iOS version and signer.
+
 ## Bounded CPU AOT on Windows
 
 ### Selected DLL readiness

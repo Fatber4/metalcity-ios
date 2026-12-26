@@ -50,6 +50,10 @@ __declspec(dllexport) u32 title_crt_lifted(void) {
     st64(image + TITLE_SETLASTERROR_IAT, (u64)&tokens[TITLE_IMPORT_SET_LAST_ERROR]);
     st64(image + TITLE_GETCURRENTPROCESS_IAT, (u64)&tokens[TITLE_IMPORT_CURRENT_PROCESS]);
     st64(image + TITLE_RTLPCTOFILEHEADER_IAT, (u64)&tokens[TITLE_IMPORT_PC_TO_FILE_HEADER]);
+    st64(image + TITLE_INITIALIZESLISTHEAD_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_INIT]);
+    st64(image + TITLE_INTERLOCKEDPUSHENTRYSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_PUSH]);
+    st64(image + TITLE_INTERLOCKEDFLUSHSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_FLUSH]);
+    st64(image + TITLE_STRCPY_S_IAT, (u64)&tokens[TITLE_IMPORT_STRCPY_S]);
     u32 result = 0;
     for (unsigned i = 0; i < rt_table_n; ++i) {
         if (rt_table[i].rva != TITLE_CRT_ENTRY || rt_table[i].pad) continue;

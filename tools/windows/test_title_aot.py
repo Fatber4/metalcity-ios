@@ -124,7 +124,10 @@ class PinnedToolchainTests(unittest.TestCase):
                               "-fno-stack-protector", *includes, "-c", source, "-o", obj])
 
             heap = import_lib("api-ms-win-crt-heap-l1-1-0.dll", ("malloc", "calloc", "free"))
-            string = import_lib("api-ms-win-crt-string-l1-1-0.dll", ("strncmp",))
+            string = import_lib("api-ms-win-crt-string-l1-1-0.dll", ("strncmp", "strcpy_s"))
+            interlocked = import_lib("api-ms-win-core-interlocked-l1-1-0.dll", (
+                "InitializeSListHead", "InterlockedPushEntrySList", "InterlockedFlushSList",
+            ))
             threads = import_lib("api-ms-win-core-processthreads-l1-1-0.dll",
                                  ("GetCurrentThreadId", "GetCurrentProcess"))
             errors = import_lib("api-ms-win-core-errorhandling-l1-1-0.dll", ("GetLastError", "SetLastError"))
@@ -133,9 +136,9 @@ class PinnedToolchainTests(unittest.TestCase):
             ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                           ios.FIXTURES / "title_crt_guest.s", "-o", guest_obj])
             ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/export:title_crt_guest",
-                          f"/out:{native}", guest_obj, heap, string, threads, errors, rtl])
+                          f"/out:{native}", guest_obj, heap, string, threads, errors, rtl, interlocked])
             metadata = inspect_module(native, native.name)
-            self.assertEqual(len(metadata["imports"]), 9)
+            self.assertEqual(len(metadata["imports"]), 13)
             self.assertTrue(all(title_inspection.binding_for(row) for row in metadata["imports"]))
             defines = {"TITLE_CRT_IMAGE_BYTES": metadata["imageSize"],
                        "TITLE_CRT_ENTRY": metadata["exports"][0]["rva"]}

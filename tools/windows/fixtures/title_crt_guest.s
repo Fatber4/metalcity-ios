@@ -24,7 +24,7 @@ title_crt_guest:
         callq   *__imp_GetCurrentProcess(%rip)
         cmpq    $-1, %rax
         jne     failed
-        movl    $8, %ecx
+        movl    $48, %ecx
         callq   *__imp_malloc(%rip)
         testq   %rax, %rax
         je      failed
@@ -67,6 +67,37 @@ title_crt_guest:
         xorl    %ecx, %ecx
         movq    %rbx, %rdx
         callq   *__imp_RtlPcToFileHeader(%rip)
+        testq   %rax, %rax
+        jne     free_both
+        movw    $0x0061, (%rsi)
+        leaq    32(%rbx), %rcx
+        movl    $8, %edx
+        movq    %rsi, %r8
+        callq   *__imp_strcpy_s(%rip)
+        testl   %eax, %eax
+        jne     free_both
+        cmpw    $0x0061, 32(%rbx)
+        jne     free_both
+        movq    %rbx, %rcx
+        callq   *__imp_InitializeSListHead(%rip)
+        movq    %rbx, %rcx
+        leaq    16(%rbx), %rdx
+        callq   *__imp_InterlockedPushEntrySList(%rip)
+        testq   %rax, %rax
+        jne     free_both
+        movq    %rbx, %rcx
+        leaq    32(%rbx), %rdx
+        callq   *__imp_InterlockedPushEntrySList(%rip)
+        leaq    16(%rbx), %rdx
+        cmpq    %rdx, %rax
+        jne     free_both
+        movq    %rbx, %rcx
+        callq   *__imp_InterlockedFlushSList(%rip)
+        leaq    32(%rbx), %rdx
+        cmpq    %rdx, %rax
+        jne     free_both
+        movq    %rbx, %rcx
+        callq   *__imp_InterlockedFlushSList(%rip)
         testq   %rax, %rax
         jne     free_both
         movq    %rsi, %rcx

@@ -64,7 +64,23 @@ BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strncmp"] = (
     CRT_API + "strncmp-wcsncmp-mbsncmp-mbsncmp-l", "checked unsigned-byte reads to NUL, count or diagnostic limit",
     f"{POSIX}/ucrt/string.rs::strncmp",
 )
-HLE_KINDS = {"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER"}
+CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S"}
+BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strcpy_s"] = (
+    "STRCPY_S", "title_strcpy_s_import", "errno_t (char *, size_t, const char *)",
+    CRT_API + "strcpy-s-wcscpy-s-mbscpy-s-mbscpy-s-l", "checked narrow source and owned writable destination",
+    f"{POSIX}/ucrt/string.rs::strcpy_s",
+)
+SLIST_KINDS = {"SLIST_INIT", "SLIST_PUSH", "SLIST_FLUSH"}
+for symbol, kind, handler, signature in (
+    ("InitializeSListHead", "SLIST_INIT", "init", "void (SLIST_HEADER *)"),
+    ("InterlockedPushEntrySList", "SLIST_PUSH", "push", "SLIST_ENTRY *(SLIST_HEADER *, SLIST_ENTRY *)"),
+    ("InterlockedFlushSList", "SLIST_FLUSH", "flush", "SLIST_ENTRY *(SLIST_HEADER *)"),
+):
+    BINDINGS["api-ms-win-core-interlocked-l1-1-0.dll", symbol] = (
+        kind, f"title_slist_{handler}_import", signature, MS_API + f"interlockedapi/nf-interlockedapi-{symbol.lower()}",
+        "16-byte aligned guest list header and entries, shared lock", f"{POSIX}/system.rs::{symbol}",
+    )
+HLE_KINDS = {"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER"} | SLIST_KINDS
 for contract, symbol, kind, handler, signature, doc, policy, source in (
     ("processthreads-l1-1-0", "GetCurrentThreadId", "THREAD_ID", "thread_id", "DWORD (void)",
      "processthreadsapi/nf-processthreadsapi-getcurrentthreadid", "active guest TEB", ".rs"),
@@ -90,7 +106,7 @@ def binding_for(row):
 def import_support(row):
     binding = binding_for(row)
     if binding:
-        if binding[0] in ("MALLOC", "CALLOC", "FREE", "STRNCMP"):
+        if binding[0] in CRT_KINDS:
             return "bounded CRT provider"
         if binding[0] in HLE_KINDS:
             return "bounded HLE provider"
@@ -119,6 +135,10 @@ def audit_import(row):
                           executionLimit="guest CRT errno, new-handler modes and general heap integration pending")
         if kind in HLE_KINDS:
             result.update(runtimeState=memory, executionLimit="inspection session or synthetic guest only")
+        if kind in SLIST_KINDS:
+            result.update(executionLimit="matching HLE list operations only, no native or inline header access")
+        if kind == "STRCPY_S":
+            result.update(executionLimit="guest CRT errno and invalid-parameter callbacks pending")
     else:
         module, symbol = row["module"].lower(), row["function"]
         if module.startswith("api-ms-win-core-libraryloader-"):
@@ -130,9 +150,6 @@ def audit_import(row):
         elif module.startswith("api-ms-win-crt-runtime-"):
             result.update(upstream=f"{POSIX}/ucrt/runtime.rs",
                           remainingBlocker="requires verified CRT startup, callback table, exit handling or SEH behavior")
-        elif symbol == "InitializeSListHead":
-            result.update(upstream=f"{POSIX}/system.rs::InitializeSListHead",
-                          remainingBlocker="requires a compatible 16-byte aligned list layout and matching interlocked operations")
         elif symbol == "__C_specific_handler":
             result.update(upstream=f"{POSIX}.rs::exceptions",
                           remainingBlocker="requires guest SEH and unwind context")

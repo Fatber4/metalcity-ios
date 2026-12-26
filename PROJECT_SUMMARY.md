@@ -67,7 +67,7 @@ Local main includes the verified launcher, AOT fixtures, on-device shader compil
 
 The 0.4.9 paired DLL diagnostic passed twice on iPhone 17 with 8/22 primary and 7/41 dependency bindings, 209/209 combined relocations and zero live allocations or handles. Two cross-module targets passed. Guest initialization and commercial title execution remain pending. [Method and measurements](docs/REAL_TITLE_COMPATIBILITY.md#dependency-and-crt-verification)
 
-The HLE milestone classifies 48 missing slots as 47 unique imports. Five bounded adapters expand the plan to 9/22 primary and 12/41 dependency bindings. The new bindings still need real-pair device verification. [HLE integration](docs/REAL_TITLE_COMPATIBILITY.md#hle-integration)
+The first BareMetalVI-iOS HLE batch passed twice on iPhone 17 with 9/22 primary and 12/41 dependency bindings. The next batch adds interlocked lists and bounded string copying. The locally prepared plan covers 25/63 imports, with 38 distinct imports remaining and device verification pending. [Shared system services](docs/REAL_TITLE_COMPATIBILITY.md#shared-system-services)
 
 ## Launcher and diagnostics
 

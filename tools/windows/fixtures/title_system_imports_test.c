@@ -162,5 +162,57 @@ __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u3
     cpu.r[2] = base + 64;
     title_pc_to_file_header_import(&cpu);
     if (cpu.r[0] || ld32(title_image + 92) != 0xdeadbeefu) return 27;
+
+    u64 list = base, first_entry = base + 16, second_entry = (u64)heap_block;
+    if (title_heap_allocate(16, 1) != second_entry) return 28;
+    memset(title_image, 0x5a, 32);
+    cpu.r[1] = list;
+    title_slist_init_import(&cpu);
+    if (ld64(title_image) || ld64(title_image + 8) || title_image[16] != 0x5a) return 29;
+    cpu.r[2] = first_entry;
+    title_slist_push_import(&cpu);
+    if (cpu.r[0] || ld64(title_image + 16) || ld64(title_image) != first_entry) return 30;
+    cpu.r[2] = second_entry;
+    title_slist_push_import(&cpu);
+    if (cpu.r[0] != first_entry || ld64(heap_block) != first_entry ||
+        ld64(title_image) != second_entry || ld64(title_image + 8) != 2) return 31;
+    cpu.r[2] = base + 65;
+    title_slist_push_import(&cpu);
+    if (cpu.r[0] || ld64(title_image) != second_entry || ld64(title_image + 8) != 2) return 32;
+    title_slist_flush_import(&cpu);
+    if (cpu.r[0] != second_entry || ld64(title_image) || ld64(title_image + 8) ||
+        ld64(heap_block) != first_entry) return 33;
+    title_slist_flush_import(&cpu);
+    if (cpu.r[0]) return 34;
+    cpu.r[1] = base + 32;
+    st64(title_image + 32, 123);
+    title_slist_init_import(&cpu);
+    if (ld64(title_image + 32) != 123) return 35;
+    title_heap_clear();
+
+    memcpy(title_image + 64, "test", 5);
+    cpu.r[1] = base;
+    cpu.r[2] = 5;
+    cpu.r[8] = base + 64;
+    title_strcpy_s_import(&cpu);
+    if (cpu.r[0] || ld32(title_image) != ld32(title_image + 64) || title_image[4]) return 36;
+    cpu.r[2] = 4;
+    title_strcpy_s_import(&cpu);
+    if (cpu.r[0] != 34 || title_image[0] || title_image[1] != 'e') return 37;
+    cpu.r[8] = 0;
+    title_strcpy_s_import(&cpu);
+    if (cpu.r[0] != 22 || title_image[0]) return 38;
+    cpu.r[1] = base + 64;
+    cpu.r[8] = base;
+    title_strcpy_s_import(&cpu);
+    if (cpu.r[0] != 22 || ld32(title_image + 64) != 0x74736574u || title_image[68]) return 39;
+    cpu.r[1] = base + 31;
+    title_strcpy_s_import(&cpu);
+    if (cpu.r[0] != 22 || title_image[31] != 0x5a) return 40;
+    cpu.r[1] = base + 1;
+    cpu.r[2] = 5;
+    cpu.r[8] = base + 1;
+    title_strcpy_s_import(&cpu);
+    if (cpu.r[0] != 22 || title_image[1] != 'e') return 41;
     return 0;
 }

@@ -43,6 +43,8 @@ Install the output through **SideStore → My Apps → +**, launch from the Home
 
 The pinned BareMetalVI-iOS host supplies the thread context and image registry used by the new adapters. The [paired HLE diagnostic](REAL_TITLE_COMPATIBILITY.md#hle-integration) adds thread identity, last-error get and set, the current-process pseudo handle, and checked image-base lookup. The Windows test runs the five named imports from a native and a lifted synthetic PE. The real DLL diagnostic checks binding without dispatching guest code.
 
+The [next system services batch](REAL_TITLE_COMPATIBILITY.md#shared-system-services) adapts the upstream synchronized list implementation and bounded narrow string copy. All three list operations share the same header layout and lock. Guest CRT errno, invalid-parameter callbacks and native access to the HLE list header remain unsupported.
+
 ## Changed files
 
 - Created `tools/windows/aot_xbox_clock.py`, `tools/windows/test_aot_xbox_clock.py`, `tools/windows/fixtures/xbox_clock.s`, `tools/windows/fixtures/xbox_clock_bridge.c`, `SSDProbe/Sources/XboxClockABI.h`, `SSDProbe/Sources/XboxClockDiagnostic.swift` and this guide.
