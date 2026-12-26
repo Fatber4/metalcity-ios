@@ -18,7 +18,8 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Reads beyond 4 GiB | Device verified through the prepared launcher |
 | Cancellation and reconnect recovery | Device verified with manual recovery. Automatic bookmark recovery remains unverified |
 | Prepared synthetic game launch | Device verified |
-| Local real-title inventory | Implemented and tested locally on the analyzer feature branch. Synthetic CI remains pending |
+| Local real-title inventory | Synthetic analyzer CI passed for import resolution and forwarders |
+| Bounded real-title CPU AOT | One local DLL lifted and linked as unsigned ARM64 on Windows. Device execution remains unverified |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |
@@ -39,8 +40,8 @@ Windows recompiles x86-64 code ahead of time and prepares game-specific IPAs loc
 
 ## Roadmap and contributions
 
-The analyzer feature branch now includes static loader preflight for named and ordinal exports and local forwarders. Xbox system bindings and executable startup remain unverified. [Loader report guide](docs/REAL_TITLE_COMPATIBILITY.md)
+The local analyzer traces imports from the entry module and can select one small dependency for bounded AOT. The next runtime milestone is synthetic image registration and typed import binding with the upstream runtime. [Local compatibility guide](docs/REAL_TITLE_COMPATIBILITY.md)
 
-The next research milestone is entry-point dependency tracing, API-set resolution and prioritizing loader gaps. See the [roadmap](docs/ROADMAP.md) and [research summary](PROJECT_SUMMARY.md). Contributions with synthetic fixtures and reproducible tests are welcome. Use lawfully obtained software for local research and keep proprietary game files, keys, SDK materials, game-derived binaries and signing credentials local. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+Contributions with synthetic fixtures and reproducible tests are welcome. Use lawfully obtained software for local research and keep proprietary game files, keys, SDK materials, game-derived binaries and signing credentials local. [Roadmap](docs/ROADMAP.md) · [Research summary](PROJECT_SUMMARY.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 MetalCity iOS is an independent project with no affiliation with or endorsement from Apple, Microsoft, or game publishers. Project source uses GPL-3.0-only. See the [license](LICENSE) and [third-party credits](THIRD_PARTY_NOTICES.md).

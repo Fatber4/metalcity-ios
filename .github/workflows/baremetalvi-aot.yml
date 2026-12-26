@@ -59,6 +59,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "METALCITY_LLVM_BIN=$llvm/bin" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Test the pinned recompiler and ABI v1 on Windows
+        env:
+          METALCITY_TEST_TITLE_AOT: '1'
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -70,6 +72,8 @@ jobs:
           cargo +1.98.1 test --locked --manifest-path "$env:METALCITY_AOT_UPSTREAM/Cargo.toml" -p baremetal-recomp --lib 2>&1 | Tee-Object -FilePath aot-windows-ci.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\tools\windows\build-aot-fixture.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+          python -m unittest discover -s tools/windows -p test_title_aot.py -v 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare ABI v2 with native x86-64 and inspect the unsigned ARM64 module
         run: |
           .\tools\windows\build-aot-runtime-fixture.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append

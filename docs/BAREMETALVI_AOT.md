@@ -4,6 +4,8 @@ The prepared launcher reuses the short Guest SSD fixture as its first synthetic 
 
 On launcher builds, open **Diagnostics → CPU and System APIs** for the AOT tests. [Launcher guide](LAUNCHER.md)
 
+The local title experiment reuses this compiler pin, the Windows toolchain lookup and the Mach-O inspector. Its `RT_MULTI` host and `rt_unit` export follow upstream's runtime contract. The experimental dylib stays outside the ABI v1–v3 fixture packagers. [Bounded CPU AOT](REAL_TITLE_COMPATIBILITY.md#bounded-cpu-aot-on-windows)
+
 The guest SSD fixture uses the same pinned recompiler and checked import dispatch to run a separate PE with a typed file import. It preserves ABI v1, v2 and v3 and ships as a separate unsigned framework for local packaging. [Guest file I/O ABI and acceptance test](GUEST_FILE_IO.md)
 
 ## Status

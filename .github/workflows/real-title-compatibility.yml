@@ -2,7 +2,7 @@ name: Real Title Compatibility CI
 on:
   workflow_dispatch:
   push:
-    branches: [feature/real-title-compatibility, feature/title-dependency-tracing]
+    branches: [feature/real-title-compatibility, feature/title-dependency-tracing, feature/title-aot-compatibility]
     paths:
       - 'tools/windows/**'
       - '.github/workflows/real-title-compatibility.yml'
