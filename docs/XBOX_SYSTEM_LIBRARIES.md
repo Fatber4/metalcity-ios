@@ -19,7 +19,13 @@ The bridge maps the guest address only to the fixture's approved 8-byte writable
 
 ## Build and verification
 
-**WINDOWS VERIFIED** — The native PE passed against Windows Kernel32. The lifted guest passed twice with all seven calls, two pointer rejections and the unknown-token check. Windows built and inspected the iOS ARM64 framework. **LOCALLY VALIDATED** — The Python suite checks import allowlisting and packaging with a synthetic app. **CI and DEVICE verification** remain pending on the system-libraries branch.
+**WINDOWS VERIFIED** — The native PE passed against Windows Kernel32. The lifted guest passed twice with all seven calls, two pointer rejections and the unknown-token check. Windows built and inspected the iOS ARM64 framework. **LOCALLY VALIDATED** — The Python suite checks import allowlisting and packaging with a synthetic app.
+
+**CI VERIFIED** — Both jobs passed at `67f2fa8`. The Windows manifest and the local packager reported the same unsigned framework hash. [Actions run 51943108048](https://github.com/Fatber4/metalcity-ios/actions/runs/51943108048)
+
+**DEVICE VERIFIED** — The iPhone 17 loaded the framework and resolved both exports on two runs. Each run passed 7/7 named calls, reported a 1 GHz frequency and nondecreasing counter and tick values, rejected 2/2 invalid destinations and 1/1 unknown tokens, and returned zero guest and runtime status. Execution took 0.035–0.052 ms. Footprint held at 27.5 MB during the first run and 29.4 MB during the second, with 3.27 GB of reported headroom in each. Both tick samples fell in the same millisecond. Windows additionally verified nonzero tick transitions with a controlled clock.
+
+Xbox title import names, aliases and console-specific semantics remain pending. The device result covers the synthetic Win32 clock fixture.
 
 After an authorized push of `feature/xbox-system-libraries`, **Guest SSD I/O CI** runs with no inputs. Use the same-commit `windows-ios-toolchain` generic IPA and place it in `build/windows-xbox-clock`. CI uploads text and JSON evidence. The Windows framework is packaged locally.
 
