@@ -14,6 +14,8 @@ The current storage goal is to read large game data directly from an external SS
 
 ## Launcher and diagnostics
 
+Game Library can launch the prepared large-asset fixture with quick and sustained profiles. The Windows lifted guest passed boundary reads across 4 GiB and failure cleanup. The prepared iPhone route awaits device testing. [Build and test prepared streaming](docs/PREPARED_GAME_STREAMING.md)
+
 The prepared synthetic package can be associated with an external fixture folder in Game Library. Its **Launch Test** action runs the BareMetalVI-recompiled Guest SSD fixture and reports the result. The base iPhone 17 on iOS 27.3 passed the prepared synthetic launch twice through SideStore. Saved folder access required reauthorization once. This test uses a 12,296-byte fixture and does not launch a full game. [Preparation and device test](docs/PREPARED_GAME_RUNTIME.md)
 
 MetalCity iOS opens to Home with links to Game Library and Diagnostics. Shader Lab is available under Diagnostics. The library remembers selected asset folders and shows preparation requirements. Open **Diagnostics ? SSD Probe** for storage and memory tests, or **Diagnostics ? CPU and System APIs** for the AOT and system probes. [Launcher guide](docs/LAUNCHER.md)

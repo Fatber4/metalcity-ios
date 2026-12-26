@@ -340,7 +340,7 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
         }
         if prepared_runtime is not None:
             preparation = {
-                **prepared_runtime, "schemaVersion": 2, "game": game,
+                **prepared_runtime, "game": game,
                 "modules": [{"name": executable_name, "bundleIdentifier": f"dev.metalcity.ssdprobe.{bundle_suffix}",
                              "unsignedSHA256": digest}],
             }

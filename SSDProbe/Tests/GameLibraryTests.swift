@@ -20,4 +20,27 @@ final class GameLibraryTests: XCTestCase {
         XCTAssertNil(entry.preparedGameID)
         XCTAssertNotEqual(AssetFolderStatus.check(entry.folderBookmark), .available)
     }
+
+    func testStreamingAssetSizeAndRetryWithSparseFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        let filename = GuestSSDDiagnostic.Fixture.streaming.assetFile
+        let file = folder.appendingPathComponent(filename)
+        let minimum = PreparedGameRuntime.minimumStreamingBytes
+
+        XCTAssertEqual(AssetFolderStatus.checkAsset(in: folder, filename: filename, minimumBytes: minimum),
+                       .missingFixture(filename))
+        try Data([0, 0, 0, 0]).write(to: file)
+        XCTAssertEqual(AssetFolderStatus.checkAsset(in: folder, filename: filename, minimumBytes: minimum),
+                       .insufficientSize(actual: 4, minimum: minimum))
+
+        let writer = try FileHandle(forWritingTo: file)
+        defer { try? writer.close() }
+        try writer.truncate(atOffset: minimum + 1)
+        XCTAssertEqual(AssetFolderStatus.checkAsset(in: folder, filename: filename, minimumBytes: minimum),
+                       .unalignedSize(minimum + 1))
+        try writer.truncate(atOffset: minimum)
+        XCTAssertEqual(AssetFolderStatus.checkAsset(in: folder, filename: filename, minimumBytes: minimum), .available)
+    }
 }

@@ -1,5 +1,7 @@
 # Guest file I/O and external SSD streaming
 
+Prepared streaming uses this same named file import, guest memory checks, handle table and block cache. The launcher checks the saved folder and minimum asset size before starting the large-file guest. [Prepared streaming guide](PREPARED_GAME_STREAMING.md)
+
 A synthetic x86-64 PE requests named file operations through an import. BareMetalVI generates C from the PE. Windows builds that generated code and the file service into an unsigned iPhoneOS ARM64 framework. MetalCity runs it off the main thread after the user selects a folder in Files.
 
 **WINDOWS VERIFIED** — The native PE and BareMetalVI-lifted host module matched for one- and two-block limits, including guest checksums, EOF and guest rejection cases. Injected access, media, cancellation, mutation, truncation and close errors released their resources. Windows linked and structurally inspected the iPhoneOS framework. The Python suite checks packaging with synthetic Mach-O inputs and rejects an older generic IPA that lacks the new diagnostic.

@@ -74,7 +74,8 @@ struct LauncherView: View {
                         LabeledContent("Game version", value: game.version)
                         LabeledContent("Original platform", value: game.platform)
                         if preparation.manifest != nil {
-                            LabeledContent("Preparation", value: preparation.ready ? "Synthetic launch test" : "Blocked")
+                            let test = preparation.manifest?.fixture == .streaming ? "Synthetic streaming test" : "Synthetic launch test"
+                            LabeledContent("Preparation", value: preparation.ready ? test : "Blocked")
                             if preparation.ready {
                                 Text("Associate the external folder in Game Library to run the test.")
                             } else {

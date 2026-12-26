@@ -146,13 +146,25 @@ private struct GameLibraryDetail: View {
     let reauthorize: () -> Void
     @State private var folderStatus = AssetFolderStatus.unchecked
     @State private var isChecking = false
-    @State private var isLaunching = false
+    @State private var launchWorker: Task<GuestSSDDiagnostic.Result, Never>?
+    @State private var cancelRequested = false
+    @State private var sustained = false
+    @State private var readBytes: UInt32 = 2048
+    @State private var cacheBlocks: UInt32 = 2
+    @State private var duration: UInt64 = 30
+    @State private var limitMiB: UInt64 = 128
+    @State private var externalConfirmed = false
+    @State private var launchLog: [String] = []
+
     @State private var validation: PreparedGameRuntime.Validation?
     @State private var outcome: String?
+
+    private var isLaunching: Bool { launchWorker != nil }
 
     var body: some View {
         let preparation = validation ?? PreparedGameRuntime.validate()
         let associated = entry.preparedGameID != nil && entry.preparedGameID == preparation.title?.id
+        let streaming = preparation.manifest?.fixture == .streaming
         List {
             if associated, let title = preparation.title {
                 Section("Game Info") {
@@ -168,7 +180,7 @@ private struct GameLibraryDetail: View {
                     .disabled(isChecking || isLaunching)
             }
             Section("Runtime validation") {
-                Button(isChecking ? "Validating…" : (associated ? "Validate" : "Check folder access")) {
+                Button(isChecking ? "Validating…" : (associated ? (streaming ? "Validate runtime" : "Validate") : "Check folder access")) {
                     validate(associated: associated)
                 }
                 .disabled(isChecking || isLaunching)
@@ -177,8 +189,12 @@ private struct GameLibraryDetail: View {
                     if associated && preparation.ready {
                         Text(folderStatus == .available ? "Package and folder checks passed. The ABI and entry point are checked at launch."
                              : "Validate the external fixture folder to enable the launch test.")
-                        Button(isLaunching ? "Running…" : "Launch Test", action: launch)
-                            .disabled(isChecking || isLaunching || folderStatus != .available)
+                        if streaming {
+                            streamingControls
+                        } else {
+                            Button(isLaunching ? "Running..." : "Launch Test") { launch() }
+                                .disabled(isChecking || isLaunching || folderStatus != .available)
+                        }
                     } else if !associated && preparation.blockers.isEmpty {
                         Text("This folder belongs to a different prepared title.")
                     }
@@ -189,8 +205,23 @@ private struct GameLibraryDetail: View {
                     Text(outcome)
                 }
             }
+            if !launchLog.isEmpty {
+                Section("Results") {
+                    NavigationLink("View results") {
+                        ScrollView {
+                            Text(launchLog.joined(separator: "\n"))
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding()
+                        }
+                        .navigationTitle("Launch Results")
+                    }
+                }
+            }
         }
         .navigationTitle(entry.name)
+        .navigationBarBackButtonHidden(isLaunching)
     }
 
     private func validate(associated: Bool) {
@@ -200,7 +231,9 @@ private struct GameLibraryDetail: View {
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 let preparation = PreparedGameRuntime.validate()
-                let folder = AssetFolderStatus.check(bookmark, assetFile: associated ? PreparedGameRuntime.assetFile : nil)
+                let manifest = associated && preparation.ready ? preparation.manifest : nil
+                let folder = AssetFolderStatus.check(bookmark, assetFile: manifest?.assetFile,
+                                                    minimumBytes: manifest?.minimumAssetBytes)
                 return (preparation, folder)
             }.value
             validation = result.0
@@ -213,19 +246,71 @@ private struct GameLibraryDetail: View {
         }
     }
 
-    private func launch() {
-        isLaunching = true
-        outcome = nil
+    @ViewBuilder
+    private var streamingControls: some View {
+        Group {
+            Picker("Streaming profile", selection: $sustained) {
+                Text("Quick").tag(false)
+                Text("Sustained").tag(true)
+            }
+            Picker("Request size", selection: $readBytes) {
+                ForEach([UInt32(512), 1024, 2048], id: \.self) { Text("\($0) bytes").tag($0) }
+            }
+            Picker("Cache limit", selection: $cacheBlocks) {
+                Text("4 KiB").tag(UInt32(1))
+                Text("8 KiB").tag(UInt32(2))
+            }
+            if sustained {
+                Stepper("Time cap \(duration) s", value: $duration, in: 10...60, step: 5)
+                Stepper("Request cap \(limitMiB) MiB", value: $limitMiB, in: 32...256, step: 32)
+            }
+            Toggle("Test folder is on the external SSD", isOn: $externalConfirmed)
+        }
+        .disabled(isLaunching || isChecking)
+        Button(sustained ? "Run sustained streaming test" : "Run quick streaming test") {
+            var config = MetalCityStreamConfig()
+            config.readBytes = readBytes
+            config.cacheBlocks = cacheBlocks
+            config.seed = 17
+            config.maxBytes = (sustained ? limitMiB : 1) * 1_048_576
+            config.durationNs = (sustained ? duration : 5) * 1_000_000_000
+            launch(stream: config)
+        }
+        .disabled(isChecking || isLaunching || folderStatus != .available)
+        if let launchWorker {
+            Button(cancelRequested ? "Waiting for reads to stop..." : "Cancel active test", role: .cancel) {
+                cancelRequested = true
+                launchWorker.cancel()
+            }
+            .disabled(cancelRequested)
+        }
+    }
+
+    private func launch(stream: MetalCityStreamConfig? = nil) {
+        guard launchWorker == nil else { return }
+        outcome = "Running launch test..."
+        launchLog = []
+        cancelRequested = false
         let selected = entry
+        let confirmed = externalConfirmed
+        let worker = Task.detached(priority: .userInitiated) {
+            PreparedGameRuntime.launch(entry: selected, stream: stream, externalConfirmed: confirmed)
+        }
+        launchWorker = worker
         Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                PreparedGameRuntime.launch(entry: selected)
-            }.value
+            let result = await worker.value
             DiagnosticLog.append(result.lines)
-            outcome = result.passed ? "Synthetic launch passed. Six guest checksums matched."
-                : "Synthetic launch failed. See the diagnostic log, then validate the folder again."
-            if !result.passed { folderStatus = .unchecked }
-            isLaunching = false
+            launchLog = result.lines
+            if result.passed {
+                outcome = stream == nil ? "Synthetic launch passed. Six guest checksums matched."
+                    : "Streaming test passed. See results for checksums and cache usage."
+            } else if result.cancelled {
+                outcome = "Streaming test cancelled. See results for cleanup."
+            } else {
+                outcome = "Launch failed. View results, then validate or reselect the folder."
+                folderStatus = .unchecked
+            }
+            launchWorker = nil
         }
     }
 }

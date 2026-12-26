@@ -1,5 +1,7 @@
 # MetalCity iOS launcher
 
+For a schema 3 package, associate or reselect the asset folder in Game Library, then use **Validate runtime**, choose **Quick** or **Sustained**, and start the streaming test. **Cancel active test** stops the worker cooperatively. **View results** shows the last run. [Prepared streaming guide](PREPARED_GAME_STREAMING.md)
+
 MetalCity iOS opens to Home with Game Info and App Info, plus links to Game Library and Diagnostics. Shader Lab is available under Diagnostics. The library stores a display name and a folder bookmark for each entry. Folder checks acquire and release access for the duration of the check. If a folder is moved or access is lost, use **Reselect folder** on the entry. Assets remain at their original location.
 
 Game Library supports a prepared synthetic launch test using the embedded Guest SSD framework. It validates the package and associated folder and delegates execution to the existing signed AOT loader. Real games still need supported title modules, system services and graphics. [Prepared runtime guide](PREPARED_GAME_RUNTIME.md)

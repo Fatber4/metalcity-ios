@@ -28,6 +28,9 @@ class GuestSSDPackagingTests(unittest.TestCase):
             library.write_bytes(raw)
             provenance = {"fixture": fixture, "abiVersion": 1, "host": "win32", "upstreamRevision": ssd.aot.REVISION,
                           "libraryBytes": len(raw), "librarySHA256": hashlib.sha256(raw).hexdigest()}
+            if large:
+                provenance.update({"import": "metalcity_guest_file.dll!metalcity_guest_file_call",
+                                   "importSignature": "u64(u64,u64,u64,u64)"})
             manifest.write_text(json.dumps(provenance), encoding="utf-8")
             for marker in (b"", marker_bytes):
                 with zipfile.ZipFile(generic, "w") as archive:
@@ -52,33 +55,45 @@ class GuestSSDPackagingTests(unittest.TestCase):
                 self.assertIsNone(archive.testzip())
             synthetic_game = ios.FIXTURES / "synthetic-xbox-game"
             prepared = root / "prepared.ipa"
-            if large:
-                with self.assertRaisesRegex(ValueError, "short synthetic"):
-                    ssd.package_guest(generic, library, manifest, prepared, large, synthetic_game)
-                self.assertFalse(prepared.exists())
-                return
+            kind = b"synthetic-guest-streaming" if large else b"synthetic-guest-ssd"
             with self.assertRaisesRegex(ValueError, "predates"):
-                ssd.package_guest(generic, library, manifest, prepared, game_folder=synthetic_game)
+                ssd.package_guest(generic, library, manifest, prepared, large=large, game_folder=synthetic_game)
             self.assertFalse(prepared.exists())
             with zipfile.ZipFile(generic, "w") as archive:
                 archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
                     "CFBundleIdentifier": "dev.metalcity.ssdprobe", "CFBundleExecutable": "SSDProbe",
                 }))
-                archive.writestr(f"{ios.APP}/SSDProbe", sample_macho(library=False) + b"synthetic-guest-ssd")
+                archive.writestr(f"{ios.APP}/SSDProbe", sample_macho(library=False) + kind)
             original = generic.read_bytes()
-            result = ssd.package_guest(generic, library, manifest, prepared, game_folder=synthetic_game)
+            if large:
+                manifest.write_text(json.dumps({**provenance, "import": "wrong!import"}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "import provenance mismatch"):
+                    ssd.package_guest(generic, library, manifest, prepared, large, synthetic_game)
+                self.assertFalse(prepared.exists())
+                manifest.write_text(json.dumps(provenance), encoding="utf-8")
+            result = ssd.package_guest(generic, library, manifest, prepared, large=large, game_folder=synthetic_game)
             self.assertEqual(generic.read_bytes(), original)
             self.assertEqual(result["game"]["id"], "MetalCity.SyntheticXboxGame")
             with zipfile.ZipFile(prepared) as archive:
                 record = json.loads(archive.read(ios.PREPARATION))
-                self.assertEqual(record["schemaVersion"], 2)
-                self.assertEqual(record["kind"], "synthetic-guest-ssd")
+                self.assertEqual(record["schemaVersion"], 3 if large else 2)
+                self.assertEqual(record["kind"], kind.decode())
                 self.assertEqual(record["game"], result["game"])
                 self.assertEqual(record["runtimeABI"], 1)
-                self.assertEqual(record["entryPoint"], "metalcity_guest_ssd_run")
-                self.assertEqual(record["assetFile"], "metalcity-ssd-test.bin")
+                self.assertEqual(record["entryPoint"], exports[1].decode()[1:])
+                self.assertEqual(record["assetFile"], "metalcity-large-stream.bin" if large else "metalcity-ssd-test.bin")
+                if large:
+                    self.assertEqual(record["minimumAssetBytes"], (1 << 32) + 4096)
+                    self.assertEqual(record["requiredImports"], ["metalcity_guest_file.dll!metalcity_guest_file_call"])
+                    self.assertEqual(set(record["requiredCapabilities"]), {
+                        "embedded-arm64", "bounded-guest-memory", "guest-ssd-file-v1",
+                        "file-offsets-64", "bounded-block-cache", "guest-streaming-v1",
+                    })
+                else:
+                    self.assertNotIn("minimumAssetBytes", record)
+                    self.assertNotIn("requiredImports", record)
                 self.assertEqual(record["modules"], [{
-                    "name": framework_name, "bundleIdentifier": "dev.metalcity.ssdprobe.guest-ssd",
+                    "name": framework_name, "bundleIdentifier": "dev.metalcity.ssdprobe." + ("large-stream" if large else "guest-ssd"),
                     "unsignedSHA256": provenance["librarySHA256"],
                 }])
                 self.assertFalse(any(name.endswith(("appxmanifest.xml", record["assetFile"])) for name in archive.namelist()))
@@ -88,5 +103,5 @@ class GuestSSDPackagingTests(unittest.TestCase):
             (wrong_game / "appxmanifest.xml").write_text(appx.replace(result["game"]["id"], "MetalCity.Other"), encoding="utf-8")
             rejected = root / "rejected.ipa"
             with self.assertRaisesRegex(ValueError, "synthetic Xbox fixture identity"):
-                ssd.package_guest(generic, library, manifest, rejected, game_folder=wrong_game)
+                ssd.package_guest(generic, library, manifest, rejected, large=large, game_folder=wrong_game)
             self.assertFalse(rejected.exists())

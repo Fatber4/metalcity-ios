@@ -5,6 +5,23 @@ enum GuestSSDDiagnostic {
     struct Result: Sendable {
         let passed: Bool
         let lines: [String]
+        var cancelled = false
+    }
+
+    enum Fixture {
+        case short, streaming
+
+        var framework: String { self == .streaming ? "MetalCityLargeStream" : "MetalCityGuestSSD" }
+        var frameworkID: String {
+            self == .streaming ? "dev.metalcity.ssdprobe.large-stream" : "dev.metalcity.ssdprobe.guest-ssd"
+        }
+        var frameworkPath: String {
+            self == .streaming ? "Frameworks/MetalCityLargeStream.framework/MetalCityLargeStream" :
+                "Frameworks/MetalCityGuestSSD.framework/MetalCityGuestSSD"
+        }
+        var provenanceID: String { self == .streaming ? "metalcity-large-stream-v1" : "metalcity-guest-ssd-v1" }
+        var entryPoint: String { self == .streaming ? "metalcity_guest_ssd_stream" : "metalcity_guest_ssd_run" }
+        var assetFile: String { self == .streaming ? "metalcity-large-stream.bin" : "metalcity-ssd-test.bin" }
     }
 
     private typealias Version = @convention(c) () -> UInt32
@@ -23,18 +40,16 @@ enum GuestSSDDiagnostic {
                         expectedSize: UInt64? = nil) -> Result {
         let large = stream != nil
         let name = large ? "Large-file guest streaming" : "Guest SSD I/O"
-        let frameworkPath = large ? "Frameworks/MetalCityLargeStream.framework/MetalCityLargeStream" :
-            "Frameworks/MetalCityGuestSSD.framework/MetalCityGuestSSD"
-        let fixture = large ? "metalcity-large-stream-v1" : "metalcity-guest-ssd-v1"
-        let filename = large ? "metalcity-large-stream.bin" : "metalcity-ssd-test.bin"
+        let fixture: Fixture = large ? .streaming : .short
         var passed = false
+        var cancelled = false
         let lines = EmbeddedARM64Library.measure { lines in
             var guestRan = false
             defer {
                 if !guestRan { lines.append("\(name): NOT RUN") }
             }
             EmbeddedARM64Library.withLibrary(
-                path: frameworkPath,
+                path: fixture.frameworkPath,
                 missing: "Package the guest SSD framework into the IPA before signing.",
                 lines: &lines,
                 validate: { library, log in
@@ -44,7 +59,7 @@ enum GuestSSDDiagnostic {
                     let data = try file.read(upToCount: 32769) ?? Data()
                     guard data.count <= 32768,
                           let manifest = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          manifest["fixture"] as? String == fixture,
+                          manifest["fixture"] as? String == fixture.provenanceID,
                           manifest["abiVersion"] as? Int == 1,
                           manifest["host"] as? String == "win32",
                           manifest["upstreamRevision"] as? String == "e704259a1e9da89fb20d0daf8e182c8268bab8b3"
@@ -52,14 +67,17 @@ enum GuestSSDDiagnostic {
                     log.append("Guest SSD framework provenance: PASS")
                 }
             ) { library, log in
-                let entryName = large ? "metalcity_guest_ssd_stream" : "metalcity_guest_ssd_run"
                 guard let version = EmbeddedARM64Library.symbol("metalcity_guest_ssd_version", in: library, lines: &log),
-                      let entry = EmbeddedARM64Library.symbol(entryName, in: library, lines: &log)
+                      let entry = EmbeddedARM64Library.symbol(fixture.entryPoint, in: library, lines: &log)
                 else { return }
                 let abi = unsafeBitCast(version, to: Version.self)()
                 log.append("Guest SSD ABI: \(abi == 1 ? "PASS" : "FAIL"), version \(abi)")
                 guard abi == 1 else { return }
-                guard !Task.isCancelled else { log.append("Cancelled before folder access"); return }
+                guard !Task.isCancelled else {
+                    cancelled = true
+                    log.append("Cancelled before folder access")
+                    return
+                }
                 guard folder.startAccessingSecurityScopedResource() else {
                     log.append("Selected folder access: FAIL, iOS denied security scope")
                     return
@@ -73,7 +91,7 @@ enum GuestSSDDiagnostic {
                 if large {
                     log.append("External SSD selection reported by user: \(externalConfirmed ? "yes" : "unconfirmed")")
                 }
-                let file = folder.appendingPathComponent(filename, isDirectory: false)
+                let file = folder.appendingPathComponent(fixture.assetFile, isDirectory: false)
                 var coordinationError: NSError?
                 var fileLog: [String] = []
                 var didCallGuest = false
@@ -82,7 +100,11 @@ enum GuestSSDDiagnostic {
                         fileLog.append("File coordination: FAIL, provider redirected the selected path")
                         return
                     }
-                    guard !Task.isCancelled else { fileLog.append("Cancelled before guest execution"); return }
+                    guard !Task.isCancelled else {
+                        cancelled = true
+                        fileLog.append("Cancelled before guest execution")
+                        return
+                    }
                     let backend = Backend()
                     let open = folder.withUnsafeFileSystemRepresentation { path in
                         path.map { metalcity_ssd_directory_open(&backend.file, $0) } ?? 9
@@ -103,7 +125,8 @@ enum GuestSSDDiagnostic {
                         let before = ProcessInfo.processInfo.thermalState
                         let status = unsafeBitCast(entry, to: Stream.self)(&host, &config, &report)
                         fileLog.append("Thermal state before/after \(before.rawValue)/\(ProcessInfo.processInfo.thermalState.rawValue) (0 nominal, 1 fair, 2 serious, 3 critical)")
-                        appendStream(&report, config: config, status: status, to: &fileLog)
+                        passed = appendStream(&report, config: config, status: status, to: &fileLog)
+                        cancelled = report.io.terminalStatus == 11
                     } else {
                         var report = MetalCitySSDReport()
                         let status = unsafeBitCast(entry, to: Run.self)(&host, blocks, &report)
@@ -128,11 +151,11 @@ enum GuestSSDDiagnostic {
                 }
             }
         }
-        return Result(passed: passed, lines: lines)
+        return Result(passed: passed, lines: lines, cancelled: cancelled)
     }
 
     private static func appendStream(_ report: inout MetalCityStreamReport, config: MetalCityStreamConfig,
-                                     status: Int32, to log: inout [String]) {
+                                     status: Int32, to log: inout [String]) -> Bool {
         let io = report.io
         log.append("Stream seed \(config.seed), request \(config.readBytes) bytes, byte cap \(config.maxBytes), time cap \(config.durationNs / 1_000_000_000) s")
         log.append("Guest open: \(io.opened == 1 ? "PASS" : "FAIL"), size \(io.size) bytes")
@@ -153,7 +176,7 @@ enum GuestSSDDiagnostic {
         log.append("Guest rejection checks: \(status == 0 ? "PASS" : "NOT RUN"), invalid address, overflow, oversized read, invalid handle and double close")
         log.append("Bytes requested \(report.requested), returned \(report.returned), provider \(io.diskBytes), cache hits served \(io.cacheBytes)")
         log.append("Cache: \(cacheOK ? "PASS" : "FAIL"), \(io.hits) hits, \(io.misses) misses, \(io.evictions) evictions, \(io.peakCacheBytes) bytes peak")
-        log.append("Staging \(io.temporaryBytes) bytes, guest allocation \(io.guestAllocBytes) bytes")
+        log.append("Cache payload limit \(config.cacheBlocks * 4096) bytes, staging \(io.temporaryBytes) bytes, guest allocation \(io.guestAllocBytes) bytes within a 4096-byte arena")
         let guestSeconds = Double(io.elapsedNs) / 1e9
         let rate = guestSeconds > 0 ? Double(report.returned) / guestSeconds / 1_048_576 : 0
         let providerSeconds = Double(report.providerNs) / 1e9
@@ -164,11 +187,12 @@ enum GuestSSDDiagnostic {
         let mean = report.completed == 0 ? 0 : Double(report.readNsTotal) / Double(report.completed)
         log.append(String(format: "Read latency min/mean/max %.3f/%.3f/%.3f ms",
                           Double(report.readNsMin) / 1e6, mean / 1e6, Double(report.readNsMax) / 1e6))
-        log.append("Cleanup: \(cleanup ? "PASS" : "FAIL"), \(io.opened) opened, \(io.closed) closed, \(io.liveHandles) live handles")
-        let passed = status == 0 && crossed && report.verified >= 12 && checksums && cacheOK && cleanup && io.evictions > 0
+        log.append("Cleanup: \(cleanup ? "PASS" : "FAIL"), \(io.opened) opened, \(io.closed) closed, \(io.liveHandles) live handles, \(io.liveAllocations) live allocations, \(io.residentCacheBytes) resident cache bytes")
+        let passed = status == 0 && crossed && report.above4GiB > 0 && report.verified >= 12 && checksums && cacheOK && cleanup && io.hits > 0 && io.evictions > 0
         let outcome = io.terminalStatus == 11 ? "CANCELLED" : (passed ? "PASS" : "FAIL")
         let stop = report.stop == 1 ? "byte cap" : (report.stop == 2 ? "time cap" : "early exit")
         log.append("Large-file guest streaming: \(outcome), runtime \(status), guest \(io.guestResult), service \(statusName(io.terminalStatus)), \(stop), last offset \(report.failedOffset), \(io.calls) imports")
+        return passed
     }
 
     private static let offsets: [UInt64] = [0, 4094, 0, 8192, 12292, 4294967313, 0, .max, 0, 0, 0]

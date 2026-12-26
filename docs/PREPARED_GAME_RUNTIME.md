@@ -1,5 +1,7 @@
 # Prepared synthetic game runtime
 
+This guide covers the verified schema 2 short fixture. The schema 3 package uses the same Game Library association and runs the large-file guest. [Prepared streaming guide](PREPARED_GAME_STREAMING.md)
+
 MetalCity iOS 0.3.0 adds a Game Library launch path for the existing BareMetalVI Guest SSD fixture. The locally repacked IPA embeds the ARM64 framework. A bookmark links the prepared title to a user-selected folder containing the synthetic 12,296-byte fixture. Game data stays outside the IPA.
 
 ## Preparation manifest

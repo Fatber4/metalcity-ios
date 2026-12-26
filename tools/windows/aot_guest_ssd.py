@@ -387,15 +387,22 @@ def package_guest(generic, library, manifest, output, large=False, game_folder=N
     marker = f"Frameworks/{framework}.framework/{framework}".encode()
     runtime = None
     if game_folder is not None:
-        check(not large, "Prepared launch requires the short synthetic Guest SSD fixture")
         runtime = {
-            "kind": "synthetic-guest-ssd",
+            "schemaVersion": 3 if large else 2,
+            "kind": "synthetic-guest-streaming" if large else "synthetic-guest-ssd",
             "gameID": "MetalCity.SyntheticXboxGame",
             "runtimeABI": 1,
-            "entryPoint": "metalcity_guest_ssd_run",
+            "entryPoint": exports[1].decode().removeprefix("_"),
             "requiredCapabilities": ["embedded-arm64", "bounded-guest-memory", "guest-ssd-file-v1"],
-            "assetFile": "metalcity-ssd-test.bin",
+            "assetFile": large_stream_data.FILENAME if large else "metalcity-ssd-test.bin",
         }
+        if large:
+            file_import = "metalcity_guest_file.dll!metalcity_guest_file_call"
+            check((provenance.get("import"), provenance.get("importSignature")) ==
+                  (file_import, "u64(u64,u64,u64,u64)"), "Streaming import provenance mismatch")
+            runtime["requiredCapabilities"].extend(["file-offsets-64", "bounded-block-cache", "guest-streaming-v1"])
+            runtime["requiredImports"] = [file_import]
+            runtime["minimumAssetBytes"] = large_stream_data.MIN_SIZE
         marker = runtime["kind"].encode()
     return ios.package(generic, library, output, executable_name=framework, bundle_suffix="large-stream" if large else "guest-ssd",
                        required_exports=exports, provenance=provenance, required_app_marker=marker,

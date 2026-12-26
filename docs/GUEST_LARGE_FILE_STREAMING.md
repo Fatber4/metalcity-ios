@@ -1,5 +1,7 @@
 # Large-file guest streaming and SSD reliability
 
+The same recompiled large-file guest and file service are now available through a schema 3 prepared Game Library entry. Use the launcher-specific packaging and acceptance steps. The device results below describe the standalone diagnostic. [Prepared streaming guide](PREPARED_GAME_STREAMING.md)
+
 On launcher builds, open **Diagnostics ? SSD Probe** for guest storage and reconnect tests. [Launcher guide](LAUNCHER.md)
 
 The separate MetalCityLargeStream framework contains the BareMetalVI-recompiled `guest_large_stream.s` PE. It loads through the existing signed framework loader. The guest opens and queries the authorized file, issues positional requests through the same Win64 file import, sums little-endian 32-bit words from guest memory and closes the handle. The host checks every result against the absolute-offset fixture pattern. The quick and sustained tests run on a cancellable background task.

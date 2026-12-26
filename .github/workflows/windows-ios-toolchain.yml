@@ -74,6 +74,8 @@ jobs:
             -configuration Release -sdk iphoneos -arch arm64 -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee -a ../windows-ios-toolchain.log
       - name: Package unsigned generic app
+        env:
+          CHECK_PREPARED_STREAMING: ${{ github.ref == 'refs/heads/feature/prepared-game-streaming' }}
         run: |
           mkdir -p ipa/Payload
           ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
@@ -82,7 +84,13 @@ jobs:
           test ! -e ipa/Payload/SSDProbe.app/Frameworks/MetalCityAOTMultiModule.framework
           test ! -e ipa/Payload/SSDProbe.app/MetalCityPreparation.json
           python3 - <<'PY' > metalcity-build-metadata.json
-          import json, plistlib, subprocess
+          import json, os, plistlib, subprocess
+          from pathlib import Path
+
+          if os.environ["CHECK_PREPARED_STREAMING"] == "true":
+              executable = Path("ipa/Payload/SSDProbe.app/SSDProbe").read_bytes()
+              if b"synthetic-guest-streaming" not in executable:
+                  raise SystemExit("Packaged app is missing its prepared-streaming marker")
 
           with open("ipa/Payload/SSDProbe.app/Info.plist", "rb") as stream:
               info = plistlib.load(stream)
