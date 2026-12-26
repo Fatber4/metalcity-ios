@@ -9,6 +9,11 @@ binding_run:
         movq    copy_pointer(%rip), %rdx
         movl    $4, %r8d
         callq   *__imp_memcpy(%rip)
+        leaq    clock_output(%rip), %rcx
+        callq   *__imp_QueryPerformanceCounter(%rip)
+        leaq    clock_output(%rip), %rcx
+        callq   *__imp_GetSystemTimeAsFileTime(%rip)
+        callq   *__imp_GetCurrentProcessId(%rip)
         callq   *__imp_synthetic_unknown(%rip)
         addq    $40, %rsp
         retq
@@ -22,3 +27,5 @@ copy_source:
         .long 29
 copy_destination:
         .long 0
+clock_output:
+        .quad 0

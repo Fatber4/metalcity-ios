@@ -11,6 +11,7 @@ enum TitleInspectionDiagnostic {
         let relocationCount, importCount, importsBound, functionCount, codeExportCount, exceptionBytes: UInt32
         let importsSupported: UInt32?
         let importStatuses: [String: UInt32]
+        let bindingStatuses: [String: UInt32]?
     }
 
     private enum ManifestError: Error { case invalid }
@@ -35,7 +36,10 @@ enum TitleInspectionDiagnostic {
                           value.identity.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                           (1...8_388_608).contains(value.imageBytes), value.importsBound == 0,
                           (value.abiVersion == 1 || (value.importsSupported.map { $0 <= value.importCount } ?? false)),
-                          value.importStatuses.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(value.importCount)
+                          value.importStatuses.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(value.importCount),
+                          value.bindingStatuses.map({ counts in
+                              counts.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(value.importCount)
+                          }) ?? true
                     else { throw ManifestError.invalid }
                     manifest = value
                     log.append("Inspection manifest ABI \(value.abiVersion) PASS")
@@ -56,14 +60,18 @@ enum TitleInspectionDiagnostic {
                 log.append("Actual import bindings \(report.bound)/\(manifest.importCount)")
                 if manifest.abiVersion == 2 {
                     let valid = status == 0 && report.supported == manifest.importsSupported &&
+                        report.registered == 1 && report.imageBytes == manifest.imageBytes &&
+                        report.relocations == manifest.relocationCount && report.imports == manifest.importCount &&
+                        report.functions == manifest.functionCount && report.exportsMapped == manifest.codeExportCount &&
                         report.supported == report.bound && report.bound <= manifest.importCount &&
                         report.unresolved == manifest.importCount - report.bound && report.invalidBindings == 0 &&
                         report.liveAllocations == 0 && report.liveHandles == 0
                     log.append("Binding verification \(valid ? "PASS" : "FAIL"): supported \(report.supported), unresolved \(report.unresolved), invalid \(report.invalidBindings), \(report.bindingNs) ns")
-                    log.append("Initialization readiness: \(valid && report.unresolved == 0 ? "imports verified; initialization disabled" : "blocked")")
+                    log.append("Initialization readiness: blocked")
                 }
-                for (category, count) in manifest.importStatuses.sorted(by: { $0.key < $1.key }) {
-                    log.append("Static import classification \(category) \(count)")
+                let classifications = manifest.bindingStatuses ?? manifest.importStatuses
+                for (category, count) in classifications.sorted(by: { $0.key < $1.key }) {
+                    log.append("Import classification \(category) \(count)")
                 }
                 log.append("Function mapping \(report.functions)/\(manifest.functionCount), code exports \(report.exportsMapped)/\(manifest.codeExportCount), \(report.mappingNs) ns")
                 log.append("Initialization disabled. TLS directory \(manifest.tls), exception metadata \(manifest.exceptionBytes) bytes")

@@ -71,6 +71,8 @@ The bounded Windows experiment lifted 60 discovered functions with the pinned Ba
 
 The pinned synthetic RT_MULTI diagnostic passed repeated iPhone sessions with native-matching results and zero reported live allocations or handles. The iPhone 17 verified registration, 17 relocations, 22 inspected imports and 60 function mappings for one locally prepared DLL. ABI 2 bound one import in two device runs, with 21 unresolved and zero live allocations or handles. [Typed import verification](docs/REAL_TITLE_COMPATIBILITY.md#typed-import-verification)
 
+The next local framework prepares four bindings. Three new bounded providers cover the performance counter, UTC file time and process ID. Windows verified their callback behavior with synthetic inputs. The updated framework awaits a device binding run.
+
 The upstream runtime diagnostic links two synthetic PE lifts with the pinned BareMetalVI-iOS RT_MULTI host. Windows checked the native reference and the ARM64 framework structure. The signed iPhone test will compare the lifted outputs and report registration, relocation, dispatch, context and cleanup results. [Runtime acceptance procedure](docs/BAREMETALVI_AOT.md#upstream-runtime-diagnostic)
 
 Prepared streaming is implemented in Game Library through the signed large-stream framework, schema 3 manifest, and existing named guest file service. Windows verified the lifted guest against deterministic and sparse data above 4 GiB. The iPhone 17 passed the prepared Quick and Sustained runs with complete cleanup. [Prepared streaming milestone](docs/PREPARED_GAME_STREAMING.md)

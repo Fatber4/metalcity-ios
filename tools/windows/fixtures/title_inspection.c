@@ -1,9 +1,29 @@
 /* Compiled inside the private RT_MULTI host to reuse its registry and lookup. */
 #include "TitleInspectionABI.h"
-#include "title_image.h"
+#if __has_include(<unistd.h>)
+# include <unistd.h>
+#else
+/* The bounded Darwin sysroot does not provide unistd.h. Darwin pid_t is int. */
+extern int getpid(void);
+#endif
 
 extern const RtUnit rt_unit;
 static u8 busy;
+
+static u64 title_monotonic_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static u64 title_realtime_ns(void) {
+    struct timespec value;
+    if (clock_gettime(CLOCK_REALTIME, &value) || value.tv_sec < 0 ||
+        (u64)value.tv_sec > (UINT64_MAX - 1000000000ull) / 1000000000ull) return UINT64_MAX;
+    return (u64)value.tv_sec * 1000000000ull + (u64)value.tv_nsec;
+}
+static u32 title_process_id(void) { return (u32)getpid(); }
+
+static int in_section(u64 rva, u32 width, u32 required, u32 forbidden);
+
+#include "title_image.h"
+#include "title_system_imports.h"
+static const u8 title_import_kinds[] = TITLE_IMPORT_KINDS;
 
 static int in_section(u64 rva, u32 width, u32 required, u32 forbidden) {
     for (unsigned i = 0; i < title_section_count; ++i) {
@@ -13,22 +33,6 @@ static int in_section(u64 rva, u32 width, u32 required, u32 forbidden) {
             return 1;
     }
     return 0;
-}
-
-static const char copy_import_name[] = "vcruntime140.dll!memcpy";
-
-/* Win64 RCX, RDX, R8 and RAX. The diagnostic only grants access to
- * the registered PE image. Future execution needs stack and heap validation. */
-static void title_copy_import(Cpu *cpu) {
-    u64 base = (u64)*rt_unit.img;
-    u64 dest = cpu->r[1], source = cpu->r[2], size = cpu->r[8];
-    cpu->r[0] = 0;
-    if (!base || size > sizeof title_image || dest < base || source < base ||
-        !in_section(dest - base, (u32)size, 0x80000000, 0x20000000) ||
-        !in_section(source - base, (u32)size, 0x40000000, 0) ||
-        (size && (dest >= source ? dest - source : source - dest) < size)) return;
-    if (size) memcpy((void *)dest, (const void *)source, (size_t)size);
-    cpu->r[0] = dest;
 }
 
 int32_t metalcity_verify_title_imports_v2(const char *identity, MetalCityTitleInspection *report) {
@@ -70,7 +74,7 @@ int32_t metalcity_verify_title_imports_v2(const char *identity, MetalCityTitleIn
     for (unsigned i = 0; i < title_import_count; ++i) {
         u32 slot = title_import_slots[i];
         if (slot % 8 || !in_section(slot, 8, 0, 0x20000000) ||
-            ld64(backing + slot) != ld64(title_image + slot) || title_import_kinds[i] > 1) {
+            ld64(backing + slot) != ld64(title_image + slot) || title_import_kinds[i] >= TITLE_IMPORT_LIMIT) {
             ++report->invalidBindings;
             goto done;
         }
@@ -80,7 +84,7 @@ int32_t metalcity_verify_title_imports_v2(const char *identity, MetalCityTitleIn
                 goto done;
             }
         }
-        report->supported += title_import_kinds[i];
+        report->supported += title_import_kinds[i] != TITLE_IMPORT_UNSUPPORTED;
         ++report->imports;
     }
     report->importNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
@@ -96,8 +100,9 @@ int32_t metalcity_verify_title_imports_v2(const char *identity, MetalCityTitleIn
     report->mappingNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     for (unsigned i = 0; i < title_import_count; ++i) {
-        if (!title_import_kinds[i]) continue;
-        RtImport entry = {.name = copy_import_name, .raw = title_copy_import};
+        u8 kind = title_import_kinds[i];
+        if (kind == TITLE_IMPORT_UNSUPPORTED) continue;
+        RtImport entry = {.name = title_import_adapters[kind].name, .raw = title_import_adapters[kind].handler};
         unsigned index = n_imps;
         if (index >= MAX_IMPORTS) {
             ++report->invalidBindings;
@@ -108,8 +113,8 @@ int32_t metalcity_verify_title_imports_v2(const char *identity, MetalCityTitleIn
         st64(slot, token);
         const char *name = rt_import_name(token);
         if (ld64(slot) != (u64)(imp_area + (size_t)index * 16) ||
-            n_imps != index + 1 || !name || memcmp(name, copy_import_name, sizeof copy_import_name) ||
-            imps[index].raw != title_copy_import) {
+            n_imps != index + 1 || !name || strcmp(name, entry.name) ||
+            imps[index].raw != entry.raw) {
             ++report->invalidBindings;
             goto done;
         }

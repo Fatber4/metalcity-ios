@@ -1,12 +1,16 @@
+import ctypes
 import json
 from io import BytesIO
 import os
 from pathlib import Path
+import plistlib
+import stat
 import subprocess
 import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 
 from analyze_title import inspect_module, PE
 import aot_fixture as aot
@@ -15,6 +19,7 @@ import ios_toolchain as ios
 from title_aot import Experiment, MAX_IMAGE, run, select_module
 from title_import_resolver import ImportResolver
 import title_inspection
+from test_ios_toolchain import sample_macho
 
 
 def module(path, code=4096, image=32768, tls=False):
@@ -32,6 +37,9 @@ class AnalysisTests(unittest.TestCase):
             ("VCRUNTIME140.dll", "#61", "local export candidate", "provider not registered with verified ABI"),
             ("other.dll", "memcpy", "missing dependency", "missing dependency"),
             ("api-ms-win-crt-string-l1-1-0.dll", "memcpy", "API-set mapping unverified", "Xbox API-set mapping unverified"),
+            ("api-ms-win-core-profile-l1-1-0.dll", "QueryPerformanceCounter", "API-set mapping unverified", "bounded Win32 provider"),
+            ("api-ms-win-core-profile-l9-1-0.dll", "QueryPerformanceCounter", "API-set mapping unverified", "Xbox API-set mapping unverified"),
+            ("api-ms-win-core-processthreads-l1-1-0.dll", "GetCurrentThreadId", "API-set mapping unverified", "Xbox API-set mapping unverified"),
         ]
         for library, symbol, status, expected in cases:
             with self.subTest(library=library, symbol=symbol):
@@ -75,6 +83,43 @@ class AnalysisTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("METALCITY_TEST_TITLE_AOT") == "1", "requires the pinned AOT build job")
 class PinnedToolchainTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "uses native Win32 reference APIs")
+    def test_title_system_import_callbacks_against_native_values(self):
+        upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
+        llvm = Path(os.environ["METALCITY_LLVM_BIN"]).resolve()
+        clang = ios.find_tool("clang", llvm)
+        linker = ios.find_tool("lld-link", llvm)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            obj, library = output / "handlers.obj", output / "handlers.dll"
+            ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
+                          "-fno-stack-protector", "-I", upstream / "crates/baremetal-recomp/src",
+                          "-isystem", upstream / "tools/ios/sysroot/usr/include",
+                          "-c", ios.FIXTURES / "title_system_imports_test.c", "-o", obj])
+            ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", f"/out:{library}", obj])
+            # Ask the Windows loader for the exact API-set names. This is a desktop
+            # reference for the providers, independent of title files.
+            filetime = ctypes.c_uint64()
+            utc = ctypes.WinDLL("api-ms-win-core-sysinfo-l1-1-0.dll", winmode=0x800).GetSystemTimeAsFileTime
+            utc.argtypes, utc.restype = [ctypes.POINTER(ctypes.c_uint64)], None
+            utc(ctypes.byref(filetime))
+            process = ctypes.WinDLL("api-ms-win-core-processthreads-l1-1-0.dll", winmode=0x800).GetCurrentProcessId
+            process.argtypes, process.restype = [], ctypes.c_uint32
+            counter = ctypes.WinDLL("api-ms-win-core-profile-l1-1-0.dll", winmode=0x800).QueryPerformanceCounter
+            counter.argtypes, counter.restype = [ctypes.POINTER(ctypes.c_int64)], ctypes.c_int32
+            first, second = ctypes.c_int64(), ctypes.c_int64()
+            self.assertTrue(counter(ctypes.byref(first)) and counter(ctypes.byref(second)))
+            self.assertGreaterEqual(second.value, first.value)
+            compiled = ctypes.WinDLL(str(library))
+            test = compiled.title_system_imports_test
+            test.argtypes, test.restype = [ctypes.c_uint64, ctypes.c_uint32], ctypes.c_uint32
+            try:
+                self.assertEqual(test(filetime.value, process()), 0)
+            finally:
+                # Windows holds the DLL file open until the module is released.
+                import _ctypes
+                _ctypes.FreeLibrary(compiled._handle)
+
     def test_prepares_typed_and_unresolved_imports_in_same_synthetic_pe(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
         target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
@@ -88,14 +133,22 @@ class PinnedToolchainTests(unittest.TestCase):
             parent = Path(directory)
             guest = parent / "guest.exe"
             obj = parent / "guest.obj"
-            definition = parent / "provider.def"
-            library = parent / "provider.lib"
-            definition.write_text("LIBRARY VCRUNTIME140.dll\nEXPORTS\n memcpy\n synthetic_unknown\n", encoding="ascii")
-            ios.run_tool([linker, "/lib", "/machine:x64", f"/def:{definition}", f"/out:{library}"])
+            libraries = []
+            for name, symbols in (
+                ("VCRUNTIME140.dll", ("memcpy", "synthetic_unknown")),
+                ("api-ms-win-core-profile-l1-1-0.dll", ("QueryPerformanceCounter",)),
+                ("api-ms-win-core-sysinfo-l1-1-0.dll", ("GetSystemTimeAsFileTime",)),
+                ("api-ms-win-core-processthreads-l1-1-0.dll", ("GetCurrentProcessId",)),
+            ):
+                definition = parent / f"{name}.def"
+                library = parent / f"{name}.lib"
+                definition.write_text(f"LIBRARY {name}\nEXPORTS\n " + "\n ".join(symbols) + "\n", encoding="ascii")
+                ios.run_tool([linker, "/lib", "/machine:x64", f"/def:{definition}", f"/out:{library}"])
+                libraries.append(library)
             ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                           ios.FIXTURES / "title_binding_guest.s", "-o", obj])
             ios.run_tool([linker, "/nodefaultlib", "/timestamp:0", "/entry:binding_run",
-                          "/subsystem:console", "/export:binding_run", f"/out:{guest}", obj, library])
+                          "/subsystem:console", "/export:binding_run", f"/out:{guest}", obj, *libraries])
             module = inspect_module(guest, guest.name)
             resolver = ImportResolver([module])
             bindings = [dict(row, resolution=resolver.resolve(row["module"], row["function"]))
@@ -106,7 +159,7 @@ class PinnedToolchainTests(unittest.TestCase):
             digest = aot.digest(guest)
             experiment.report.update(inputSHA256=digest, compilerSHA256=aot.digest(compiler),
                                      selected=dict(tls=module["tls"], exceptionBytes=module["exceptionDirectoryBytes"],
-                                                   relocations=module["relocations"], importSlots=2), imports=bindings)
+                                                   relocations=module["relocations"], importSlots=5), imports=bindings)
             self.assertTrue(run(experiment, guest, dict(path=guest.name, sha256=digest), compiler, upstream, llvm, None),
                             experiment.report)
             output = parent / "prepared"
@@ -115,11 +168,34 @@ class PinnedToolchainTests(unittest.TestCase):
             self.assertEqual(report["schemaVersion"], 2)
             counts = report["importCounts"]
             self.assertEqual((counts["discovered"], counts["classified"], counts["supported"], counts["unresolved"]),
-                             (2, 2, 1, 1))
+                             (5, 5, 4, 1))
             self.assertIsNone(counts["bound"])
             rows = {row["function"]: row for row in report["imports"]}
             self.assertEqual(rows["memcpy"]["provider"], "MetalCity title_copy_import")
+            self.assertEqual(rows["QueryPerformanceCounter"]["provider"], "MetalCity title_counter_import")
+            self.assertEqual(rows["GetSystemTimeAsFileTime"]["provider"], "MetalCity title_filetime_import")
+            self.assertEqual(rows["GetCurrentProcessId"]["provider"], "MetalCity title_process_id_import")
             self.assertIsNotNone(rows["synthetic_unknown"]["remainingBlocker"])
+            generic = parent / "generic.ipa"
+            with zipfile.ZipFile(generic, "w") as archive:
+                archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
+                    "CFBundleIdentifier": "dev.metalcity.ssdprobe", "CFBundleExecutable": "SSDProbe",
+                }))
+                info = zipfile.ZipInfo(f"{ios.APP}/SSDProbe")
+                info.create_system = 3
+                info.external_attr = (stat.S_IFREG | 0o755) << 16
+                archive.writestr(info, sample_macho(library=False) + title_inspection.EXPORTS[0][1:] + b"\0")
+            generic_hash = aot.digest(generic)
+            ipa = parent / "synthetic-binding.ipa"
+            packaged = title_inspection.package(generic, output, ipa)
+            self.assertEqual(generic_hash, aot.digest(generic))
+            self.assertTrue(packaged["signingRequired"])
+            with zipfile.ZipFile(ipa) as archive:
+                embedded = packaged["embedded"]
+                self.assertEqual(archive.read(embedded), (output / "analysis.dylib").read_bytes())
+                provenance = json.loads(archive.read(embedded.rsplit("/", 1)[0] + "/AOTManifest.json"))
+                self.assertEqual(provenance["identity"], report["identity"])
+                self.assertNotIn("private-inspection.json", archive.namelist())
 
     def test_controlled_inspection_rebuilds_synthetic_pe_and_rejects_bad_metadata(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()

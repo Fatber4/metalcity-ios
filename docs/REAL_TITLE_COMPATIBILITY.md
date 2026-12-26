@@ -68,7 +68,19 @@ The first adapter implements the named Windows CRT memory-copy signature for non
 
 BareMetalVI and VIvid are architectural references. Larp's public repository was available for review. The requested xcl source URL was inaccessible during review. The adapter uses the existing pinned host and project-owned code, with upstream attribution retained. Local exports require a registered provider with a verified ABI. Ordinals and forwarded exports stay unresolved in this diagnostic. The private report lists each slot and its binding eligibility.
 
-The version 2 private report records the original PE digest, preparation identity, per-slot evidence and planned eligibility. Its bound and binding-failure fields remain unknown until the device runs. The synthetic Windows AOT test builds an ARM64 inspection framework from a project-owned PE with one supported named import and one unresolved named import. The test checks the report and preparation path. Handler execution, registry verification and teardown are separate runtime checks.
+The version 2 private report records the original PE digest, preparation identity, per-slot evidence and planned eligibility. Its bound and binding-failure fields remain unknown until the device runs. The synthetic Windows AOT test prepares and packages a project-owned PE with four supported names and one unresolved name. A separate Windows test invokes the shared C callbacks with controlled inputs, including native Windows FILETIME and process ID values. It checks Win64 output and return registers, invalid addresses, section boundaries, alignment, counter overflow and copy overlap. The previous ABI v1/v2/v3 native-versus-lifted comparisons pass locally. Actual RT_MULTI binding and teardown for the updated providers still need the device run.
+
+### Bounded system providers
+
+The pinned BareMetalVI-iOS HLE at `e704259a1e9da89fb20d0daf8e182c8268bab8b3` supplies the semantic reference. The process and counter functions live in `crates/baremetal-hle/src/host_posix.rs`. Its `lookup` routes Windows core API sets. The UTC implementation lives in `host_posix/system.rs`. MetalCity adapts only exact pairs in its provider table, with public Win32 signatures and Windows loader evidence. The broad upstream alias matcher stays outside this diagnostic. The [public GDK overview](https://learn.microsoft.com/en-us/gaming/gdk/docs/gdk-dev/intro/introduction) describes a shared Win32 subset across gaming platforms.
+
+| API | Diagnostic behavior |
+|---|---|
+| [QueryPerformanceCounter](https://learn.microsoft.com/en-us/windows/win32/api/profileapi/nf-profileapi-queryperformancecounter) | Writes 64-bit monotonic nanoseconds to an aligned, writable image slot and returns a Win32 BOOL. Invalid destinations return zero. Future frequency support must use the same 1 GHz scale. |
+| [GetSystemTimeAsFileTime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimeasfiletime) | Writes UTC in two 32-bit words with four-byte alignment. Invalid destinations receive no write. The void callback preserves RAX. |
+| [GetCurrentProcessId](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid) | Returns the current host process ID as a Win32 DWORD, following the pinned HLE's single-process convention. |
+
+The local real DLL build classified all 22 slots. The manifest plans four bindings and leaves 18 unresolved. The unresolved slots need a guest module registry and last-error state, guest heap and CRT lifecycle, thread identity, a compatible interlocked-list layout, RTTI ownership, or Win64 exception and unwind support. The exact slot data and blockers stay in the local private report.
 
 After the feature is published, manually dispatch **Windows iOS Toolchain Support** on the feature branch with default inputs. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. Save it as `build/MetalCity-generic-unsigned.ipa`. Use the same compiler cache as the prior AOT run and an x64 Visual Studio Developer PowerShell.
 
@@ -77,14 +89,14 @@ $env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
 $env:CARGO_TARGET_DIR = (Resolve-Path .\build\loader-abi-v3\cargo).Path
 $OriginalDll = 'E:\path\to\local-title.dll'
 $PriorAotDirectory = '.\build\title-aot\your-prior-run'
-$BindingDirectory = '.\build\title-inspection\binding-device'
+$BindingDirectory = '.\build\title-inspection\system-imports-device'
 python .\tools\windows\title_inspection.py prepare $OriginalDll $PriorAotDirectory $BindingDirectory
 python .\tools\windows\title_inspection.py package .\build\MetalCity-generic-unsigned.ipa $BindingDirectory "$BindingDirectory\MetalCity-title-binding-unsigned.ipa"
 ```
 
 Choose a fresh binding output directory for each prepare run. The packager checks the unsigned framework digest and rejects a generic app missing the ABI 2 entry point marker. SideStore signing can change the installed digest. The device checks the embedded manifest identity against the framework's compiled identity.
 
-Import the output through **SideStore → My Apps → +**, then open the standalone app. Tap **Diagnostics → CPU and System APIs → Verify prepared module imports** twice. Both runs should report ABI 2, status 0, matching supported and bound counts, zero invalid bindings and zero live allocations or handles. Return both complete log blocks, including the binding verification, unresolved count, readiness, load and binding timings and memory readings, plus iPhone model, OS and signing method. Keep the private per-slot report and generated files local.
+Import the output through **SideStore → My Apps → +**, then open the standalone app. Tap **Diagnostics → CPU and System APIs → Verify prepared module imports** twice. Both runs should report ABI 2, status 0, 22 inspected, four bound, 18 unresolved, zero invalid bindings and zero live allocations or handles. Return both complete log blocks, including the binding verification, unresolved count, readiness, load and binding timings and memory readings, plus iPhone model, OS and signing method. Keep the private per-slot report and generated files local.
 
 ## Bounded CPU AOT on Windows
 

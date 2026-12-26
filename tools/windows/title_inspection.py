@@ -20,14 +20,83 @@ FRAMEWORK = "MetalCityTitleInspection"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
 EXPORTS = (b"_metalcity_verify_title_imports_v2",)
 
+MS_API = "https://learn.microsoft.com/en-us/windows/win32/api/"
+POSIX = "crates/baremetal-hle/src/host_posix"
+BINDINGS = {
+    ("vcruntime140.dll", "memcpy"): (
+        "COPY", "title_copy_import", "void *(void *, const void *, size_t)",
+        "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memcpy-wmemcpy",
+        "readable source and writable nonexecutable destination in the image",
+        POSIX + "/ucrt.rs::host_copy",
+    ),
+    ("api-ms-win-core-profile-l1-1-0.dll", "QueryPerformanceCounter"): (
+        "COUNTER", "title_counter_import", "BOOL (LARGE_INTEGER *)",
+        MS_API + "profileapi/nf-profileapi-queryperformancecounter", "writable 8-byte aligned LARGE_INTEGER",
+        POSIX + ".rs::QueryPerformanceCounter",
+    ),
+    ("api-ms-win-core-sysinfo-l1-1-0.dll", "GetSystemTimeAsFileTime"): (
+        "FILETIME", "title_filetime_import", "void (FILETIME *)",
+        MS_API + "sysinfoapi/nf-sysinfoapi-getsystemtimeasfiletime", "writable FILETIME with 4-byte alignment",
+        POSIX + "/system.rs::GetSystemTimeAsFileTime",
+    ),
+    ("api-ms-win-core-processthreads-l1-1-0.dll", "GetCurrentProcessId"): (
+        "PROCESS_ID", "title_process_id_import", "DWORD (void)",
+        MS_API + "processthreadsapi/nf-processthreadsapi-getcurrentprocessid", "no guest memory",
+        POSIX + ".rs::GetCurrentProcessId",
+    ),
+}
+
+
+def binding_for(row):
+    return BINDINGS.get((row["module"].lower(), row["function"]))
+
+
 def import_support(row):
-    if row["module"].lower() == "vcruntime140.dll" and row["function"] == "memcpy":
-        return "bounded memcpy adapter"
+    binding = binding_for(row)
+    if binding:
+        return "bounded memcpy adapter" if binding[0] == "COPY" else "bounded Win32 provider"
     if row["module"].lower().startswith(("api-ms-", "ext-ms-")):
         return "Xbox API-set mapping unverified"
     if row["resolution"]["status"] == "local export candidate":
         return "provider not registered with verified ABI"
     return row["resolution"]["status"]
+
+
+def audit_import(row):
+    binding = binding_for(row)
+    reason = import_support(row)
+    result = dict(row, bindingStatus=reason, provider=None, importKind="unverified",
+                  callingConvention=None, signature=None, remainingBlocker=reason)
+    if binding:
+        kind, provider, signature, evidence, memory, upstream = binding
+        result.update(provider=f"MetalCity {provider}", importKind="function", callingConvention="Win64",
+                      signature=signature, signatureEvidence=evidence, guestMemory=memory, upstream=upstream,
+                      runtimeState="registered image and RT_MULTI token registry",
+                      aliasEvidence=None if kind == "COPY" else "public Win32 ABI and pinned upstream dispatch",
+                      remainingBlocker=None)
+    else:
+        module, symbol = row["module"].lower(), row["function"]
+        if module.startswith("api-ms-win-core-libraryloader-"):
+            result.update(upstream=f"crates/baremetal-hle/src/modules/kernel.rs::{symbol}",
+                          remainingBlocker="requires a guest module registry, checked names or ordinal lookup, module lifetime and last-error state")
+        elif module.startswith("api-ms-win-crt-heap-"):
+            result.update(upstream=f"{POSIX}/ucrt/heap.rs::{symbol}",
+                          remainingBlocker="requires owned guest heap ranges, checked allocation and shared CRT lifetime and error state")
+        elif module.startswith("api-ms-win-crt-runtime-"):
+            result.update(upstream=f"{POSIX}/ucrt/runtime.rs",
+                          remainingBlocker="requires verified CRT startup, callback table, exit handling or SEH behavior")
+        elif symbol == "GetCurrentThreadId":
+            result.update(upstream=f"{POSIX}.rs::GetCurrentThreadId",
+                          remainingBlocker="requires stable guest thread IDs shared with the TEB and synchronization services")
+        elif symbol == "InitializeSListHead":
+            result.update(upstream=f"{POSIX}/system.rs::InitializeSListHead",
+                          remainingBlocker="requires a compatible 16-byte aligned list layout and matching interlocked operations")
+        elif symbol == "__C_specific_handler":
+            result.update(upstream=f"{POSIX}.rs::exceptions",
+                          remainingBlocker="requires guest SEH and unwind context")
+        elif symbol == "__std_type_info_destroy_list":
+            result.update(remainingBlocker="requires a compatible registered CRT provider with RTTI allocation ownership")
+    return result
 
 
 def image_plan(data, inventory, bindings):
@@ -133,13 +202,16 @@ def prepare(pe_path, previous, output, upstream, llvm):
         exports = sorted({row["rva"] for row in current["exports"] if not row["forwarded"] and
                           any(start <= row["rva"] < start + size and flags & 0x20000000
                               for start, size, flags in sections)})
-        support = [import_support(row) for row in bindings]
-        kinds = [int(reason == "bounded memcpy adapter") for reason in support]
-        manifest["importsSupported"] = sum(kinds)
+        planned = [binding_for(row) for row in bindings]
+        supported = sum(binding is not None for binding in planned)
+        audit = [audit_import(row) for row in bindings]
+        manifest["importsSupported"] = supported
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
                         functionCount=len(functions), codeExportCount=len(exports),
                         importStatuses=dict(Counter(row["resolution"]["status"] for row in bindings)),
+                        bindingStatuses=dict(Counter(row["bindingStatus"] for row in audit)),
                         adapterSHA256=aot.digest(ios.FIXTURES / "title_inspection.c"),
+                        systemImportsSHA256=aot.digest(ios.FIXTURES / "title_system_imports.h"),
                         liftedSourceSHA256={path.name: aot.digest(path) for path in sorted(scratch.glob("*.c"))})
         identity = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         manifest["identity"] = identity
@@ -151,25 +223,16 @@ def prepare(pe_path, previous, output, upstream, llvm):
             "deviceBindingStatus": "not run",
             "importCounts": {
                 "discovered": len(slots),
-                "classified": len(support),
-                "supported": sum(kinds),
+                "classified": len(audit),
+                "supported": supported,
                 "bound": None,
-                "unresolved": len(slots) - sum(kinds),
-                "unverifiedAliases": support.count("Xbox API-set mapping unverified"),
-                "unverifiedSignatures": len(slots) - sum(kinds),
+                "unresolved": len(slots) - supported,
+                "unverifiedAliases": sum(row["bindingStatus"] == "Xbox API-set mapping unverified" for row in audit),
+                "unverifiedSignatures": sum(row["signature"] is None for row in audit),
                 "invalidSlots": 0,
                 "bindingFailures": None,
             },
-            "imports": [dict(
-                row, bindingStatus=reason, provider="MetalCity title_copy_import" if kind else None,
-                importKind="function" if kind else "unverified",
-                callingConvention="Win64" if kind else None,
-                signature="void *(void *, const void *, size_t)" if kind else None,
-                signatureEvidence="https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memcpy-wmemcpy" if kind else None,
-                guestMemory="readable source and writable nonexecutable destination in the image" if kind else None,
-                runtimeState="registered image and RT_MULTI token registry" if kind else None,
-                remainingBlocker=None if kind else reason,
-            ) for row, reason, kind in zip(bindings, support, kinds)],
+            "imports": audit,
             "sections": current["sections"], "exports": current["exports"],
             "preferredBase": preferred, "referenceBase": reference_base,
             "relocations": [dict(slotRVA=slot, original=preferred + target, referenceRelocated=reference_base + target)
@@ -191,14 +254,17 @@ def prepare(pe_path, previous, output, upstream, llvm):
         header += table("TitleSection", "sections", "section", ["{" + ",".join(map(str, row)) + "}" for row in sections])
         header += table("TitleFixup", "fixups", "fixup", [f"{{{slot},{target}}}" for slot, target in fixups])
         header += table("u32", "import_slots", "import", list(map(str, slots)))
-        header += "static const u8 title_import_kinds[] = {" + (",".join(map(str, kinds)) or "0") + "};\n"
+        kinds = ["TITLE_IMPORT_" + (binding[0] if binding else "UNSUPPORTED") for binding in planned]
+        header += "#define TITLE_IMPORT_KINDS {" + (", ".join(kinds) or "TITLE_IMPORT_UNSUPPORTED") + "}\n"
         header += table("u32", "functions", "function", list(map(str, functions)))
         header += table("u32", "exports", "export", list(map(str, exports)))
         (scratch / "title_image.h").write_text(header, encoding="utf-8")
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleInspectionABI.h", scratch / "TitleInspectionABI.h")
+        shutil.copyfile(ios.FIXTURES / "title_system_imports.h", scratch / "title_system_imports.h")
         with (scratch / "rt_host.c").open("ab") as stream:
             stream.write(b"\n" + (ios.FIXTURES / "title_inspection.c").read_bytes())
-        return dict(install_name=INSTALL_NAME, exports=EXPORTS, extra_host_symbols=("_free", "_memcmp"))
+        return dict(install_name=INSTALL_NAME, exports=EXPORTS,
+                    extra_host_symbols=("_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp"))
 
     if not title_aot.run(experiment, pe_path, dict(path=pe_path.name, sha256=prior["inputSHA256"]),
                          compiler, upstream, llvm, None, inspection_adapter=adapt):

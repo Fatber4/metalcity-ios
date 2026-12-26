@@ -2,6 +2,8 @@
 
 The controlled title diagnostic uses the same local framework packager and a generic unsigned IPA from the matching device build. The packager checks the unsigned framework digest and requires the ABI 2 entry point marker in the app. [Private Windows packaging and SideStore acceptance](REAL_TITLE_COMPATIBILITY.md#typed-import-verification)
 
+The expanded system provider framework retains the ABI 2 entry point, so an existing ABI 2 generic IPA can run the binding check. Use a generic IPA built from the system imports branch to test the updated app's diagnostics and build version.
+
 For prepared large-asset streaming, combine the existing `-LargeStreamFixture` build and `package --large` with the synthetic AppX metadata. The packager writes a schema 3 manifest and embeds the ARM64 module. [Windows commands and device acceptance](PREPARED_GAME_STREAMING.md)
 
 The generic IPA opens the launcher and diagnostics. For the Game Library launch test, use the [prepared synthetic runtime guide](PREPARED_GAME_RUNTIME.md), which embeds the short Guest SSD fixture and schema 2 runtime manifest. The standalone C diagnostic route below uses schema 1.
