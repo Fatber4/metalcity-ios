@@ -2,7 +2,15 @@ name: BareMetalVI AOT Subsystem CI
 
 on:
   push:
-    branches: [feature/baremetalvi-aot, feature/aot-runtime-abi, feature/aot-cross-module, feature/xbox-system-api-bridge]
+    branches: [main]
+    paths:
+      - "tools/windows/**"
+      - "SSDProbe/**"
+      - "tools/baremetalvi_ffi/**"
+      - "tools/prepare_baremetalvi_ffi.py"
+      - ".github/actions/build-ios-shader-compiler/**"
+      - ".github/workflows/baremetalvi-aot.yml"
+      - ".github/workflows/windows-ios-toolchain.yml"
   pull_request:
     paths:
       - "tools/windows/**"

@@ -2,7 +2,7 @@
 
 The same recompiled large-file guest and file service are now available through a schema 3 prepared Game Library entry. Use the launcher-specific packaging and acceptance steps. The device results below describe the standalone diagnostic. [Prepared streaming guide](PREPARED_GAME_STREAMING.md)
 
-On launcher builds, open **Diagnostics ? SSD Probe** for guest storage and reconnect tests. [Launcher guide](LAUNCHER.md)
+On launcher builds, open **Diagnostics → SSD Probe** for guest storage and reconnect tests. [Launcher guide](LAUNCHER.md)
 
 The separate MetalCityLargeStream framework contains the BareMetalVI-recompiled `guest_large_stream.s` PE. It loads through the existing signed framework loader. The guest opens and queries the authorized file, issues positional requests through the same Win64 file import, sums little-endian 32-bit words from guest memory and closes the handle. The host checks every result against the absolute-offset fixture pattern. The quick and sustained tests run on a cancellable background task.
 
@@ -53,7 +53,7 @@ The previous selected-folder guest SSD test passed 6/6 checksums and five read r
 
 ## Windows and iPhone handoff
 
-1. When authorized to publish, push `feature/large-file-guest-streaming`. This starts **Guest SSD I/O CI** with no inputs. Download `windows-ios-toolchain` from the same commit and extract `MetalCity-generic-unsigned.ipa` to `build/windows-large-stream`. CI uploads text and JSON evidence. It uses synthetic providers and sparse fixtures for boundary tests.
+1. Run **Guest SSD I/O CI** with its default settings. Download `windows-ios-toolchain` from the same commit and extract `MetalCity-generic-unsigned.ipa` to `build/windows-large-stream`. CI uploads text and JSON evidence. It uses synthetic providers and sparse fixtures for boundary tests.
 2. From the repository root in PowerShell, use the existing pinned Windows compiler setup.
 
    ```powershell
@@ -71,4 +71,4 @@ The previous selected-folder guest SSD test passed 6/6 checksums and five read r
 
 4. Open **SideStore → My Apps → +**, select the locally packaged `MetalCity-large-stream-unsigned.ipa`, then launch MetalCity from the Home Screen. In **Large-file guest streaming**, confirm the physical SSD selection if applicable. Tap **Run large-file guest streaming test** and choose the folder containing `metalcity-large-stream.bin`. Confirm the 4 GiB crossing, checksums, evictions, cleanup and security-scope release.
 5. Run **Run sustained guest streaming test** with the defaults of 30 seconds or 128 MiB, whichever cap is reached first. Test cancellation on a separate run and check for zero handles and scope release. To test removal, use a test-only drive with no active writes, start another sustained run and unplug while it is active. Capture any I/O failure or delay and verify the app remains responsive and releases access after the call returns. Reconnect and verify that a new quick run works. A run that finishes before unplugging does not establish disconnect behavior.
-6. Send **Copy log** output for the quick, sustained, cancellation and removal runs, the Actions link, the Windows build log, manifest, Mach-O report and packager output. Include sign/install method and iPhone/iOS/SSD details, plus the test settings and the elapsed point at which the drive was unplugged. Keep large files and generated frameworks local.
+6. For an issue, include **Copy log** output for the quick, sustained, cancellation and removal runs, the Actions link, the Windows build log, manifest, Mach-O report and packager output. Include sign/install method and iPhone/iOS/SSD details, plus the test settings and the elapsed point at which the drive was unplugged. Keep large files and generated frameworks local.

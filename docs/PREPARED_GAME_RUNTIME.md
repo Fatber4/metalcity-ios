@@ -23,13 +23,13 @@ The external association is stored separately alongside the folder bookmark and 
 
 ## Windows preparation
 
-After you publish `feature/prepared-game-runtime`, use **Guest SSD I/O CI** on that branch. No inputs are required. The Windows job tests the pinned BareMetalVI recompiler and the short Guest SSD fixture. The macOS job checks Python packaging, runs the focused simulator tests and uploads the unsigned generic app. Download `MetalCity-generic-unsigned.ipa` from `windows-ios-toolchain`. That artifact also includes the simulator result, build log and build metadata. The Windows job uploads `guest-ssd-windows-evidence`.
+Run **Guest SSD I/O CI** with its default settings. The Windows job tests the pinned BareMetalVI recompiler and the short Guest SSD fixture. The macOS job checks Python packaging, runs the focused simulator tests and uploads the unsigned generic app. Download `MetalCity-generic-unsigned.ipa` from `windows-ios-toolchain` and place it in `build/downloads`. That artifact also includes the simulator result, build log and build metadata. The Windows job uploads `guest-ssd-windows-evidence`.
 
 Use the pinned BareMetalVI-iOS checkout at `.external/research/BareMetalVI-iOS`, the existing Windows Rust and MSVC setup, and LLVM 21.1.8. Place the matching generic IPA at the path in `$ipa`, then run from the repo root.
 
 ```powershell
 $llvmBin = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
-$ipa = 'C:\Users\Fatber\Downloads\windows-ios-toolchain\MetalCity-generic-unsigned.ipa'
+$ipa = '.\build\downloads\MetalCity-generic-unsigned.ipa'
 $output = '.\build\windows-prepared-game'
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\windows\build-aot-fixture.ps1 -GuestSSDFixture -LlvmBin $llvmBin -OutputDir $output
@@ -50,7 +50,7 @@ You can reuse the matching dylib and build manifest from a previous verified fix
 5. In **Diagnostics → SSD Probe**, copy the log. It should show the package identity, live ABI and entry resolution, six checksum matches, zero live handles and allocations, and security scope release. Launch again to check repeat execution.
 6. Relaunch the app, verify the entry is retained, and validate again. Try validation with the test SSD unplugged. Reconnect, reselect the folder if needed and confirm a successful repeat. To test incorrect contents, use a separate test folder and reselect the valid folder afterward.
 
-Send the Actions URL, app build, device and iOS version, signing method, full copied log, packager JSON output and Windows build manifest. Include the build log and Mach-O report if preparation fails. Prepared synthetic launch passed twice on the base iPhone 17 with SideStore. Automatic reconnect recovery remains unverified. Actual titles still require their module ABIs, system imports and graphics integration.
+For an issue, include the Actions URL, app build, device and iOS version, signing method, full copied log, packager JSON output and Windows build manifest. Include the build log and Mach-O report if preparation fails. Prepared synthetic launch passed twice on the base iPhone 17 with SideStore. Automatic reconnect recovery remains unverified. Actual titles still require their module ABIs, system imports and graphics integration.
 
 
 ## Device results

@@ -20,7 +20,7 @@ The packager looks for `AppXManifest.xml` at the supplied folder root, ignoring 
 
 Microsoft documents `AppXManifest.xml` as generated package metadata. A loose game folder may come from a different stage of the build pipeline. [Microsoft GDK manifest overview](https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/game-config/microsoftgameconfig-overview)
 
-On launcher builds, open **Diagnostics ? CPU and System APIs** for the CPU Toolchain tests. The generic IPA and local packaging paths are unchanged. [Launcher guide](LAUNCHER.md)
+On launcher builds, open **Diagnostics → CPU and System APIs** for the CPU Toolchain tests. The generic IPA and local packaging paths are unchanged. [Launcher guide](LAUNCHER.md)
 
 The guest SSD milestone uses the shared Windows build script with `-GuestSSDFixture` and embeds its ARM64 framework in the matching generic IPA. The package check requires the guest SSD diagnostic in the app binary. [Guest SSD Windows commands and SideStore steps](GUEST_FILE_IO.md#build-on-windows-and-test-on-iphone)
 
@@ -90,13 +90,13 @@ ideviceinstaller.exe install .\build\windows-ios\MetalCity-test-signed.ipa
 Replace the example credential arguments with private local paths. For an encrypted identity, follow the signer's password instructions without copying credentials into shared logs. Check for successful signing of both the framework executable and app. Keep the unsigned and signed IPAs as separate files.
 
 4. On iPhone, under **CPU Toolchain**, tap **Run Windows-built ARM64 library test**. The expected log contains the framework path and installed SHA-256, `Library load: PASS`, `Symbol resolution: PASS`, the five expected and actual results, and `Native output validation: PASS, 5/5`. The diagnostic reports call and total time, footprint and process headroom. It requires no SSD connection. Signing changes Mach-O bytes, so compare the pre-signing packaged hash with the Windows build manifest and report the installed hash separately.
-5. Also run **Run native code probe** and **Run native Metal compute check**. If using the converter-enabled artifact, run **Run cached translated shader** too. Use **Copy log**. Return the full iPhone log, iPhone model, iOS version, signing method and whether it was standalone, the workflow URL, `build-manifest.json`, `macho-inspection.txt` and the packager's JSON output. On CI failure send `windows-ios-toolchain.log`. On install or load failure include the exact installer or dyld error and any signing log with personal data removed.
+5. Also run **Run native code probe** and **Run native Metal compute check**. If using the converter-enabled artifact, run **Run cached translated shader** too. Use **Copy log**. For an issue, include the full iPhone log, iPhone model, iOS version, signing method and whether it was standalone, the workflow URL, `build-manifest.json`, `macho-inspection.txt` and the packager's JSON output. On CI failure include `windows-ios-toolchain.log`. On install or load failure include the exact installer or dyld error and any signing log with personal data removed.
 
 ### Troubleshooting
 
 - **Missing tool or incompatible target** — Point `-LlvmBin` at the LLVM bin directory and finish the toolchain check before packaging. A real SDK link requires a compatible iPhoneOS SDK and linker.
 - **ABSENT** — Check that the signed, repacked IPA was installed and the fixed framework path remains present. The generic CI IPA intentionally omits the Windows module.
-- **LOAD FAIL** — Send the exact dyld string. For a signature or Team ID failure, inspect the signer logs and provision the app and nested framework correctly. A successful signing-tool run alone leaves device verification pending.
+- **LOAD FAIL** — For an issue, include the exact dyld string. For a signature or Team ID failure, inspect the signer logs and provision the app and nested framework correctly. A successful signing-tool run alone leaves device verification pending.
 - **SYMBOL FAIL** — Check that the installed framework came from the validated build. `llvm-objdump --macho --exports-trie` must show `_metalcity_test_add`. The C symbol used by `dlsym` has no leading underscore.
 
 ## Next milestone and pinned upstream findings

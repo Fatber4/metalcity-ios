@@ -1,6 +1,6 @@
 # Increased memory on iOS
 
-The app requests `com.apple.developer.kernel.increased-memory-limit = true` in `SSDProbe/SSDProbe.entitlements`. The final signature and provisioning profile must both authorize the entitlement. iOS determines the actual budget for the device and process. A prior iPhone 17 test saw about 6 GB of headroom under its signing and launch conditions. The SideStore test reported about 3.25 GB.
+The app requests `com.apple.developer.kernel.increased-memory-limit = true` in `SSDProbe/SSDProbe.entitlements`. The final signature and provisioning profile must both authorize the entitlement. iOS determines the actual budget for the device and process. A prior iPhone 17 test saw about 6 GB of headroom under its signing and launch conditions. Later standalone SideStore tests reported about 3.25 to 3.27 GB. Physical RAM is installed memory, footprint is the app's current memory cost, and headroom is an advisory measure of additional process capacity. The request travels in the signature and the provisioning profile authorizes it. iOS can adjust the budget under memory pressure and terminate the process.
 
 ## Generic app
 
@@ -24,4 +24,4 @@ Both commands should print `true`. If the profile lacks the key, enable Increase
 
 Keep using the unsigned generic IPA as input to the Windows packager. After adding native modules, sign the nested frameworks and then the app with your authorized profile and entitlements. See the [Windows signing instructions](WINDOWS_AOT_TOOLCHAIN.md#sign-install-and-test).
 
-[Apple entitlement documentation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.kernel.increased-memory-limit) ? [Apple signing diagnostics](https://developer.apple.com/documentation/bundleresources/diagnosing-issues-with-entitlements) ? [AltStore Classic release notes](https://github.com/altstoreio/FAQ/blob/main/release-notes/altstore.md)
+[Apple entitlement documentation](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.kernel.increased-memory-limit) · [Apple signing diagnostics](https://developer.apple.com/documentation/bundleresources/diagnosing-issues-with-entitlements) · [AltStore Classic release notes](https://github.com/altstoreio/FAQ/blob/main/release-notes/altstore.md)

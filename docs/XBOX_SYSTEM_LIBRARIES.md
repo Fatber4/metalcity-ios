@@ -27,7 +27,7 @@ The bridge maps the guest address only to the fixture's approved 8-byte writable
 
 Xbox title import names, aliases and console-specific semantics remain pending. The device result covers the synthetic Win32 clock fixture.
 
-After an authorized push of `feature/xbox-system-libraries`, **Guest SSD I/O CI** runs with no inputs. Use the same-commit `windows-ios-toolchain` generic IPA and place it in `build/windows-xbox-clock`. CI uploads text and JSON evidence. The Windows framework is packaged locally.
+Run **Guest SSD I/O CI** with its default settings. Use the same-commit `windows-ios-toolchain` generic IPA and place it in `build/windows-xbox-clock`. CI uploads text and JSON evidence. The Windows framework is packaged locally.
 
 ```powershell
 $env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
@@ -35,7 +35,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tools\windows\bu
 python .\tools\windows\aot_xbox_clock.py package .\build\windows-xbox-clock\MetalCity-generic-unsigned.ipa .\build\windows-xbox-clock\metalcity_xbox_clock.dylib .\build\windows-xbox-clock\xbox-clock-manifest.json .\build\windows-xbox-clock\MetalCity-xbox-clock-unsigned.ipa
 ```
 
-Install the output through **SideStore → My Apps → +**, launch from the Home Screen, and open **CPU Toolchain → Run Xbox system library test**. Run twice. Expect seven dispatches, a 1 GHz frequency, nondecreasing counter and tick values, two invalid guest destinations, one unknown-token check and guest/runtime status zero. Send the full **Copy log**, Actions link, `xbox-clock-build.log`, `xbox-clock-manifest.json`, `xbox-clock-macho.txt` and packager output. Test the previous synthetic system bridge using its separately packaged framework when checking the older runtime.
+Install the output through **SideStore → My Apps → +**, launch from the Home Screen, and open **CPU Toolchain → Run Xbox system library test**. Run twice. Expect seven dispatches, a 1 GHz frequency, nondecreasing counter and tick values, two invalid guest destinations, one unknown-token check and guest/runtime status zero. For an issue, include the full **Copy log**, Actions link, `xbox-clock-build.log`, `xbox-clock-manifest.json`, `xbox-clock-macho.txt` and packager output. Test the previous synthetic system bridge using its separately packaged framework when checking the older runtime.
 
 ## Changed files
 

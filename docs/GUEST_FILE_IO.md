@@ -6,7 +6,7 @@ A synthetic x86-64 PE requests named file operations through an import. BareMeta
 
 **WINDOWS VERIFIED** — The native PE and BareMetalVI-lifted host module matched for one- and two-block limits, including guest checksums, EOF and guest rejection cases. Injected access, media, cancellation, mutation, truncation and close errors released their resources. Windows linked and structurally inspected the iPhoneOS framework. The Python suite checks packaging with synthetic Mach-O inputs and rejects an older generic IPA that lacks the new diagnostic.
 
-**CONFIGURED** — GitHub Actions will build the generic IPA on macOS and run the native file adapter's simulator tests with temporary files. **CI VERIFIED** and **DEVICE VERIFIED** remain pending for the guest SSD milestone. The simulator tests include a sparse file read above 4 GiB. The small physical fixture submits a beyond-EOF request above 4 GiB.
+**CONFIGURED** — GitHub Actions will build the generic IPA on macOS and run the native file adapter's simulator tests with temporary files. The original guest SSD fixture later passed on iPhone 17. See the device evidence in the large-file streaming guide. The simulator tests include a sparse file read above 4 GiB. The small physical fixture submits a beyond-EOF request above 4 GiB.
 
 ## ABI v1
 
@@ -62,7 +62,7 @@ The codes and signatures belong to this MetalCity diagnostic. Win32 overlapped o
 
 ## Build on Windows and test on iPhone
 
-1. Publishing `feature/guest-ssd-io` starts **Guest SSD I/O CI** with no inputs. Manual dispatch is also available once this workflow exists on the default branch. Download `windows-ios-toolchain` from the matching commit and extract `MetalCity-generic-unsigned.ipa` to `build/windows-guest-ssd`. The Windows job uploads only text and JSON evidence in `guest-ssd-windows-evidence`.
+1. Run **Guest SSD I/O CI** with its default settings. Download `windows-ios-toolchain` from the matching commit and extract `MetalCity-generic-unsigned.ipa` to `build/windows-guest-ssd`. The Windows job uploads only text and JSON evidence in `guest-ssd-windows-evidence`.
 2. From the repository root in PowerShell, with the pinned BareMetalVI-iOS checkout, MSVC and LLVM 21.1.8 available, run the following. Choose a new output name if the packaged IPA already exists.
 
    ```powershell
@@ -75,7 +75,7 @@ The codes and signatures belong to this MetalCity diagnostic. Win32 overlapped o
 4. Open **SideStore → My Apps → +**, select the locally packaged `MetalCity-guest-ssd-unsigned.ipa`, then launch MetalCity from the Home Screen. Connect the SSD, tap **Guest SSD I/O → Run guest SSD I/O test**, and choose the folder you created under that drive in Files.
 5. Expect a framework load, runtime ABI 1, the 12,296-byte open, six matching guest checksums (420, 898, 420, 884, 662 and 0), five read rejections and a guest-validated double close. The default cache should log two hits, four misses, two evictions, 12,296 bytes read and 10 bytes served from cache. Confirm zero live handles and allocations, zero resident cache bytes and a security-scope release.
 6. To test a missing file physically, rerun with an empty folder on the SSD. Record any physical permission loss or disconnect separately. Windows fault injection covers the failure handling reproducibly.
-7. Send the Actions run link and artifacts if CI fails. After device testing, send the complete **Copy log** output, the phone model, iOS version, signing method, SSD model and filesystem, Windows `guest-ssd-build.log`, `guest-ssd-build-manifest.json`, `guest-ssd-macho.txt` and packager output. Keep the SSD file and generated executable modules local.
+7. For an issue, include the Actions run link and artifacts if CI fails. After device testing, include the complete **Copy log** output, the phone model, iOS version, signing method, SSD model and filesystem, Windows `guest-ssd-build.log`, `guest-ssd-build-manifest.json`, `guest-ssd-macho.txt` and packager output. Keep the SSD file and generated executable modules local.
 
 ## Files for this milestone
 

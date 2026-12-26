@@ -25,7 +25,7 @@ Persistent shader caching was already on main. The Win32 clock fixture passed on
 
 ## Build and test
 
-1. For the prepared-game branch, follow the [prepared runtime guide](PREPARED_GAME_RUNTIME.md). The earlier launcher branch uses **Windows iOS Toolchain Support**. Both publish `MetalCity-generic-unsigned.ipa` in `windows-ios-toolchain`. For a local Mac build, see the [macOS tutorial](BUILDING_ON_MACOS.md).
+1. Use **Guest SSD I/O CI** for prepared storage tests or **Windows iOS Toolchain Support** for the generic app. Download the matching `windows-ios-toolchain` artifact. [Build guide](BUILDING.md)
 2. Sign and install with SideStore and open MetalCity iOS from the Home Screen. The app display name is MetalCity iOS. The target, bundle identifier, IPA payload path and shader cache paths are preserved.
 3. Open **Game Library**, add a synthetic test folder, and open its entry. Check the displayed name, folder access and launch readiness. Close and reopen the app and check the saved entry again. Verify that **Reselect folder** updates the location.
 4. Open **Diagnostics → SSD Probe** and follow the [reconnect procedure](GUEST_LARGE_FILE_STREAMING.md). Use a test drive with no active writes. Confirm that the failed run cleans up its file handle and security scope, then reconnect and reselect the folder without restarting. Copy the full diagnostic log.

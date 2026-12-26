@@ -1,4 +1,4 @@
-# SSD Probe
+# SSD Probe and diagnostic test notes
 
 Open **Diagnostics ? SSD Probe** from MetalCity iOS Home. CPU checks are under **Diagnostics ? CPU and System APIs**, and graphics checks are in **Shader Lab**. [Launcher guide](../docs/LAUNCHER.md)
 
@@ -22,9 +22,9 @@ The app includes a bounded DXBC/DXIL container detector, a translation service b
 
 ## Shader Lab v0.1
 
-Tap **Compile synthetic GFX10 fixture** to invoke the linked compiler on the bundled 28-byte input. The diagnostic reports the input hash, compiler duration, output size and hash, structural DXIL validation and sampled process memory. No SSD is needed. The output is released after validation. The opt-in converter build adds a second button for runtime conversion and translated GPU execution. The synthetic translated GPU diagnostic passed 3/3 iterations on the base iPhone 17. Persistent cache reuse across launches remains pending. The separate native Metal baseline is a control.
+Tap **Compile synthetic GFX10 fixture** to invoke the linked compiler on the bundled 28-byte input. The diagnostic reports the input hash, compiler duration, output size and hash, structural DXIL validation and sampled process memory. No SSD is needed. The output is released after validation. The opt-in converter build adds a second button for runtime conversion and translated GPU execution. The synthetic translated GPU diagnostic passed 3/3 iterations on the base iPhone 17. Persistent cache reuse passed in a later fresh-process test. The separate native Metal baseline is a control.
 
-Run **Actions → Shader Subsystem CI → Run workflow** on the default branch with no inputs. Download `shader-subsystem-ci` and install the signed or sideloaded `SSDProbe-shader-diagnostic-unsigned.ipa`. Copy the app debug log and send it with the workflow URL and compiler manifest. See the [linked compiler audit and handoff](../docs/RDNA2_DEVICE_COMPILER.md). The December 25 build passed all 14 simulator tests. The iPhone 17 run produced 2,748 bytes of DXIL in 2.52 ms with the expected SHA-256.
+Run **Actions → Shader Subsystem CI → Run workflow** on the default branch with no inputs. Download `shader-subsystem-ci` and install the signed or sideloaded `SSDProbe-shader-diagnostic-unsigned.ipa`. Copy the app debug log and include it in any issue report with the workflow URL and compiler manifest. See the [linked compiler audit and handoff](../docs/RDNA2_DEVICE_COMPILER.md). The December 25 build passed all 14 simulator tests. The iPhone 17 run produced 2,748 bytes of DXIL in 2.52 ms with the expected SHA-256.
 The [Build ARM64 AOT Probe workflow](../.github/workflows/aot-arm64-probe.yml) builds an unsigned iOS device app and verifies that its executable has an ARM64 slice. CI cannot execute the iOS app, so it does not establish that the C function runs on iPhone. Install the artifact using the project’s normal signing or sideloading route, open SSD Probe, tap **Run native code probe**, and copy the diagnostic log. A `PASS` line from an actual iPhone run is the device evidence for this probe. If using LiveContainer, include that detail with the log.
 
 ## Device GPU validation procedure
@@ -33,7 +33,7 @@ The [Build ARM64 AOT Probe workflow](../.github/workflows/aot-arm64-probe.yml) b
 2. Sign or sideload that IPA using the same installation path used for earlier SSD Probe builds.
 3. On the iPhone, tap **Run native Metal compute check**. No SSD folder is needed for this test.
 4. Confirm the log reports library load, pipeline creation, dispatch, and output validation as `PASS`, with `64/64` values. Record the device identifier, GPU name/families, iOS version, installation method, and full copied log.
-5. Also tap **Run native code probe** to verify the bundled C function call, then send both logs and the GitHub workflow URL.
+5. Also tap **Run native code probe** to verify the bundled C function call, then include both logs in any issue report and the GitHub workflow URL.
 
 This procedure verifies the app's native MSL and linked C probes on the device. It does not validate GFX10 decoding, Apple converter integration, Xbox shader semantics, or GTA VI compatibility.
 
@@ -70,7 +70,7 @@ The workflow installs XcodeGen, generates the Xcode project, builds for iPhone, 
 
 To build it, push a commit that changes `SSDProbe/**` or the workflow file, or start the workflow manually from the repository’s **Actions** tab. Download the artifact from a successful run. It is unsigned; install it using a signing or sideloading path supported by your setup. A successful workflow run confirms compilation and packaging, not device behavior.
 
-For the ARM64 probe milestone, run [Build ARM64 AOT Probe](../.github/workflows/aot-arm64-probe.yml). It produces the `aot-arm64-probe-ci` artifact with the unsigned IPA and CI log. Choose **Run workflow** with the default branch and no additional inputs. Send back the workflow run URL, `aot-probe-ci.log`, and the app’s copied diagnostic log after the iPhone run.
+For the ARM64 probe milestone, run [Build ARM64 AOT Probe](../.github/workflows/aot-arm64-probe.yml). It produces the `aot-arm64-probe-ci` artifact with the unsigned IPA and CI log. Choose **Run workflow** with the default branch and no additional inputs. For an issue, include the workflow run URL, `aot-probe-ci.log`, and the app’s copied diagnostic log after the iPhone run.
 
 For container/cache tests and the shader diagnostic IPA, run [Shader Subsystem CI](../.github/workflows/shader-subsystem.yml) from **Actions → Shader Subsystem CI → Run workflow** with the default branch and leave `enable_ios_converter` off for the baseline IPA. Enable it for the GPU diagnostic IPA. Download `shader-subsystem-ci`; it contains `shader-subsystem-ci.log` and, if the build stage completed, `SSDProbe-shader-diagnostic-unsigned.ipa`. The opt-in build produces `SSDProbe-rdna2-gpu-unsigned.ipa`. Install it using a method that signs its nested dylib, then tap **Run translated RDNA2 shader on GPU**. See the [SDK and device instructions](../docs/APPLE_METAL_CONVERTER.md).
 

@@ -61,7 +61,7 @@ The pinned BareMetalVI fixture lowers to four inline DWORDs at `b0, space0`, a p
 1. Run **Shader Subsystem CI** from the branch containing these changes and enable `enable_ios_converter`.
 2. Download `shader-subsystem-ci` and install `SSDProbe-rdna2-gpu-unsigned.ipa` with signing for the app and nested dylib.
 3. Open SSD Probe on the base iPhone 17 and tap **Run translated RDNA2 shader on GPU**. This uses the bundled input and can run with the SSD disconnected.
-4. Send the Actions run URL, `shader-subsystem-ci.log`, `converter-sdk.json`, the full app log, the iOS version and the signing method. If the app fails before displaying its log, send the installation error or iOS crash report. A successful device result includes converter version, stage times, the case comparisons, all three iteration results and the memory snapshots.
+4. For an issue, include the Actions run URL, `shader-subsystem-ci.log`, `converter-sdk.json`, the full app log, the iOS version and the signing method. If the app fails before displaying its log, include the installation error or iOS crash report. A successful device result includes converter version, stage times, the case comparisons, all three iteration results and the memory snapshots.
 
 ## Persistent library cache
 
@@ -74,7 +74,7 @@ The key includes the original shader SHA-256, stage, compiler revision, converte
 1. Run **Shader Subsystem CI** with `enable_ios_converter` enabled. Install `SSDProbe-rdna2-gpu-unsigned.ipa` from `shader-subsystem-ci`, signing the app and nested dylib.
 2. Leave the external SSD disconnected. Tap **Clear shader test cache**, then **Run cached translated shader**. Expect `Disk cache MISS`, one invocation of each compiler stage, a successful disk write, and 512 exact outputs with guards intact. Use **Copy log** before closing the app.
 3. Force-quit from the app switcher. Relaunch the same installation, leave its cache intact, and tap **Run cached translated shader**. Expect a new process PID, the same key and library SHA-256, `Disk cache HIT`, zero invocations of each compiler stage, pipeline creation and 512 exact outputs with guards intact.
-4. Send both full app logs, iOS version, signing method and workflow URL. If the build fails, send `shader-subsystem-ci.log`. If installation or launch fails, send the exact error or crash report.
+4. For an issue, include both full app logs, iOS version, signing method and workflow URL. If the build fails, include `shader-subsystem-ci.log`. If installation or launch fails, include the exact error or crash report.
 
 ## References
 

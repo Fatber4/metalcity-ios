@@ -6,7 +6,7 @@ Future support for additional iPhones and Apple Silicon Macs would reuse portabl
 
 ## Current app baseline
 
-SSD Probe is an XcodeGen iOS app with deployment target iOS 17. The workflow is configured to build an unsigned `iphoneos` app and package it as an IPA. The app includes Swift, SwiftUI, UIKit, Foundation, Metal and a pinned Rust compiler adapter. CI verified the compiler linkage, and the synthetic diagnostic passed on the iPhone 17 reference device.
+MetalCity iOS is an XcodeGen iOS app with deployment target iOS 17. The workflow is configured to build an unsigned `iphoneos` app and package it as an IPA. The app includes Swift, SwiftUI, UIKit, Foundation, Metal and a pinned Rust compiler adapter. CI verified the compiler linkage, and the synthetic diagnostic passed on the iPhone 17 reference device.
 
 ## Candidate compiler
 

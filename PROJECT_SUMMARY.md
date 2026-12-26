@@ -1,4 +1,4 @@
-﻿# MetalCity iOS Project Summary
+# MetalCity iOS Project Summary
 
 ## Goal
 
@@ -67,7 +67,7 @@ The analyzer remains on `feature/real-title-compatibility` pending synthetic CI 
 
 ## Launcher and diagnostics
 
-Prepared streaming is implemented in Game Library through the signed large-stream framework, schema 3 manifest, and existing named guest file service. Windows verified the lifted guest against deterministic and sparse data above 4 GiB. GitHub CI and the iPhone prepared-streaming procedure remain pending. [Prepared streaming milestone](docs/PREPARED_GAME_STREAMING.md)
+Prepared streaming is implemented in Game Library through the signed large-stream framework, schema 3 manifest, and existing named guest file service. Windows verified the lifted guest against deterministic and sparse data above 4 GiB. The iPhone 17 passed the prepared Quick and Sustained runs with complete cleanup. [Prepared streaming milestone](docs/PREPARED_GAME_STREAMING.md)
 
 The prepared-runtime milestone puts the verified Guest SSD fixture behind Game Library validation and a synthetic launch action. It checks the bundled preparation manifest and the selected folder, then reuses the AOT loader, live ABI checks and bounded file service. Windows verified the lifted fixture and failure cleanup. The base iPhone 17 on iOS 27.3, installed through SideStore, passed the prepared synthetic launch twice. Saved folder access failed once and passed after reauthorization. The 12,296-byte fixture does not establish large-asset streaming through this launch path or real title compatibility. [Prepared runtime contract](docs/PREPARED_GAME_RUNTIME.md)
 
@@ -93,13 +93,13 @@ Keep title data, keys, and generated game assets out of the repository and CI ar
 
 ## Development roadmap
 
-1. **Integrated baseline** ? The synthetic CPU runtime, shader cache, system API bridge and external SSD diagnostics are consolidated locally.
-2. **Launcher** ? Validate Home, folder registration, persisted access and Diagnostics on iPhone.
-3. **Xbox system APIs** ? Identify actual Xbox title imports and expand system services. Three named Win32 clock APIs passed the synthetic iPhone diagnostic. [Clock verification](docs/XBOX_SYSTEM_LIBRARIES.md)
-4. **Graphics** ? Integrate D3D12.X command and resource handling and validate guest rendering on Metal.
-5. **Storage and memory** ? Integrate on-demand asset streaming and adapt cache, residency and eviction budgets to measured device limits.
-6. **Title startup and playability** ? Define the prepared manifest and module ABI, validate guest startup, then measure rendering, input, audio and stability before widening compatibility.
-7. **Platform research** ? Evaluate Xbox One and Apple Silicon Mac support separately.
+1. **Integrated baseline**. The synthetic CPU runtime, shader cache, system API bridge and external SSD diagnostics are consolidated locally.
+2. **Launcher**. Validate Home, folder registration, persisted access and Diagnostics on iPhone.
+3. **Xbox system APIs**. Identify actual Xbox title imports and expand system services. Three named Win32 clock APIs passed the synthetic iPhone diagnostic. [Clock verification](docs/XBOX_SYSTEM_LIBRARIES.md)
+4. **Graphics**. Integrate D3D12.X command and resource handling and validate guest rendering on Metal.
+5. **Storage and memory**. Integrate on-demand asset streaming and adapt cache, residency and eviction budgets to measured device limits.
+6. **Title startup and playability**. Define the prepared manifest and module ABI, validate guest startup, then measure rendering, input, audio and stability before widening compatibility.
+7. **Platform research**. Evaluate Xbox One and Apple Silicon Mac support separately.
 
 ### Future Xbox One research
 

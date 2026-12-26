@@ -34,7 +34,7 @@ The input SHA-256 is `e5ae48fb87de34e163d8f89f0a42fe507e94bf3891c73157a48d45ef6d
 
 Run **Actions → Shader Subsystem CI → Run workflow**, using the default branch and no inputs after pushing the changes. Download `shader-subsystem-ci` from the run's Artifacts section. Install the signed or sideloaded `SSDProbe-shader-diagnostic-unsigned.ipa` using your usual method. Tap **Compile synthetic GFX10 fixture** and copy the debug log. No SSD is needed.
 
-Send the workflow URL, `shader-subsystem-ci.log`, `baremetalvi-ffi-manifest.json` and any compiler logs on failure. For a device run send the full copied log including input hash, status and elapsed time, output size and hash, reference-hash result, memory before, sampled peak/minimum headroom and after release. Include iPhone model, iOS version and installation method. Sampled peaks can miss short allocations. Simulator results do not establish physical-device behavior.
+For an issue, include the workflow URL, `shader-subsystem-ci.log`, `baremetalvi-ffi-manifest.json` and any compiler logs on failure. For a device run include the full copied log including input hash, status and elapsed time, output size and hash, reference-hash result, memory before, sampled peak/minimum headroom and after release. Include iPhone model, iOS version and installation method. Sampled peaks can miss short allocations. Simulator results do not establish physical-device behavior.
 
 ## Next gates
 

@@ -22,7 +22,7 @@ The implementation reuses the AOT loader, file service, bounded cache, saved boo
 
 ## Build and package on Windows
 
-1. After publishing the branch, use **Guest SSD I/O CI** on `feature/prepared-game-streaming` with no inputs. A push to the branch starts it. Download `windows-ios-toolchain` from the matching run and extract `MetalCity-generic-unsigned.ipa`. That artifact includes the build log, result bundle and generic build metadata. `guest-ssd-windows-evidence` contains the Windows logs, PE and Mach-O reports, and provenance.
+1. Use **Guest SSD I/O CI** on the current branch with the default settings. Download `windows-ios-toolchain` from the matching run and extract `MetalCity-generic-unsigned.ipa` to `build/downloads`. That artifact includes the build log, result bundle and generic build metadata. `guest-ssd-windows-evidence` contains the Windows logs, PE and Mach-O reports, and provenance.
 2. Connect a test SSD with a filesystem that supports files above 4 GiB. Create a dedicated test folder and replace the example drive path below if needed. The default fixture is fully written and needs 4,311,744,512 bytes of free space. You can generate on the PC and copy to the SSD if both have enough space. Choose a multiple of four at or above the minimum to change size. The generator rejects an existing output and checks free space. After a hard interruption, remove its named `.metalcity-large-stream.bin.*.partial` file after the writer exits. Keep the fixture and repacked IPA local.
 
 ```powershell
@@ -35,7 +35,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\windows\generate
 
 ```powershell
 $llvmBin = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
-$ipa = 'C:\Users\Fatber\Downloads\windows-ios-toolchain\MetalCity-generic-unsigned.ipa'
+$ipa = '.\build\downloads\MetalCity-generic-unsigned.ipa'
 $output = '.\build\windows-prepared-streaming'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\windows\build-aot-fixture.ps1 -LargeStreamFixture -LlvmBin $llvmBin -OutputDir $output
 python .\tools\windows\aot_guest_ssd.py package --large $ipa "$output\metalcity_guest_ssd.dylib" "$output\guest-ssd-build-manifest.json" "$output\MetalCity-prepared-streaming-unsigned.ipa" --game-folder .\tools\windows\fixtures\synthetic-xbox-game
@@ -53,10 +53,10 @@ The `--game-folder` argument supplies the project's AppX metadata. It is separat
 6. On a test-only SSD with no active writes, start another sustained run and unplug during active reads. Wait for the I/O result and cleanup. Record the failure and errno if present. With the drive still disconnected, try **Validate runtime** and capture the message.
 7. Reconnect and wait for the drive to appear in Files. Keep the app open and try **Validate runtime**. If access remains unavailable, use **Reselect folder**, validate again and repeat **Quick**. Record whether reconnect alone worked or required reauthorization. A test that finishes before unplugging does not establish disconnect behavior.
 
-Send the Actions URL, app version and build, iPhone and iOS, signing method, SSD and adapter, each test log, Windows build log, packager JSON, manifest, and PE and Mach-O reports. **Diagnostics ? SSD Probe ? Copy log** includes launcher output. Keep the large fixture, framework binary and repacked IPA local.
+For an issue, include the Actions URL, app version and build, iPhone and iOS, signing method, SSD and adapter, each test log, Windows build log, packager JSON, manifest, and PE and Mach-O reports. **Diagnostics → SSD Probe → Copy log** includes launcher output. Keep the large fixture, framework binary and repacked IPA local.
 
 ## Verification
 
-- **IMPLEMENTED** ? Prepared launch, quick/sustained settings, validation, cancellation and result log. The source preserves the short fixture and standalone diagnostic.
-- **WINDOWS VERIFIED** ? The lifted guest passed the deterministic-provider and sparse-file checks across 4 GiB, both cache limits and the injected failure cases. Windows also linked and inspected the iOS ARM64 module.
-- **CI VERIFIED** and **DEVICE VERIFIED** remain pending for the prepared-streaming launcher. Earlier standalone streaming and the schema 2 launcher retain their separate device records. Real title startup and graphics integration remain future milestones.
+- **IMPLEMENTED**. Prepared launch, quick/sustained settings, validation, cancellation and result log. The source preserves the short fixture and standalone diagnostic.
+- **WINDOWS VERIFIED**. The lifted guest passed the deterministic-provider and sparse-file checks across 4 GiB, both cache limits and the injected failure cases. Windows also linked and inspected the iOS ARM64 module.
+- **DEVICE VERIFIED** on the base iPhone 17. Quick matched 512/512 checksums and Sustained matched 16,791/16,791 in 30 seconds. Both crossed 4 GiB. Sustained peaked at 38.5 MB footprint with 3.26 GB sampled headroom. Cancellation released handles, allocations and the security scope. The tester confirmed a physical disconnect and the recovery Quick run passed 512/512. The supplied logs leave the disconnect error and reauthorization details unknown. Automatic bookmark recovery and commercial execution remain unverified. [Build reference](https://github.com/Fatber4/metalcity-ios/actions/runs/51965999864)

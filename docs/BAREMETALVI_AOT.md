@@ -2,7 +2,7 @@
 
 The prepared launcher reuses the short Guest SSD fixture as its first synthetic title. The same pinned recompiler and runtime run behind Game Library validation and external folder association. [Prepared launch and acceptance test](PREPARED_GAME_RUNTIME.md)
 
-On launcher builds, open **Diagnostics ? CPU and System APIs** for the AOT tests. [Launcher guide](LAUNCHER.md)
+On launcher builds, open **Diagnostics → CPU and System APIs** for the AOT tests. [Launcher guide](LAUNCHER.md)
 
 The guest SSD fixture uses the same pinned recompiler and checked import dispatch to run a separate PE with a typed file import. It preserves ABI v1, v2 and v3 and ships as a separate unsigned framework for local packaging. [Guest file I/O ABI and acceptance test](GUEST_FILE_IO.md)
 
@@ -50,7 +50,7 @@ python -m unittest discover -s tools/windows -v
 
 The local LLVM 21.1.8 PE fixture SHA-256 was `6de1ea49ecb384c52c00580510625ee7bdfbec4fc2aaae7d390579e2296682d2`. The build records the actual input, emitted source hashes and sizes, toolchain identities and unsigned ARM64 module SHA-256 in `aot-build-manifest.json`. The 134 host checks include zero iterations, even and odd counters, UINT32 wraparound and the maximum loop count. The six phone cases have expected results 7, 268, 292, 145, 16 and 2147485767.
 
-After you publish `feature/baremetalvi-aot`, the branch push starts **BareMetalVI AOT Subsystem CI**. There are no workflow inputs. Manual dispatch is available once the workflow is on the default branch. The Windows job runs the pinned CPU recompiler tests, generates the same synthetic PE and validates the build and host differential. It uploads logs and manifest evidence. The reusable macOS job builds the generic app and runs its simulator suite, including the absent-framework checks. CI publishes no AOT library for the device test.
+Run **BareMetalVI AOT Subsystem CI** with its default inputs. The Windows job runs the pinned CPU recompiler tests, generates the same synthetic PE and validates the build and host differential. It uploads logs and manifest evidence. The reusable macOS job builds the generic app and runs its simulator suite, including the absent-framework checks. CI publishes no AOT library for the device test.
 
 Extract `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact to `build/windows-aot`. Package the module built on your own Windows machine.
 
@@ -65,7 +65,7 @@ The output is `build/windows-aot/MetalCity-aot-unsigned.ipa`. It contains `Frame
 1. Import `MetalCity-aot-unsigned.ipa` into **SideStore → My Apps → +**. Use the same developer team for app and nested framework signing. Launch MetalCity from its own Home Screen icon. Use the [verified SideStore route](WINDOWS_AOT_TOOLCHAIN.md#sign-install-and-test). No game or external SSD is needed for the AOT fixture.
 2. Tap **CPU Toolchain → Run recompiled x86-64 test**. Expect `Library load: PASS`, both AOT symbols resolved, `AOT ABI: PASS, v1`, six matching expected and actual values, and `AOT output validation: PASS, 6/6`. The log distinguishes the unsigned module hash in the embedded manifest from the installed executable hash after signing. Footprint and headroom are measured before and after the diagnostic.
 3. Run **Run native code probe** and **Run native Metal compute check**. If the handwritten Windows framework is also embedded, run **Run Windows-built ARM64 library test**. SSD Probe and Shader Lab remain available for independent regression checks. For an additional converter-cache regression, use the converter-enabled Shader Subsystem CI artifact from the same commit as the unsigned base and preserve every nested signature during signing.
-4. Send the Actions run URL, `aot-build.log`, `aot-build-manifest.json`, `aot-macho-inspection.txt`, the packager's JSON, and the complete **Copy log** output. Include the phone model, iOS version and direct SideStore installation confirmation. For CI failures return `aot-windows-ci.log` or `windows-ios-toolchain.log`. For installation or loading failures return the exact message. ABI errors and guest runtime status values appear in the app log.
+4. For an issue, include the Actions run URL, `aot-build.log`, `aot-build-manifest.json`, `aot-macho-inspection.txt`, the packager's JSON, and the complete **Copy log** output. Include the phone model, iOS version and direct SideStore installation confirmation. For CI failures return `aot-windows-ci.log` or `windows-ios-toolchain.log`. For installation or loading failures return the exact message. ABI errors and guest runtime status values appear in the app log.
 
 ## ABI v2 runtime fixture
 
@@ -79,7 +79,7 @@ The builder validates `metalcity_imports.dll!metalcity_host_transform` as the so
 
 ### Build, install and test ABI v2
 
-1. Once you publish `feature/aot-runtime-abi`, its push starts **BareMetalVI AOT Subsystem CI**. There are no workflow inputs. The Windows job runs the recompiler tests and both fixture builds. Its `baremetalvi-aot-windows-evidence` artifact contains the synthetic PE, disassembly, reports and manifests. The macOS job builds the unsigned generic app and runs its simulator suite, including the missing-framework probe.
+1. Run **BareMetalVI AOT Subsystem CI** with its default inputs. The Windows job runs the recompiler tests and both fixture builds. Its `baremetalvi-aot-windows-evidence` artifact contains the synthetic PE, disassembly, reports and manifests. The macOS job builds the unsigned generic app and runs its simulator suite, including the missing-framework probe.
 2. Extract `MetalCity-generic-unsigned.ipa` from the same commit's `windows-ios-toolchain` artifact into `build/windows-aot-runtime`. In PowerShell from the repository root, run the commands below. Set the LLVM path to your LLVM 21.1.8 installation and omit `-KeepIntermediates` for routine builds.
 
    ```powershell
@@ -91,7 +91,7 @@ The builder validates `metalcity_imports.dll!metalcity_host_transform` as the so
    The packaged output is `build/windows-aot-runtime/MetalCity-aot-runtime-unsigned.ipa`. To test ABI v1 in the same install, first run `package-aot-test.ps1` against the fresh generic IPA with your v1 module, then use that unsigned IPA as the v2 packager input. The two framework paths are distinct.
 3. Import the IPA through **SideStore → My Apps → +**, wait for installation, and open MetalCity iOS from its own Home Screen icon. Follow the [signing procedure](WINDOWS_AOT_TOOLCHAIN.md#sign-install-and-test) so the app and nested frameworks use the same team. The fixture is bundled and needs no external SSD.
 4. Tap **CPU Toolchain → Run AOT runtime test**. Expect ABI v2, three relocations with a nonzero delta, relocated result 48, indirect results 67 and 151, and typed import argument 48 and return 257, followed by guest output 427. The two invalid indirect targets should return status 4, missing import status 5, and unsupported signature status 6. The diagnostic reports load time, execution time, footprint and headroom. The expected summary is `Runtime output validation: PASS, 8/8`.
-5. Send the Actions run link, `aot-runtime-build.log`, `aot-runtime-build-manifest.json`, `aot-runtime-macho.txt`, the packager's JSON and the phone's full **Copy log** output. Include iPhone model, iOS version and SideStore signing method. For CI failures also include the failing job log.
+5. For an issue, include the Actions run link, `aot-runtime-build.log`, `aot-runtime-build-manifest.json`, `aot-runtime-macho.txt`, the packager's JSON and the phone's full **Copy log** output. Include iPhone model, iOS version and SideStore signing method. For CI failures also include the failing job log.
 
 ABI v2 supports this fixture's PE layout, three relocations, two leaf targets and one import signature. General executable loading, module dependency graphs, additional signatures, TLS, exceptions, arbitrary guest memory and Xbox APIs require separate runtime work. The initial target remains newer iPhones with at least 8 GB of physical RAM, with the base iPhone 17 as the primary test device. Future Apple Silicon Mac support remains research.
 
@@ -113,7 +113,7 @@ ABI v3 exports `metalcity_aot_multimodule_version` and `metalcity_aot_multimodul
 
 ### Build, install and test ABI v3
 
-1. Publishing `feature/aot-cross-module` starts **BareMetalVI AOT Subsystem CI** with no inputs. Download `windows-ios-toolchain` from that run and extract `MetalCity-generic-unsigned.ipa` to `build/windows-aot-multimodule`. The `baremetalvi-aot-multimodule-windows-evidence` artifact contains both synthetic PEs, their inspections, the build log, the Mach-O report and the manifest. Build the device framework locally.
+1. Run **BareMetalVI AOT Subsystem CI** with its default inputs. Download `windows-ios-toolchain` from that run and extract `MetalCity-generic-unsigned.ipa` to `build/windows-aot-multimodule`. The `baremetalvi-aot-multimodule-windows-evidence` artifact contains both synthetic PEs, their inspections, the build log, the Mach-O report and the manifest. Build the device framework locally.
 2. From the repository root in PowerShell, run the following. Substitute the path to your LLVM 21.1.8 bin directory if needed.
 
    ```powershell
@@ -124,7 +124,7 @@ ABI v3 exports `metalcity_aot_multimodule_version` and `metalcity_aot_multimodul
 
 3. Import `build/windows-aot-multimodule/MetalCity-aot-multimodule-unsigned.ipa` in **SideStore → My Apps → +**, then launch it from its Home Screen icon. To test multiple ABI versions in one install, add their frameworks to successive unsigned copies of the same generic IPA before signing.
 4. Tap **CPU Toolchain → Run multi-module AOT test**. For seed 7 expect two registered images and one nonzero-delta fixup each. Expect `engine.dll!engine_transform` at guest VA `0x20001000`, two calls and returns, two engine data reads, intermediate values 38 and 131, and final output 167. The nine rejection modes should pass, ending in `Multi-module validation: PASS, 10/10`.
-5. Send the Actions run link, `aot-multimodule-build.log`, `aot-multimodule-build-manifest.json`, `aot-multimodule-macho.txt`, the packager's JSON, and the complete iPhone **Copy log** output. Include the phone model, iOS version, and any signing or loading error.
+5. For an issue, include the Actions run link, `aot-multimodule-build.log`, `aot-multimodule-build-manifest.json`, `aot-multimodule-macho.txt`, the packager's JSON, and the complete iPhone **Copy log** output. Include the phone model, iOS version, and any signing or loading error.
 
 
 The large-file streaming diagnostic extends the selected-folder guest path with real reads across 4 GiB, seeded requests and separate quick and sustained runs. [Large-file guest streaming](GUEST_LARGE_FILE_STREAMING.md)

@@ -2,7 +2,11 @@ name: Windows iOS Toolchain Support
 
 on:
   push:
-    branches: [feature/windows-ios-toolchain, feature/metalcity-launcher]
+    branches: [main]
+    paths:
+      - 'tools/windows/**'
+      - 'tools/package_memory_sideload_ipa.sh'
+      - '.github/workflows/windows-ios-toolchain.yml'
   pull_request:
     paths:
       - "tools/windows/**"
@@ -50,7 +54,6 @@ jobs:
         env:
           GUEST_SSD_ONLY: ${{ inputs.guest_ssd_only }}
           PREPARED_GAME_TESTS: ${{ inputs.prepared_game_tests }}
-          LAUNCHER_BRANCH: ${{ github.ref == 'refs/heads/feature/metalcity-launcher' }}
         run: |
           set -o pipefail
           xcodebuild -version | tee -a ../windows-ios-toolchain.log
@@ -60,8 +63,6 @@ jobs:
           test_args=()
           if [[ "$GUEST_SSD_ONLY" == true ]]; then
             test_args+=(-only-testing:ShaderSubsystemTests/GuestSSDFileTests)
-          elif [[ "$LAUNCHER_BRANCH" == true ]]; then
-            test_args+=(-only-testing:ShaderSubsystemTests/GameLibraryTests -only-testing:ShaderSubsystemTests/GuestSSDFileTests)
           fi
           if [[ "$PREPARED_GAME_TESTS" == true ]]; then
             test_args+=(-only-testing:ShaderSubsystemTests/PreparedGameRuntimeTests -only-testing:ShaderSubsystemTests/GameLibraryTests)
@@ -76,7 +77,7 @@ jobs:
             2>&1 | tee -a ../windows-ios-toolchain.log
       - name: Package unsigned generic app
         env:
-          CHECK_PREPARED_STREAMING: ${{ github.ref == 'refs/heads/feature/prepared-game-streaming' }}
+          CHECK_PREPARED_STREAMING: ${{ inputs.prepared_game_tests }}
         run: |
           mkdir -p ipa/Payload
           ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
