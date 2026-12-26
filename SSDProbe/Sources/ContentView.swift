@@ -33,6 +33,8 @@ struct ContentView: View {
     @State private var isRunningAOTMultiModule = false
     @State private var systemAPIReport = "Not run yet"
     @State private var isRunningSystemAPI = false
+    @State private var isRunningXboxClock = false
+    @State private var xboxClockReport = "Not run yet"
     @State private var pickingGuestSSD = false
     @State private var guestSSDTask: Task<[String], Never>?
     @State private var guestSSDReport = "Not run yet"
@@ -270,6 +272,21 @@ struct ContentView: View {
                     }
                     .disabled(isRunningCPUFramework || isRunningSystemAPI)
                     Text(systemAPIReport)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(isRunningXboxClock ? "Running…" : "Run Xbox system library test") {
+                        isRunningXboxClock = true
+                        Task {
+                            let report = await Task.detached(priority: .userInitiated) {
+                                XboxClockDiagnostic.run()
+                            }.value
+                            xboxClockReport = report.joined(separator: "\n")
+                            for line in report { log("Xbox system libraries: \(line)") }
+                            isRunningXboxClock = false
+                        }
+                    }
+                    .disabled(isRunningCPUFramework || isRunningXboxClock)
+                    Text(xboxClockReport)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }

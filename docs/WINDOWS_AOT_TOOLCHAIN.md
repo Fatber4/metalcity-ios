@@ -91,3 +91,6 @@ Once the signed synthetic C library passes on iPhone, start with a synthetic x86
 
 
 The large-file streaming diagnostic extends the selected-folder guest path with real reads across 4 GiB, seeded requests and separate quick and sustained runs. [Large-file guest streaming](GUEST_LARGE_FILE_STREAMING.md)
+
+
+The Xbox system-library fixture exercises three named Kernel32 timing APIs with the pinned BareMetalVI-iOS recompiler. [Named system library imports](XBOX_SYSTEM_LIBRARIES.md)

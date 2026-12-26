@@ -10,7 +10,8 @@ param(
     [switch]$MultiModuleFixture,
     [switch]$SystemApiFixture,
     [switch]$GuestSSDFixture,
-    [switch]$LargeStreamFixture
+    [switch]$LargeStreamFixture,
+    [switch]$XboxClockFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,7 +70,9 @@ function Initialize-MetalCityMsvcLibraries {
 
 Initialize-MetalCityMsvcLibraries
 $pythonCommand = Get-Command -Name $Python -CommandType Application | Select-Object -First 1
-$scriptName = if ($GuestSSDFixture -or $LargeStreamFixture) {
+$scriptName = if ($XboxClockFixture) {
+    'aot_xbox_clock.py'
+} elseif ($GuestSSDFixture -or $LargeStreamFixture) {
     'aot_guest_ssd.py'
 } elseif ($SystemApiFixture) {
     'aot_system.py'
@@ -85,6 +88,6 @@ if ($LargeStreamFixture) { $arguments += '--large' }
 if ($LlvmBin) { $arguments += @('--llvm-bin', $LlvmBin) }
 if ($SdkRoot) { $arguments += @('--sdk-root', $SdkRoot) }
 if ($Upstream) { $arguments += @('--upstream', $Upstream) }
-if ($KeepIntermediates) { $arguments += '--keep-intermediates' }
+if ($KeepIntermediates -and -not $XboxClockFixture) { $arguments += '--keep-intermediates' }
 & $pythonCommand.Source @arguments
 if ($LASTEXITCODE -ne 0) { throw "BareMetalVI AOT fixture build failed (exit $LASTEXITCODE)." }

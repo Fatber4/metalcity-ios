@@ -128,3 +128,6 @@ The base iPhone 17 translated the bundled synthetic GFX10 fixture to DXIL and Me
 
 
 The large-file streaming diagnostic extends the selected-folder guest path with real reads across 4 GiB, seeded requests and separate quick and sustained runs. [Large-file guest streaming](docs/GUEST_LARGE_FILE_STREAMING.md)
+
+
+The Xbox system-library fixture exercises three named Kernel32 timing APIs with the pinned BareMetalVI-iOS recompiler. [Named system library imports](docs/XBOX_SYSTEM_LIBRARIES.md)

@@ -4,15 +4,23 @@ The separate MetalCityLargeStream framework contains the BareMetalVI-recompiled 
 
 ## Status and acceptance
 
+### iPhone 17 evidence
+
+On iOS 27.3 with a Kingston SA400S37/240G through a custom SATA to USB to USB-C adapter, quick streaming passed 512/512 checksums. Sustained streaming passed 17,228/17,228 checksums in 30 seconds, with 8 KiB peak cache, 30 MB sampled peak footprint and nominal thermal state at both ends. Cancellation after 4.9 seconds released resources. Unplugging returned errno 6 and cleanup succeeded. The maximum measured read latency before that error was 1.606 seconds. The interrupted read did not produce a checksum. The completed checksums matched. [Build and test baseline](https://github.com/Fatber4/metalcity-ios/actions/runs/51875311913)
+
+Physical reconnect recovery passed on the picker-fix build. The user confirmed unplugging and reconnecting the SSD without restarting MetalCity. After the failed run reported errno 5 and released its scope, the picker reopened, the user reselected MetalCity, and the quick test passed 512/512 checksums and the 4 GiB crossing. The retry closed its handle and released the new scope. The simulator suite also includes a reopen test that rejects a missing path, closes the old descriptor and opens a replacement file. [Picker-fix commit](https://github.com/Fatber4/metalcity-ios/commit/18b58e3)
+
+Use the IPA built from the picker-fix commit or a descendant. Run two quick tests without relaunching and cancel one picker before reopening it. Start sustained streaming, unplug the test SSD while reads are active and wait for the failure log, zero live handles and security-scope release. Reconnect and wait for the drive to appear in Files. Without relaunching MetalCity, run quick again, reselect the SSD folder and check for a new successful folder grant, open, checksum pass and cleanup. Return all logs and record the time between unplugging and reconnecting.
+
 | Criterion | Evidence |
 |---|---|
-| Recompiled guest runs | Windows ran the lifted fixture. Signed iPhone execution awaits a device test. |
-| Authorized external SSD opens | Existing small fixture verified selected-folder access on iPhone. The large fixture and physical location await device testing. |
-| Read across 4 GiB and seeded checksums | Windows lifted guest passed with both a deterministic provider and real sparse-file bytes. The iOS simulator suite includes a sparse-file POSIX adapter test. |
-| Cache budget and replacement | Both 4 and 8 KiB active limits passed on Windows with evictions. |
-| Invalid requests | Lifted guest checks invalid addresses, offset overflow, oversized requests, invalid handles and double close. |
-| Cancellation and cleanup | Windows injected cancellation and confirmed zero live handles and guest allocations. |
-| SSD removal | Windows injected read failure. Physical disconnection remains pending. |
+| Recompiled guest runs | Windows ran the lifted fixture. The signed iPhone 17 quick and sustained runs passed. |
+| Authorized external SSD opens | The iPhone opened the 4,311,744,512-byte fixture from the reported external SSD folder. |
+| Read across 4 GiB and seeded checksums | The iPhone passed the boundary and checksum checks. Windows passed with a deterministic provider and sparse-file bytes. |
+| Cache budget and replacement | Both 4 and 8 KiB active limits passed on Windows with evictions. The iPhone sustained test used an 8 KiB peak cache with 22,599 evictions. |
+| Invalid requests | The Windows and iPhone fixtures rejected invalid addresses, offset overflow, oversized requests, invalid handles and double close. |
+| Cancellation and cleanup | The iPhone cancelled and released resources. Windows also confirmed cleanup under injected cancellation. |
+| SSD removal and recovery | The iPhone reported an I/O error, closed the handle and released the scope. A fresh quick run passed after reconnecting and reselecting the folder in the same app session. |
 | Responsiveness | Background worker and cancel button implemented. Physical responsiveness remains pending. |
 | Regression | Original guest SSD native/lifted comparisons passed locally. Shader and CPU device regressions remain pending. |
 

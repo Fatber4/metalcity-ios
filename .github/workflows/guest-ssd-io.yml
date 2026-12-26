@@ -2,7 +2,7 @@ name: Guest SSD I/O CI
 
 on:
   push:
-    branches: [feature/guest-ssd-io, feature/large-file-guest-streaming]
+    branches: [feature/guest-ssd-io, feature/large-file-guest-streaming, feature/xbox-system-libraries]
   workflow_dispatch:
 
 permissions:
@@ -60,6 +60,9 @@ jobs:
       - name: Test lifted large-file guest and inspect the iOS ARM64 framework
         run: |
           .\tools\windows\build-aot-fixture.ps1 -LargeStreamFixture -OutputDir build/windows-large-stream 2>&1 | Tee-Object -FilePath guest-ssd-ci.log -Append
+      - name: Test real named clock imports and inspect the iOS ARM64 framework
+        run: |
+          .\tools\windows\build-aot-fixture.ps1 -XboxClockFixture -OutputDir build/windows-xbox-clock 2>&1 | Tee-Object -FilePath guest-ssd-ci.log -Append
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -74,4 +77,8 @@ jobs:
             build/windows-large-stream/guest-ssd-build-manifest.json
             build/windows-large-stream/guest-ssd-pe.txt
             build/windows-large-stream/guest-ssd-macho.txt
+            build/windows-xbox-clock/xbox-clock-build.log
+            build/windows-xbox-clock/xbox-clock-manifest.json
+            build/windows-xbox-clock/xbox-clock-pe.txt
+            build/windows-xbox-clock/xbox-clock-macho.txt
           if-no-files-found: warn

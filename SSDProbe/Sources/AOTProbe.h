@@ -8,6 +8,7 @@
 #include "SystemAPIProbeABI.h"
 #include "GuestSSDProbeABI.h"
 #include "GuestSSDFile.h"
+#include "XboxClockABI.h"
 #ifdef __OBJC__
 #import "MetalShaderConverterBridge.h"
 #endif

@@ -2,6 +2,28 @@ import Foundation
 import XCTest
 
 final class GuestSSDFileTests: XCTestCase {
+    func testReadFailureClosesAndAllowsReopening() throws {
+        try withDirectory { directory, backend in
+            backend.largeStream = 1
+            let file = directory.appendingPathComponent("metalcity-large-stream.bin")
+            try Data([1]).write(to: file)
+            var size: UInt64 = 0
+            XCTAssertEqual(metalcity_ssd_file_open(&backend, &size), 0)
+            try FileManager.default.removeItem(at: file)
+            XCTAssertEqual(metalcity_ssd_file_validate(&backend), 5)
+            XCTAssertEqual(metalcity_ssd_file_close(&backend), 0)
+            XCTAssertEqual(backend.file, -1)
+            try Data([2, 3]).write(to: file)
+            XCTAssertEqual(metalcity_ssd_file_open(&backend, &size), 0)
+            XCTAssertEqual(size, 2)
+            var bytes = [UInt8](repeating: 0, count: 2)
+            var actual: UInt32 = 0
+            XCTAssertEqual(metalcity_ssd_file_read(&backend, 0, &bytes, 2, &actual), 0)
+            XCTAssertEqual(actual, 2)
+            XCTAssertEqual(bytes, [2, 3])
+        }
+    }
+
     func testReadOnlyFileAndChangeDetection() throws {
         try withDirectory { directory, backend in
             let path = directory.appendingPathComponent("metalcity-ssd-test.bin")
