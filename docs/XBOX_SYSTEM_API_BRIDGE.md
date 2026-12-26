@@ -20,7 +20,9 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tools\windows\pa
 
 The **BareMetalVI AOT Subsystem CI** workflow runs on a push to `feature/xbox-system-api-bridge` with no inputs. Extract the generic IPA from `windows-ios-toolchain` to `build/windows-system-api`. Windows evidence is in `system-api-windows-evidence`. Install `MetalCity-system-api-unsigned.ipa` through SideStore and launch MetalCity from the Home Screen. In **CPU Toolchain**, tap **Run system API bridge test**. Expect checksum 394, ten imports, two allocations released, one handle closed, eight bytes read and copied, and 11/11 host rejection checks. Return the full Copy log, Actions link, build log, manifest, Mach-O report and packager JSON.
 
-The device test remains pending. Each run clears its bounded service state. Actual Xbox exports, page protection, asynchronous I/O, OS handles, and GDK identity services remain future work.
+**DEVICE VERIFIED** — The base iPhone 17 passed ABI 1 and resolved both framework exports. The guest made ten calls, transferred eight bytes, matched checksum 394 and released both allocations and its handle. The 11/11 host rejection checks passed. The log reported 16.615 ms for framework loading, 0.156 ms for guest execution, 26.3 MB footprint before and after, and 3.27 GB process headroom.
+
+Each run clears its bounded service state. A separate typed import reuses its guest arena and handle table for read-only file requests. Actual Xbox exports, page protection, asynchronous I/O and GDK identity services remain future work. [Guest file I/O](GUEST_FILE_IO.md)
 
 ## Research and reuse
 

@@ -5,7 +5,8 @@
 /* Synthetic MetalCitySystemTest ABI v1. All addresses are guest offsets. */
 enum McStatus {
     MC_OK, MC_INVALID_ARGUMENT, MC_INVALID_ADDRESS, MC_BOUNDS, MC_INVALID_HANDLE,
-    MC_NOT_FOUND, MC_EXHAUSTED, MC_UNSUPPORTED
+    MC_NOT_FOUND, MC_EXHAUSTED, MC_UNSUPPORTED,
+    MC_IO, MC_PERMISSION, MC_CHANGED, MC_CANCELLED, MC_OVERFLOW
 };
 typedef struct {
     uint32_t generation, type, cursor;
@@ -18,6 +19,8 @@ typedef struct {
 } McSystem;
 
 uint32_t mc_alloc(McSystem *, uint32_t size, uint32_t *address);
+uint32_t mc_range(McSystem *, uint32_t address, uint32_t size);
+uint32_t mc_handle_open(McSystem *, uint32_t type, uint32_t *handle);
 uint32_t mc_free(McSystem *, uint32_t address);
 uint32_t mc_copy(McSystem *, uint32_t destination, uint32_t source, uint32_t size);
 uint32_t mc_open(McSystem *, uint32_t resource, uint32_t *handle);

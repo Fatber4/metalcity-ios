@@ -303,7 +303,7 @@ def validate_app(archive, entries):
 
 
 def package(generic, library, output, *, executable_name="MetalCityTest", bundle_suffix="toolchain",
-            required_exports=(EXPORT,), provenance=None):
+            required_exports=(EXPORT,), provenance=None, required_app_marker=None):
     if output.resolve() in (generic.resolve(), library.resolve()) or output.exists():
         raise ValueError("Select a new output path. Input files and existing output are preserved")
     if not output.parent.is_dir():
@@ -334,6 +334,8 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
         with zipfile.ZipFile(generic) as original:
             entries = zip_entries(original)
             executable = validate_app(original, entries)
+            if required_app_marker and required_app_marker not in executable:
+                raise ValueError("This generic IPA predates the requested diagnostic. Use the IPA from the matching workflow run.")
             reserved = {path.casefold(): path for path in [*additions, framework_path, f"{APP}/Frameworks"]}
             for name, info in entries.items():
                 if reserved.get(name.casefold(), name) != name:

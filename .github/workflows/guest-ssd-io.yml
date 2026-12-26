@@ -1,0 +1,70 @@
+name: Guest SSD I/O CI
+
+on:
+  push:
+    branches: [feature/guest-ssd-io]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generic-ios-ipa:
+    uses: ./.github/workflows/windows-ios-toolchain.yml
+    with:
+      guest_ssd_only: true
+
+  windows-guest-ssd:
+    runs-on: windows-2022
+    env:
+      METALCITY_AOT_UPSTREAM: .external/research/BareMetalVI-iOS
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Zapre/BareMetalVI-iOS
+          ref: e704259a1e9da89fb20d0daf8e182c8268bab8b3
+          path: .external/research/BareMetalVI-iOS
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.98.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Extract pinned Windows LLVM tools
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'LLVM-21.1.8-win64.exe'
+          $llvm = Join-Path $env:RUNNER_TEMP 'llvm-21.1.8'
+          curl.exe --fail --location --retry 2 --output $archive https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-win64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne '7a5386c26497db1691f320121e5b113364dd0274b98e55f15f4dbc00c0450113') { throw 'LLVM archive SHA-256 mismatch' }
+          & 'C:/Program Files/7-Zip/7z.exe' x -y "-o$llvm" $archive 'bin/clang.exe' 'bin/ld64.lld.exe' 'bin/lld-link.exe' 'bin/llvm-objdump.exe' 'lib/clang/*/include/*' -r
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "METALCITY_LLVM_BIN=$llvm/bin" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Run recompiler tests
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Missing Visual Studio C++ toolchain' }
+          Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'guest-ssd-cargo'
+          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
+          cargo +1.98.1 test --locked --manifest-path "$env:METALCITY_AOT_UPSTREAM/Cargo.toml" -p baremetal-recomp --lib 2>&1 | Tee-Object -FilePath guest-ssd-ci.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare guests, inject file failures and inspect the iOS ARM64 framework
+        run: |
+          .\tools\windows\build-aot-fixture.ps1 -GuestSSDFixture -OutputDir build/windows-guest-ssd 2>&1 | Tee-Object -FilePath guest-ssd-ci.log -Append
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guest-ssd-windows-evidence
+          path: |
+            guest-ssd-ci.log
+            build/windows-guest-ssd/guest-ssd-build.log
+            build/windows-guest-ssd/guest-ssd-build-manifest.json
+            build/windows-guest-ssd/guest-ssd-pe.txt
+            build/windows-guest-ssd/guest-ssd-macho.txt
+          if-no-files-found: warn

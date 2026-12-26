@@ -1,5 +1,7 @@
 # Windows-to-iOS ARM64 toolchain proof
 
+The guest SSD milestone uses the shared Windows build script with `-GuestSSDFixture` and embeds its ARM64 framework in the matching generic IPA. The package check requires the guest SSD diagnostic in the app binary. [Guest SSD Windows commands and SideStore steps](GUEST_FILE_IO.md#build-on-windows-and-test-on-iphone)
+
 ## Status
 
 **IMPLEMENTED** — Windows scripts build a synthetic C dylib and embed it in an unsigned MetalCity IPA. The iOS diagnostic opens the fixed framework path in its own app bundle and calls the exported C function without JIT.

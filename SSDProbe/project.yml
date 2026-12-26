@@ -45,6 +45,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.metalcity.ssdprobe.tests
         SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/GuestSSDFile.h
 schemes:
   SSDProbe:
     build:

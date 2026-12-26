@@ -5,7 +5,7 @@ static const uint8_t resource[] = { 11, 23, 37, 41, 53, 67, 79, 83 };
 #define RESOURCE_TYPE 1u
 #define FIRST_OFFSET 16u
 
-static uint32_t range(McSystem *s, uint32_t address, uint32_t size) {
+uint32_t mc_range(McSystem *s, uint32_t address, uint32_t size) {
     if (address < FIRST_OFFSET || address >= sizeof s->bytes) return MC_INVALID_ADDRESS;
     if (size > sizeof s->bytes - address) return MC_BOUNDS;
     for (unsigned i = 0; i < 8; ++i) {
@@ -58,9 +58,9 @@ uint32_t mc_free(McSystem *s, uint32_t address) {
 }
 
 uint32_t mc_copy(McSystem *s, uint32_t dst, uint32_t src, uint32_t size) {
-    uint32_t status = range(s, dst, size);
+    uint32_t status = mc_range(s, dst, size);
     if (status) return status;
-    status = range(s, src, size);
+    status = mc_range(s, src, size);
     if (status) return status;
     if (dst > src && dst - src < size) {
         for (uint32_t i = size; i; --i) s->bytes[dst + i - 1] = s->bytes[src + i - 1];
@@ -74,11 +74,16 @@ uint32_t mc_copy(McSystem *s, uint32_t dst, uint32_t src, uint32_t size) {
 uint32_t mc_open(McSystem *s, uint32_t resource_id, uint32_t *handle) {
     if (!handle) return MC_INVALID_ARGUMENT;
     if (resource_id != 1) return MC_NOT_FOUND;
+    return mc_handle_open(s, RESOURCE_TYPE, handle);
+}
+
+uint32_t mc_handle_open(McSystem *s, uint32_t type, uint32_t *handle) {
+    if (!handle || !type) return MC_INVALID_ARGUMENT;
     for (unsigned i = 0; i < 4; ++i) {
         McHandle *h = &s->handles[i];
         if (h->type || h->generation == 0xffffffu) continue;
         ++h->generation;
-        h->type = RESOURCE_TYPE;
+        h->type = type;
         h->cursor = 0;
         *handle = (h->generation << 8) | (i + 1);
         ++s->opened;
@@ -107,7 +112,7 @@ uint32_t mc_read(McSystem *s, uint32_t handle, uint32_t dst, uint32_t size, uint
     *read = 0;
     uint32_t status = mc_lookup(s, handle, RESOURCE_TYPE);
     if (status) return status;
-    status = range(s, dst, size);
+    status = mc_range(s, dst, size);
     if (status) return status;
     McHandle *h = &s->handles[(handle & 255u) - 1];
     uint32_t remaining = sizeof resource - h->cursor;
@@ -128,7 +133,7 @@ uint32_t mc_size(McSystem *s, uint32_t handle, uint32_t *size) {
 
 uint32_t mc_checksum(McSystem *s, uint32_t address, uint32_t size, uint32_t *checksum) {
     if (!checksum) return MC_INVALID_ARGUMENT;
-    uint32_t status = range(s, address, size);
+    uint32_t status = mc_range(s, address, size);
     if (status) return status;
     uint32_t sum = 0;
     for (uint32_t i = 0; i < size; ++i) sum += s->bytes[address + i];

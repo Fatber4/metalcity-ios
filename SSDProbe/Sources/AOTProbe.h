@@ -6,6 +6,8 @@
 #include "AOTRuntimeABI.h"
 #include "AOTMultiModuleABI.h"
 #include "SystemAPIProbeABI.h"
+#include "GuestSSDProbeABI.h"
+#include "GuestSSDFile.h"
 #ifdef __OBJC__
 #import "MetalShaderConverterBridge.h"
 #endif

@@ -7,7 +7,9 @@ param(
     [string]$OutputDir = 'build/windows-aot',
     [switch]$KeepIntermediates,
     [switch]$RuntimeFixture,
-    [switch]$MultiModuleFixture
+    [switch]$MultiModuleFixture,
+    [switch]$SystemApiFixture,
+    [switch]$GuestSSDFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,7 +68,11 @@ function Initialize-MetalCityMsvcLibraries {
 
 Initialize-MetalCityMsvcLibraries
 $pythonCommand = Get-Command -Name $Python -CommandType Application | Select-Object -First 1
-$scriptName = if ($MultiModuleFixture) {
+$scriptName = if ($GuestSSDFixture) {
+    'aot_guest_ssd.py'
+} elseif ($SystemApiFixture) {
+    'aot_system.py'
+} elseif ($MultiModuleFixture) {
     'aot_multimodule.py'
 } elseif ($RuntimeFixture) {
     'aot_runtime.py'

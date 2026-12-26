@@ -2,7 +2,7 @@
 
 MetalCity iOS source is licensed under GPL-3.0-only; see [`LICENSE`](LICENSE) and preserve third-party notices.
 
-The [synthetic system API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) exercises bounded memory, handles and in-memory resource operations through a recompiled guest.
+The synthetic system API bridge passed on the base iPhone 17 with checksum 394, ten imports and zero live allocations or handles. The guest SSD diagnostic now uses a Windows-recompiled PE to request bounded reads from a test file selected on the external SSD. The file path has passed the Windows differential and awaits CI and iPhone results. [System API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) · [Guest SSD test instructions](docs/GUEST_FILE_IO.md)
 
 MetalCity aims to become a reusable Xbox Series X|S compatibility runtime. It initially targets newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary development and testing device. Future development may extend support to additional iPhones and Apple Silicon Macs through a shared Metal-based runtime.
 

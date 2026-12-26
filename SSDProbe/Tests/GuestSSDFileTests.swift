@@ -1,0 +1,75 @@
+import Foundation
+import XCTest
+
+final class GuestSSDFileTests: XCTestCase {
+    func testReadOnlyFileAndChangeDetection() throws {
+        try withDirectory { directory, backend in
+            let path = directory.appendingPathComponent("metalcity-ssd-test.bin")
+            try Data([11, 23, 37, 41]).write(to: path)
+            var size: UInt64 = 0
+            XCTAssertEqual(metalcity_ssd_file_open(&backend, &size), 0)
+            XCTAssertEqual(size, 4)
+            var bytes = [UInt8](repeating: 0, count: 8)
+            var count: UInt32 = 0
+            XCTAssertEqual(metalcity_ssd_file_read(&backend, 2, &bytes, 8, &count), 0)
+            XCTAssertEqual(count, 2)
+            XCTAssertEqual(Array(bytes.prefix(2)), [37, 41])
+            XCTAssertEqual(metalcity_ssd_file_read(&backend, 20, &bytes, 8, &count), 0)
+            XCTAssertEqual(count, 0)
+            XCTAssertEqual(metalcity_ssd_file_validate(&backend), 0)
+            try FileManager.default.moveItem(at: path, to: directory.appendingPathComponent("old"))
+            try Data([11, 23, 37, 41]).write(to: path)
+            XCTAssertEqual(metalcity_ssd_file_validate(&backend), 10)
+            XCTAssertEqual(metalcity_ssd_file_close(&backend), 0)
+            XCTAssertEqual(backend.file, -1)
+        }
+    }
+
+    func testMissingAndSymlinkAreRejected() throws {
+        try withDirectory { directory, backend in
+            var size: UInt64 = 0
+            XCTAssertEqual(metalcity_ssd_file_open(&backend, &size), 5)
+            let target = directory.appendingPathComponent("other")
+            try Data([1]).write(to: target)
+            try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("metalcity-ssd-test.bin"),
+                                                       withDestinationURL: target)
+            XCTAssertEqual(metalcity_ssd_file_open(&backend, &size), 9)
+            XCTAssertEqual(backend.file, -1)
+        }
+    }
+
+    func testReadAboveFourGiB() throws {
+        try withDirectory { directory, backend in
+            let path = directory.appendingPathComponent("metalcity-ssd-test.bin")
+            try Data().write(to: path)
+            let writer = try FileHandle(forWritingTo: path)
+            defer { try? writer.close() }
+            let offset = (UInt64(1) << 32) + 17
+            try writer.seek(toOffset: offset)
+            try writer.write(contentsOf: Data([31, 57, 91]))
+            var size: UInt64 = 0
+            XCTAssertEqual(metalcity_ssd_file_open(&backend, &size), 0)
+            XCTAssertEqual(size, offset + 3)
+            var bytes = [UInt8](repeating: 0, count: 4)
+            var count: UInt32 = 0
+            XCTAssertEqual(metalcity_ssd_file_read(&backend, offset, &bytes, 4, &count), 0)
+            XCTAssertEqual(count, 3)
+            XCTAssertEqual(bytes, [31, 57, 91, 0])
+            XCTAssertEqual(metalcity_ssd_file_read(&backend, .max, &bytes, 1, &count), 12)
+        }
+    }
+
+    private func withDirectory(_ body: (URL, inout MetalCitySSDFile) throws -> Void) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var backend = MetalCitySSDFile()
+        let status = directory.withUnsafeFileSystemRepresentation { path in
+            path.map { metalcity_ssd_directory_open(&backend, $0) } ?? 9
+        }
+        XCTAssertEqual(status, 0)
+        guard status == 0 else { return }
+        defer { metalcity_ssd_directory_close(&backend) }
+        try body(directory, &backend)
+    }
+}

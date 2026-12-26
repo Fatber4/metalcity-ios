@@ -2,7 +2,7 @@
 
 ## Goal
 
-The [synthetic system API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) provides bounded guest allocations, generation-tagged handles and in-memory resource operations through a typed Win64 import. Windows compared the translated guest with native x86-64 execution. CI and signed iPhone verification remain pending for this bridge.
+The synthetic system API bridge passed on the base iPhone 17 with ten calls, checksum 394, complete cleanup and 11/11 host rejection checks. Its guest arena and handle table now support a separate file diagnostic that accepts 64-bit offsets and reads a synthetic test file from the selected external location. Windows verified native and lifted guest results with bounded caching. Physical guest SSD results remain pending. [System API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) · [Guest file I/O](docs/GUEST_FILE_IO.md)
 
 The current direction is a reusable Xbox Series X|S compatibility runtime targeting newer iPhones with at least 8 GB of physical RAM. A generic IPA will be distributed through GitHub Releases. A Windows toolkit will prepare game-specific IPAs locally from user-owned files. Original assets stay on an external SSD, with on-device shader translation and an internal shader cache. Signed ARM64 modules will execute without JIT.
 

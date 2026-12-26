@@ -1,5 +1,7 @@
 # BareMetalVI AOT fixture on iOS
 
+The guest SSD fixture uses the same pinned recompiler and checked import dispatch to run a separate PE with a typed file import. It preserves ABI v1, v2 and v3 and ships as a separate unsigned framework for local packaging. [Guest file I/O ABI and acceptance test](GUEST_FILE_IO.md)
+
 ## Status
 
 **WINDOWS VERIFIED** — On Windows x64, LLVM 21.1.8 built a real AMD64 PE32+ DLL from the checked-in assembly. BareMetalVI lifted both discovered functions with zero stubs. The emitted C compiled into a 49,848-byte iOS 17 ARM64 Mach-O dylib. On Windows, 134 cases matched across the original x86-64 PE, a Windows build of the same lifted C, and an independent arithmetic reference. The lifter rejected malformed PE input and explicitly rejected `RDMSR`.

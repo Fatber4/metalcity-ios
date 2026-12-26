@@ -13,6 +13,11 @@ on:
       - ".github/workflows/windows-ios-toolchain.yml"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      guest_ssd_only:
+        description: Run only the guest SSD simulator tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,21 +31,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test Mach-O validation and local IPA packaging with synthetic inputs
-        run: python3 -m unittest discover -s tools/windows -v 2>&1 | tee windows-ios-toolchain.log
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s tools/windows -v 2>&1 | tee windows-ios-toolchain.log
       - name: Build linked shader compiler
         uses: ./.github/actions/build-ios-shader-compiler
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Build and test generic app
         working-directory: SSDProbe
+        env:
+          GUEST_SSD_ONLY: ${{ inputs.guest_ssd_only }}
         run: |
+          set -o pipefail
           xcodebuild -version | tee -a ../windows-ios-toolchain.log
           xcodegen generate
           device_id="$(xcrun simctl list devices available | awk -F '[()]' '!found && /iPhone/ {print $2; found = 1}')"
           test -n "$device_id"
+          test_args=()
+          if [[ "$GUEST_SSD_ONLY" == true ]]; then
+            test_args+=(-only-testing:ShaderSubsystemTests/GuestSSDFileTests)
+          fi
           xcodebuild test -project SSDProbe.xcodeproj -scheme SSDProbe \
             -destination "platform=iOS Simulator,id=$device_id" -derivedDataPath build \
             -resultBundlePath build/WindowsToolchainTests.xcresult CODE_SIGNING_ALLOWED=NO \
+            "${test_args[@]}" \
             2>&1 | tee -a ../windows-ios-toolchain.log
           xcodebuild build -project SSDProbe.xcodeproj -scheme SSDProbe \
             -configuration Release -sdk iphoneos -arch arm64 -derivedDataPath build CODE_SIGNING_ALLOWED=NO \

@@ -33,6 +33,9 @@ struct ContentView: View {
     @State private var isRunningAOTMultiModule = false
     @State private var systemAPIReport = "Not run yet"
     @State private var isRunningSystemAPI = false
+    @State private var pickingGuestSSD = false
+    @State private var guestSSDTask: Task<[String], Never>?
+    @State private var guestSSDReport = "Not run yet"
     @State private var metalShaderSummary = "Not run yet"
     @State private var isRunningMetalShaderProbe = false
     @State private var shaderLabSummary = "Not run yet"
@@ -87,7 +90,26 @@ struct ContentView: View {
                         Button("5-minute mixed test") { beginTest(streamSeconds: 300, mixedMemory: true) }
                             .buttonStyle(.bordered)
                     }
-                    .disabled(isReading)
+                    .disabled(isReading || guestSSDTask != nil || showingFolderPicker)
+                }
+
+                Section("Guest SSD I/O") {
+                    Button("Run guest SSD I/O test") {
+                        guestSSDReport = "Select the external SSD folder containing metalcity-ssd-test.bin."
+                        pickingGuestSSD = true
+                        showingFolderPicker = true
+                        log("Guest SSD test requested")
+                    }
+                    .disabled(isReading || guestSSDTask != nil || showingFolderPicker)
+                    if let guestSSDTask {
+                        Button("Cancel guest SSD I/O test") {
+                            guestSSDTask.cancel()
+                            guestSSDReport = "Cancellation requested. Waiting for the current I/O operation to return."
+                        }
+                    }
+                    Text(guestSSDReport)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
                 }
 
                 Section("ARM64 AOT execution probe") {
@@ -317,15 +339,24 @@ struct ContentView: View {
                         log("Picker returned folder URL: \(folderURL.lastPathComponent)")
                         showingFolderPicker = false
                         selectedName = folderURL.lastPathComponent
+                        if pickingGuestSSD {
+                            pickingGuestSSD = false
+                            runGuestSSD(folderURL)
+                            return
+                        }
                         status = "Folder selected. Finding a readable file…"
                         bytesRead = 0
                         readRate = "—"
-            randomReadSummary = "Not run yet"
+                        randomReadSummary = "Not run yet"
                         Task { await probe(folderURL, streamSeconds: selectedStreamDuration, mixedMemory: selectedMixedMemoryTest) }
                     },
                     onCancel: {
                         log("Picker cancellation callback received")
                         showingFolderPicker = false
+                        if pickingGuestSSD {
+                            pickingGuestSSD = false
+                            guestSSDReport = "Guest SSD I/O: NOT RUN, folder selection cancelled."
+                        }
                         status = "Folder selection cancelled."
                     },
                     onLog: { message in log(message) }
@@ -350,6 +381,18 @@ struct ContentView: View {
         debugLines.append(line)
         if debugLines.count > 80 { debugLines.removeFirst(debugLines.count - 80) }
         UserDefaults.standard.set(debugLines, forKey: "SSDProbe.debugLines")
+    }
+
+    private func runGuestSSD(_ folder: URL) {
+        guestSSDReport = "Running guest SSD I/O…"
+        let worker = Task.detached(priority: .userInitiated) { GuestSSDDiagnostic.run(folder: folder) }
+        guestSSDTask = worker
+        Task {
+            let report = await worker.value
+            guestSSDReport = report.joined(separator: "\n")
+            for line in report { log("Guest SSD: \(line)") }
+            guestSSDTask = nil
+        }
     }
 
     private func runAOTExecutionProbe() {
@@ -1011,6 +1054,7 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
             pickerIsPresented = false
             wantsPicker = false
             onLog?("System document picker dismissed")
+            coordinator?.cancel()
         }
     }
 
@@ -1051,6 +1095,10 @@ private struct ExternalFolderPicker: UIViewControllerRepresentable {
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
             log("Delegate documentPickerWasCancelled called")
+            cancel()
+        }
+
+        func cancel() {
             onCancel()
         }
     }
