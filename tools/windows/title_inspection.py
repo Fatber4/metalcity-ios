@@ -145,9 +145,31 @@ def prepare(pe_path, previous, output, upstream, llvm):
         manifest["identity"] = identity
         reference_base = 0x100000000 if preferred != 0x100000000 else 0x200000000
         (output / "private-inspection.json").write_text(json.dumps({
-            "imports": [dict(row, bindingStatus=reason,
-                             signature="void *(void *, const void *, size_t)" if kind else None)
-                        for row, reason, kind in zip(bindings, support, kinds)],
+            "schemaVersion": 2,
+            "identity": identity,
+            "peSHA256": prior["inputSHA256"],
+            "deviceBindingStatus": "not run",
+            "importCounts": {
+                "discovered": len(slots),
+                "classified": len(support),
+                "supported": sum(kinds),
+                "bound": None,
+                "unresolved": len(slots) - sum(kinds),
+                "unverifiedAliases": support.count("Xbox API-set mapping unverified"),
+                "unverifiedSignatures": len(slots) - sum(kinds),
+                "invalidSlots": 0,
+                "bindingFailures": None,
+            },
+            "imports": [dict(
+                row, bindingStatus=reason, provider="MetalCity title_copy_import" if kind else None,
+                importKind="function" if kind else "unverified",
+                callingConvention="Win64" if kind else None,
+                signature="void *(void *, const void *, size_t)" if kind else None,
+                signatureEvidence="https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memcpy-wmemcpy" if kind else None,
+                guestMemory="readable source and writable nonexecutable destination in the image" if kind else None,
+                runtimeState="registered image and RT_MULTI token registry" if kind else None,
+                remainingBlocker=None if kind else reason,
+            ) for row, reason, kind in zip(bindings, support, kinds)],
             "sections": current["sections"], "exports": current["exports"],
             "preferredBase": preferred, "referenceBase": reference_base,
             "relocations": [dict(slotRVA=slot, original=preferred + target, referenceRelocated=reference_base + target)

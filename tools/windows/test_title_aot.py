@@ -75,6 +75,52 @@ class AnalysisTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("METALCITY_TEST_TITLE_AOT") == "1", "requires the pinned AOT build job")
 class PinnedToolchainTests(unittest.TestCase):
+    def test_prepares_typed_and_unresolved_imports_in_same_synthetic_pe(self):
+        upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
+        target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
+        llvm = Path(os.environ["METALCITY_LLVM_BIN"]).resolve()
+        compiler = aot.prepare_recompiler(upstream, target)
+        clang = ios.find_tool("clang", llvm)
+        linker = ios.find_tool("lld-link", llvm)
+        root = aot.ROOT / "build/title-inspection"
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            parent = Path(directory)
+            guest = parent / "guest.exe"
+            obj = parent / "guest.obj"
+            definition = parent / "provider.def"
+            library = parent / "provider.lib"
+            definition.write_text("LIBRARY VCRUNTIME140.dll\nEXPORTS\n memcpy\n synthetic_unknown\n", encoding="ascii")
+            ios.run_tool([linker, "/lib", "/machine:x64", f"/def:{definition}", f"/out:{library}"])
+            ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
+                          ios.FIXTURES / "title_binding_guest.s", "-o", obj])
+            ios.run_tool([linker, "/nodefaultlib", "/timestamp:0", "/entry:binding_run",
+                          "/subsystem:console", "/export:binding_run", f"/out:{guest}", obj, library])
+            module = inspect_module(guest, guest.name)
+            resolver = ImportResolver([module])
+            bindings = [dict(row, resolution=resolver.resolve(row["module"], row["function"]))
+                        for row in module["imports"]]
+            prior = parent / "prior"
+            prior.mkdir()
+            experiment = Experiment(prior, 60)
+            digest = aot.digest(guest)
+            experiment.report.update(inputSHA256=digest, compilerSHA256=aot.digest(compiler),
+                                     selected=dict(tls=module["tls"], exceptionBytes=module["exceptionDirectoryBytes"],
+                                                   relocations=module["relocations"], importSlots=2), imports=bindings)
+            self.assertTrue(run(experiment, guest, dict(path=guest.name, sha256=digest), compiler, upstream, llvm, None),
+                            experiment.report)
+            output = parent / "prepared"
+            title_inspection.prepare(guest, prior, output, upstream, llvm)
+            report = json.loads((output / "private-inspection.json").read_text())
+            self.assertEqual(report["schemaVersion"], 2)
+            counts = report["importCounts"]
+            self.assertEqual((counts["discovered"], counts["classified"], counts["supported"], counts["unresolved"]),
+                             (2, 2, 1, 1))
+            self.assertIsNone(counts["bound"])
+            rows = {row["function"]: row for row in report["imports"]}
+            self.assertEqual(rows["memcpy"]["provider"], "MetalCity title_copy_import")
+            self.assertIsNotNone(rows["synthetic_unknown"]["remainingBlocker"])
+
     def test_controlled_inspection_rebuilds_synthetic_pe_and_rejects_bad_metadata(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
         target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()

@@ -56,6 +56,8 @@ The local build found 17 DIR64 fixups, 60 discovered functions, five code export
 
 ABI 1 is **DEVICE VERIFIED** on iPhone 17. The inspection returned status 0, one registered image, 17 verified relocations, 22 inspected imports, zero bindings, 60 mapped functions and zero live allocations. Footprint was 26.6 MB before and 27.3 MB after, sampled headroom was 3.27 GB and the diagnostic took 30.699 ms.
 
+That result applies to the reported ABI 1 build from the controlled-loading milestone (`8669872`). The latest repeat and ABI 2 device verification are pending. To repeat ABI 1 independently, use the previously prepared ABI 1 IPA and run **Inspect prepared title module**. The ABI 2 button reports registration, relocation, import inspection and function mapping in the same run as binding, so one ABI 2 IPA can repeat those checks and add binding coverage for its own build.
+
 ## Typed import verification
 
 ABI 2 uses the pinned BareMetalVI-iOS RT_MULTI registry in `rt_host.c`. Lifted indirect imports read an IAT value and call `rt_dispatch`. The diagnostic uses `rt_import_bind` to obtain a dispatch token, checks the token against `rt_import_name` and the registry entry, then drops the registry entries and disposable image at teardown. The IAT holds a token rather than an ARM64 callback address.
@@ -63,6 +65,8 @@ ABI 2 uses the pinned BareMetalVI-iOS RT_MULTI registry in `rt_host.c`. Lifted i
 The first adapter implements the named Windows CRT memory-copy signature for nonoverlapping ranges within the registered image. Its Win64 inputs are RCX, RDX and R8, and it returns the destination in RAX. The destination must be writable and nonexecutable, and the source must be readable. Out-of-policy ranges return zero. Guest stacks and heaps need separate validation before execution. [Microsoft CRT reference](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memcpy-wmemcpy) · [Win64 calling convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention) · [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
 
 BareMetalVI and VIvid are architectural references. Larp's public repository was available for review. The requested xcl source URL was inaccessible during review. The adapter uses the existing pinned host and project-owned code, with upstream attribution retained. Local exports require a registered provider with a verified ABI. Ordinals and forwarded exports stay unresolved in this diagnostic. The private report lists each slot and its binding eligibility.
+
+The version 2 private report records the original PE digest, preparation identity, per-slot evidence and planned eligibility. Its bound and binding-failure fields remain unknown until the device runs. The synthetic Windows AOT test builds an ARM64 inspection framework from a project-owned PE with one supported named import and one unresolved named import. The test checks the report and preparation path. Handler execution, registry verification and teardown are separate runtime checks.
 
 After the feature is published, manually dispatch **Windows iOS Toolchain Support** on the feature branch with default inputs. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. Save it as `build/MetalCity-generic-unsigned.ipa`. Use the same compiler cache as the prior AOT run and an x64 Visual Studio Developer PowerShell.
 
