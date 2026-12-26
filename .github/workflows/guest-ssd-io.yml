@@ -81,4 +81,5 @@ jobs:
             build/windows-xbox-clock/xbox-clock-manifest.json
             build/windows-xbox-clock/xbox-clock-pe.txt
             build/windows-xbox-clock/xbox-clock-macho.txt
+            build/windows-xbox-clock/metalcity_xbox_clock.dylib
           if-no-files-found: warn
