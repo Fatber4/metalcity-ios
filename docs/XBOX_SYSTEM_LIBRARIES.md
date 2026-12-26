@@ -45,6 +45,8 @@ The pinned BareMetalVI-iOS host supplies the thread context and image registry u
 
 The [next system services batch](REAL_TITLE_COMPATIBILITY.md#shared-system-services) adapts the upstream synchronized list implementation and bounded narrow string copy. All three list operations share the same header layout and lock. Guest CRT errno, invalid-parameter callbacks and native access to the HLE list header remain unsupported.
 
+The [runtime binding report](REAL_TITLE_COMPATIBILITY.md#runtime-binding-report) adds queries of registered DLLs and direct exports, immutable Win64 function-table lookup, the guest CPU feature policy, and bounded CRT initializer tables. Module loading and unload, FLS teardown, critical-section ownership and guest exception dispatch remain separate runtime work.
+
 ## Changed files
 
 - Created `tools/windows/aot_xbox_clock.py`, `tools/windows/test_aot_xbox_clock.py`, `tools/windows/fixtures/xbox_clock.s`, `tools/windows/fixtures/xbox_clock_bridge.c`, `SSDProbe/Sources/XboxClockABI.h`, `SSDProbe/Sources/XboxClockDiagnostic.swift` and this guide.

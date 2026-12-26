@@ -23,6 +23,7 @@ INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
 EXPORTS = (b"_metalcity_verify_title_imports_v2",)
 MULTI_EXPORT = b"_metalcity_verify_title_dependency_v1"
 PAIR_DETAILS_EXPORT = b"_metalcity_verify_title_dependency_v2"
+RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
 
 MS_API = "https://learn.microsoft.com/en-us/windows/win32/api/"
 POSIX = "crates/baremetal-hle/src/host_posix"
@@ -64,7 +65,21 @@ BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strncmp"] = (
     CRT_API + "strncmp-wcsncmp-mbsncmp-mbsncmp-l", "checked unsigned-byte reads to NUL, count or diagnostic limit",
     f"{POSIX}/ucrt/string.rs::strncmp",
 )
-CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S"}
+CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S", "ONEXIT_INIT", "INITTERM", "INITTERM_E"}
+for symbol, kind, signature in (
+    ("_initterm", "INITTERM", "void (_PVFV *, _PVFV *)"),
+    ("_initterm_e", "INITTERM_E", "int (_PIFV *, _PIFV *)"),
+):
+    BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", symbol] = (
+        kind, f"title{symbol}_import", signature, CRT_API + "initterm-initterm-e",
+        "readable checked callback table and RT_MULTI guest stack",
+        f"{POSIX}/ucrt/runtime.rs::{symbol}",
+    )
+BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", "_initialize_onexit_table"] = (
+    "ONEXIT_INIT", "title_onexit_init_import", "int (_onexit_table_t *)",
+    CRT_API.rstrip("/").removesuffix("/reference") + "/execute-onexit-table-initialize-onexit-table-register-onexit-function",
+    "checked writable Win64 on-exit table", f"{POSIX}/ucrt/runtime.rs::_initialize_onexit_table",
+)
 BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strcpy_s"] = (
     "STRCPY_S", "title_strcpy_s_import", "errno_t (char *, size_t, const char *)",
     CRT_API + "strcpy-s-wcscpy-s-mbscpy-s-mbscpy-s-l", "checked narrow source and owned writable destination",
@@ -80,7 +95,30 @@ for symbol, kind, handler, signature in (
         kind, f"title_slist_{handler}_import", signature, MS_API + f"interlockedapi/nf-interlockedapi-{symbol.lower()}",
         "16-byte aligned guest list header and entries, shared lock", f"{POSIX}/system.rs::{symbol}",
     )
-HLE_KINDS = {"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER"} | SLIST_KINDS
+MODULE_KINDS = {"MODULE_HANDLE_A", "MODULE_HANDLE_W", "MODULE_FILENAME", "PROC_ADDRESS"}
+for symbol, kind, handler, signature in (
+    ("GetModuleHandleA", "MODULE_HANDLE_A", "module_handle_a", "HMODULE (LPCSTR)"),
+    ("GetModuleHandleW", "MODULE_HANDLE_W", "module_handle_w", "HMODULE (LPCWSTR)"),
+    ("GetModuleFileNameW", "MODULE_FILENAME", "module_filename", "DWORD (HMODULE, LPWSTR, DWORD)"),
+    ("GetProcAddress", "PROC_ADDRESS", "proc_address", "FARPROC (HMODULE, LPCSTR)"),
+):
+    BINDINGS["api-ms-win-core-libraryloader-l1-2-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, MS_API + f"libloaderapi/nf-libloaderapi-{symbol.lower()}",
+        "registered guest DLLs, checked names and live export mappings",
+        f"crates/baremetal-hle/src/modules/kernel.rs::{symbol}",
+    )
+HLE_KINDS = ({"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER",
+              "LOOKUP_FUNCTION", "PROCESSOR_FEATURE"} | SLIST_KINDS | MODULE_KINDS)
+BINDINGS["api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlLookupFunctionEntry"] = (
+    "LOOKUP_FUNCTION", "title_lookup_function_import", "PRUNTIME_FUNCTION (DWORD64, DWORD64 *, PUNWIND_HISTORY_TABLE)",
+    MS_API + "winnt/nf-winnt-rtllookupfunctionentry", "immutable AMD64 exception table of a registered guest image",
+    f"{POSIX}/unwinding.rs::rtl_lookup_function_entry",
+)
+BINDINGS["api-ms-win-core-processthreads-l1-1-1.dll", "IsProcessorFeaturePresent"] = (
+    "PROCESSOR_FEATURE", "title_processor_feature_import", "BOOL (DWORD)",
+    MS_API + "processthreadsapi/nf-processthreadsapi-isprocessorfeaturepresent", "pinned guest CPU feature policy",
+    f"{POSIX}/system.rs::IsProcessorFeaturePresent",
+)
 for contract, symbol, kind, handler, signature, doc, policy, source in (
     ("processthreads-l1-1-0", "GetCurrentThreadId", "THREAD_ID", "thread_id", "DWORD (void)",
      "processthreadsapi/nf-processthreadsapi-getcurrentthreadid", "active guest TEB", ".rs"),
@@ -139,6 +177,10 @@ def audit_import(row):
             result.update(executionLimit="matching HLE list operations only, no native or inline header access")
         if kind == "STRCPY_S":
             result.update(executionLimit="guest CRT errno and invalid-parameter callbacks pending")
+        if kind in MODULE_KINDS:
+            result.update(executionLimit="prepared ASCII DLL names and direct exports, no guest EXE or host loading")
+        if kind in ("INITTERM", "INITTERM_E"):
+            result.update(executionLimit="bounded callback table and live registered lifted targets only; disabled by the real inspection entry point")
     else:
         module, symbol = row["module"].lower(), row["function"]
         if module.startswith("api-ms-win-core-libraryloader-"):
@@ -303,11 +345,38 @@ def plan_metadata(data, current, prior, functions):
     return preferred, image, sections, fixups, slots, exports
 
 
-def image_header(label, plan, functions, bindings, targets):
+def image_header(label, plan, functions, bindings, targets, module_name, metadata):
     preferred, image, sections, fixups, slots, exports = plan
 
     def array(ctype, name, rows):
         return f"static const {ctype} {label}_{name}[] = {{ {', '.join(rows) or '0'} }};\n"
+
+    def c_string(name):
+        return '"' + "".join(f"\\{byte:03o}" for byte in name.encode("ascii")) + '"'
+
+    named_exports = []
+    for row in metadata["exports"]:
+        if row["forwarded"]:
+            continue
+        # A PE export can have multiple names or be reachable only by ordinal.
+        for name in row["names"] or [None]:
+            if name is None or name.isascii():
+                literal = "NULL" if name is None else c_string(name)
+                named_exports.append(f"{{{literal},{row['ordinal']}u,{row['rva']}u}}")
+
+    table_rva = metadata["exceptionDirectoryRVA"]
+    table_bytes = metadata["exceptionDirectoryBytes"]
+    if table_rva or table_bytes:
+        if (table_rva % 4 or not table_rva or not table_bytes or table_bytes % 12 or
+                not any(start <= table_rva and table_rva + table_bytes <= start + size and
+                        flags & 0x40000000 and not flags & 0xa0000000 for start, size, flags in sections)):
+            raise ValueError("Invalid AMD64 exception table range")
+        previous_end = 0
+        for offset in range(table_rva, table_rva + table_bytes, 12):
+            begin, end, unwind = struct.unpack_from("<III", image, offset)
+            if not previous_end <= begin < end <= len(image) or not 0 < unwind < len(image):
+                raise ValueError("Invalid or overlapping AMD64 runtime function entry")
+            previous_end = end
 
     kinds = ["TITLE_IMPORT_" + (binding[0] if binding else "UNSUPPORTED") for binding in bindings]
     return (
@@ -320,11 +389,13 @@ def image_header(label, plan, functions, bindings, targets):
                                        for slot, kind, target in zip(slots, kinds, targets)]) +
         array("u32", "functions", list(map(str, functions))) +
         array("u32", "exports", list(map(str, exports))) +
+        array("TitleNamedExport", "named_exports", named_exports) +
         f"static const TitleImage {label}_image = {{\n"
         f"    &{label}_rt_unit, {label}_bytes, sizeof {label}_bytes, {preferred}ull,\n"
         f"    {label}_sections, {len(sections)}, {label}_fixups, {len(fixups)},\n"
         f"    {label}_imports, {len(slots)}, {label}_functions, {len(functions)}, "
-        f"{label}_exports, {len(exports)}\n}};\n"
+        f"{label}_exports, {len(exports)}, {c_string(module_name)}, "
+        f"{label}_named_exports, {len(named_exports)}, {table_rva}u, {table_bytes // 12}u\n}};\n"
     )
 
 
@@ -399,6 +470,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         dependency_audit = None
         if dependency:
             dep_pe, dep_previous = dependency
+            if dep_pe.name.lower() == pe_path.name.lower():
+                raise ValueError("Prepared DLLs must have distinct guest names")
             dep_prior, _ = previous_build(dep_previous)
             if dep_prior["compilerSHA256"] != compiler_hash or dep_prior["inputSHA256"] == prior["inputSHA256"]:
                 raise ValueError("Dependency must be a distinct PE lifted by the same pinned compiler")
@@ -432,7 +505,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                                           liftedSourceSHA256={path.name: aot.digest(path) for path in sources})
             manifest.update(pairDetailsVersion=2, crossBindings=sum(target != 0 for target in targets))
             dependency_header = image_header("dependency", dep_plan, dep_functions, dep_providers,
-                                             [0] * len(dep_bindings))
+                                             [0] * len(dep_bindings), dep_pe.name, dep_meta)
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
         manifest["importsSupported"] = supported
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -442,6 +515,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                         adapterSHA256=aot.digest(ios.FIXTURES / "title_inspection.c"),
                         dispatchValidationSHA256=aot.digest(ios.FIXTURES / "title_dispatch_validation.h"),
                         systemImportsSHA256=aot.digest(ios.FIXTURES / "title_system_imports.h"),
+                        moduleImportsSHA256=aot.digest(ios.FIXTURES / "title_module_imports.h"),
+                        initializerImportsSHA256=aot.digest(ios.FIXTURES / "title_initializer_imports.h"),
                         liftedSourceSHA256={path.name: aot.digest(path) for path in sorted(scratch.glob("*.c"))})
         identity = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         manifest["identity"] = identity
@@ -480,13 +555,15 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         }, indent=2), encoding="utf-8")
 
         header = f'static const char title_identity[] = "{identity}";\n'
-        header += image_header("primary", plan, functions, planned, targets)
+        header += image_header("primary", plan, functions, planned, targets, pe_path.name, current)
         header += f"#define TITLE_HAS_DEPENDENCY {int(bool(dependency))}\n" + dependency_header
         # Upstream emits primary names unprefixed.
         header = "#define primary_rt_unit rt_unit\n" + header
         (scratch / "title_image.h").write_text(header, encoding="utf-8")
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleInspectionABI.h", scratch / "TitleInspectionABI.h")
         shutil.copyfile(ios.FIXTURES / "title_system_imports.h", scratch / "title_system_imports.h")
+        shutil.copyfile(ios.FIXTURES / "title_module_imports.h", scratch / "title_module_imports.h")
+        shutil.copyfile(ios.FIXTURES / "title_initializer_imports.h", scratch / "title_initializer_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_dispatch_validation.h", scratch / "title_dispatch_validation.h")
         with (scratch / "rt_host.c").open("ab") as stream:
             stream.write(b"\n" + (ios.FIXTURES / "title_inspection.c").read_bytes())
@@ -506,7 +583,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
-def package(generic, build, output, *, require_pair_diagnostics=False):
+def package(generic, build, output, *, require_pair_diagnostics=False, require_runtime_report=False):
     if not output.is_relative_to((aot.ROOT / "build/title-inspection").resolve()):
         raise ValueError("Keep the private IPA under build/title-inspection")
     manifest = json.loads((build / "manifest.json").read_text(encoding="utf-8"))
@@ -518,13 +595,14 @@ def package(generic, build, output, *, require_pair_diagnostics=False):
     exports = EXPORTS + (MULTI_EXPORT,) if "dependency" in manifest else EXPORTS
     if manifest.get("pairDetailsVersion") == 2:
         exports += (PAIR_DETAILS_EXPORT,)
-    if require_pair_diagnostics and PAIR_DETAILS_EXPORT not in exports:
+    if (require_pair_diagnostics or require_runtime_report) and PAIR_DETAILS_EXPORT not in exports:
         raise ValueError("Prepare a paired framework with the detailed dependency interface")
     ios.inspect_macho(ios.read_library(library), expected_install_name=INSTALL_NAME,
                       required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
-                       required_app_marker=(PAIR_DETAILS_EXPORT if require_pair_diagnostics else EXPORTS[0])[1:])
+                       required_app_marker=(RUNTIME_REPORT_MARKER if require_runtime_report else
+                                            (PAIR_DETAILS_EXPORT if require_pair_diagnostics else EXPORTS[0])[1:]))
 
 
 def main():
@@ -541,6 +619,8 @@ def main():
         packager.add_argument(name, type=Path)
     packager.add_argument("--require-pair-diagnostics", action="store_true",
                           help="require the newer generic app that reports both images")
+    packager.add_argument("--require-runtime-report", action="store_true",
+                          help="require the generic app with the consolidated runtime binding report")
     inventory = sub.add_parser("inventory", help="classify missing imports from a private inspection report")
     inventory.add_argument("baseline", type=Path)
     inventory.add_argument("output", type=Path)
@@ -552,7 +632,8 @@ def main():
                     args.llvm_bin, tuple(path.resolve() for path in args.dependency) if args.dependency else None)
         elif args.command == "package":
             print(json.dumps(package(args.generic, args.build, args.output.resolve(),
-                                     require_pair_diagnostics=args.require_pair_diagnostics), indent=2))
+                                     require_pair_diagnostics=args.require_pair_diagnostics,
+                                     require_runtime_report=args.require_runtime_report), indent=2))
         else:
             root = (aot.ROOT / "build/title-inspection").resolve()
             output = args.output.resolve()

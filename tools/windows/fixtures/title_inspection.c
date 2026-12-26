@@ -10,7 +10,20 @@ extern int getpid(void);
 typedef struct { u32 rva, size, flags; } TitleSection;
 typedef struct { u32 slot, target; } TitleFixup;
 typedef struct { u32 slot, kind, dependencyRVA; } TitleImport;
-typedef struct {
+typedef struct TitleImage TitleImage;
+#define TITLE_MODULE_SERVICES
+
+static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden);
+static u8 *title_active_teb(const Cpu *cpu);
+static u64 title_registered_pc_base(u64 pc);
+static u64 title_monotonic_ns(void);
+static u64 title_realtime_ns(void);
+static u32 title_process_id(void);
+static void *title_host_allocate(u32 bytes);
+static void title_host_release(void *pointer);
+#include "title_system_imports.h"
+
+struct TitleImage {
     const RtUnit *unit;
     const u8 *bytes;
     u64 size, preferred;
@@ -24,7 +37,11 @@ typedef struct {
     unsigned functionCount;
     const u32 *exports;
     unsigned exportCount;
-} TitleImage;
+    const char *name;
+    const TitleNamedExport *namedExports;
+    unsigned namedExportCount;
+    u32 runtimeTableRVA, runtimeTableCount;
+};
 
 static u8 busy;
 static u64 uptime(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
@@ -39,7 +56,6 @@ static u32 title_process_id(void) { return (u32)getpid(); }
 static void *title_host_allocate(u32 bytes) { return malloc(bytes); }
 static void title_host_release(void *pointer) { free(pointer); }
 
-static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden);
 static u8 *title_session_teb;
 
 static u8 *title_active_teb(const Cpu *cpu) {
@@ -54,7 +70,6 @@ static u64 title_registered_pc_base(u64 pc) {
     return 0;
 }
 
-#include "title_system_imports.h"
 #include "title_image.h"
 
 static int in_section(const TitleImage *image, u64 rva, u32 width, u32 required, u32 forbidden) {
@@ -80,6 +95,60 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
     if (in_registered_image(&dependency_image, ptr, width, required, forbidden)) return 1;
 #endif
     return in_registered_image(&primary_image, ptr, width, required, forbidden);
+}
+
+static const TitleImage *title_image_at(unsigned index) {
+    if (index >= images_n()) return NULL;
+    if (index == 0) return &primary_image;
+#if TITLE_HAS_DEPENDENCY
+    if (index == 1) return &dependency_image;
+#endif
+    return NULL;
+}
+
+static int title_module_at(unsigned index, TitleModule *module) {
+    const TitleImage *image = title_image_at(index);
+    if (!image || images[index].base != *image->unit->img) return 0;
+    *module = (TitleModule){image->name, image->namedExports, image->namedExportCount,
+                            (u64)images[index].base, image->runtimeTableRVA, image->runtimeTableCount};
+    return 1;
+}
+
+static u64 title_export_address(const TitleModule *module, u32 rva) {
+    for (unsigned i = 0; i < images_n(); ++i) {
+        const TitleImage *image = title_image_at(i);
+        const RtImg *mapped = &images[i];
+        if (!image || (u64)mapped->base != module->base || mapped->base != *image->unit->img)
+            continue;
+        if (in_section(image, rva, 1, 0x20000000, 0x80000000)) {
+            const RtEntry *entry = lookup(mapped, rva);
+            return entry && !entry->pad ? module->base + rva : 0;
+        }
+        return in_section(image, rva, 1, 0x40000000, 0x20000000) ? module->base + rva : 0;
+    }
+    return 0;
+}
+
+static int title_callback_available(const Cpu *cpu, u64 address) {
+    if (!title_active_teb(cpu) || rt_cur != cpu || !tl_lo || !tl_hi ||
+        cpu->r[4] >= (u64)tl_hi || cpu->r[4] < (u64)tl_lo ||
+        cpu->r[4] - (u64)tl_lo < 0x1300u)
+        return 0;
+    u64 base = title_registered_pc_base(address);
+    if (!base) return 0;
+    for (unsigned i = 0; i < images_n(); ++i) {
+        if ((u64)images[i].base != base) continue;
+        u32 rva = (u32)(address - base);
+        const TitleImage *image = title_image_at(i);
+        if (!image || !in_section(image, rva, 1, 0x20000000, 0x80000000)) return 0;
+        const RtEntry *entry = lookup(&images[i], rva);
+        return entry && !entry->pad;
+    }
+    return 0;
+}
+
+static u32 title_call_initializer(u64 address) {
+    return (u32)rt_call_guest(address, NULL, 0, 0, NULL);
 }
 
 #include "title_dispatch_validation.h"
@@ -200,6 +269,26 @@ static int bind_imports(const TitleImage *image, const RtImg *dependency, MetalC
     return 1;
 }
 
+static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
+                              MetalCityTitleInspection *report, unsigned *verifiedTokens) {
+    const u8 *backing = *image->unit->img;
+    for (unsigned i = 0; i < image->importCount; ++i) {
+        const TitleImport *import = &image->imports[i];
+        u64 address = ld64(backing + import->slot);
+        if (import->dependencyRVA) {
+            if (address != dependency_address(dependency, import->dependencyRVA)) return 0;
+        } else if (import->kind != TITLE_IMPORT_UNSUPPORTED) {
+            unsigned index = *verifiedTokens;
+            if (index >= n_imps || address != (u64)(imp_area + (size_t)index * 16)) return 0;
+            const char *name = rt_import_name(address);
+            if (!name || strcmp(name, title_import_adapters[import->kind].name) ||
+                imps[index].raw != title_import_adapters[import->kind].handler) return 0;
+            ++*verifiedTokens;
+        } else if (address != ld64(image->bytes + import->slot)) return 0;
+    }
+    return report->supported == report->bound;
+}
+
 static void clear_registry(void) {
     title_heap_clear();
     for (unsigned i = 0; i < n_imps; ++i) {
@@ -262,6 +351,20 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
         !bind_imports(&primary_image, dependency_mapping, report, &details->primaryCrossBindings)) {
         ++report->invalidBindings;
         status = 6;
+        goto cleanup;
+    }
+    unsigned verifiedTokens = 0;
+#if TITLE_HAS_DEPENDENCY
+    if (!verify_bound_slots(&dependency_image, NULL, dependency, &verifiedTokens)) {
+        ++dependency->invalidBindings;
+        status = 7;
+        goto cleanup;
+    }
+#endif
+    if (!verify_bound_slots(&primary_image, dependency_mapping, report, &verifiedTokens) ||
+        verifiedTokens != n_imps) {
+        ++report->invalidBindings;
+        status = 8;
         goto cleanup;
     }
     report->unresolved -= report->bound;

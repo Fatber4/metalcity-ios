@@ -43,6 +43,10 @@ enum TitleInspectionDiagnostic {
 
     static func run() -> [String] {
         EmbeddedARM64Library.measure { lines in
+            lines.append("MetalCity runtime binding report v1")
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+            lines.append("App build \(version) (\(build))")
             var manifest: Manifest?
             EmbeddedARM64Library.withLibrary(
                 path: "Frameworks/MetalCityTitleInspection.framework/MetalCityTitleInspection",
@@ -73,6 +77,7 @@ enum TitleInspectionDiagnostic {
                     else { throw ManifestError.invalid }
                     manifest = value
                     log.append("Inspection manifest ABI \(value.abiVersion) PASS")
+                    log.append("Diagnostic build identity \(value.identity)")
                 }
             ) { handle, log in
                 guard let manifest else { return }
@@ -147,6 +152,11 @@ enum TitleInspectionDiagnostic {
                     let unresolved = UInt64(report.unresolved) + UInt64(dependencyReport.unresolved)
                     let invalid = UInt64(report.invalidBindings) + UInt64(dependencyReport.invalidBindings)
                     log.append("Combined imports \(bound)/\(total) bound, \(unresolved) unresolved, \(invalid) invalid")
+                    log.append("Combined binding duration \(report.bindingNs + dependencyReport.bindingNs) ns")
+                    let liveAllocations = UInt64(report.liveAllocations) + UInt64(dependencyReport.liveAllocations)
+                    let liveHandles = UInt64(report.liveHandles) + UInt64(dependencyReport.liveHandles)
+                    let cleanupOK = status == 0 && liveAllocations == 0 && liveHandles == 0
+                    log.append("Combined cleanup \(cleanupOK ? "PASS" : "FAIL"), \(liveAllocations) live runtime allocations and \(liveHandles) live guest handles")
                     if manifest.pairDetailsVersion == 2 {
                         let crossOK = status == 0 && details.primaryGuestBase != 0 && details.dependencyGuestBase != 0 &&
                             details.primaryCrossBindings == manifest.crossBindings &&

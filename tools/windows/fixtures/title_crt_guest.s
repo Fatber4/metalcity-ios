@@ -100,6 +100,18 @@ title_crt_guest:
         callq   *__imp_InterlockedFlushSList(%rip)
         testq   %rax, %rax
         jne     free_both
+        xorps   %xmm0, %xmm0
+        movups  %xmm0, (%rbx)
+        movq    $0, 16(%rbx)
+        movq    %rbx, %rcx
+        callq   *__imp__initialize_onexit_table(%rip)
+        testl   %eax, %eax
+        jne     free_both
+        movq    (%rbx), %rax
+        cmpq    %rax, 8(%rbx)
+        jne     free_both
+        cmpq    %rax, 16(%rbx)
+        jne     free_both
         movq    %rsi, %rcx
         callq   *__imp_free(%rip)
         movq    %rbx, %rcx

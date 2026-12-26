@@ -125,6 +125,7 @@ class PinnedToolchainTests(unittest.TestCase):
 
             heap = import_lib("api-ms-win-crt-heap-l1-1-0.dll", ("malloc", "calloc", "free"))
             string = import_lib("api-ms-win-crt-string-l1-1-0.dll", ("strncmp", "strcpy_s"))
+            runtime = import_lib("api-ms-win-crt-runtime-l1-1-0.dll", ("_initialize_onexit_table",))
             interlocked = import_lib("api-ms-win-core-interlocked-l1-1-0.dll", (
                 "InitializeSListHead", "InterlockedPushEntrySList", "InterlockedFlushSList",
             ))
@@ -136,9 +137,9 @@ class PinnedToolchainTests(unittest.TestCase):
             ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                           ios.FIXTURES / "title_crt_guest.s", "-o", guest_obj])
             ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/export:title_crt_guest",
-                          f"/out:{native}", guest_obj, heap, string, threads, errors, rtl, interlocked])
+                          f"/out:{native}", guest_obj, heap, string, runtime, threads, errors, rtl, interlocked])
             metadata = inspect_module(native, native.name)
-            self.assertEqual(len(metadata["imports"]), 13)
+            self.assertEqual(len(metadata["imports"]), 14)
             self.assertTrue(all(title_inspection.binding_for(row) for row in metadata["imports"]))
             defines = {"TITLE_CRT_IMAGE_BYTES": metadata["imageSize"],
                        "TITLE_CRT_ENTRY": metadata["exports"][0]["rva"]}
@@ -165,7 +166,8 @@ class PinnedToolchainTests(unittest.TestCase):
                 "native = ctypes.WinDLL(sys.argv[1]).title_crt_guest\n"
                 "lifted = ctypes.WinDLL(sys.argv[2]).title_crt_lifted\n"
                 "for _ in range(2):\n"
-                "    assert native() == lifted() == 17\n"
+                "    results = native(), lifted()\n"
+                "    assert results == (17, 17), results\n"
             )
             ios.run_tool([sys.executable, "-c", command, native, translated])
 
@@ -395,8 +397,8 @@ class PinnedToolchainTests(unittest.TestCase):
                                                               title_inspection.PAIR_DETAILS_EXPORT),
                 expected_install_name=title_inspection.INSTALL_NAME, forbid_initializers=True,
             )
-            for detailed in (False, True):
-                generic = parent / f"generic-{detailed}.ipa"
+            for mode in ("original", "detailed", "runtime"):
+                generic = parent / f"generic-{mode}.ipa"
                 with zipfile.ZipFile(generic, "w") as archive:
                     archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
                         "CFBundleIdentifier": "dev.metalcity.ssdprobe", "CFBundleExecutable": "SSDProbe",
@@ -404,18 +406,28 @@ class PinnedToolchainTests(unittest.TestCase):
                     app = zipfile.ZipInfo(f"{ios.APP}/SSDProbe")
                     app.create_system = 3
                     app.external_attr = (stat.S_IFREG | 0o755) << 16
-                    marker = title_inspection.PAIR_DETAILS_EXPORT if detailed else title_inspection.EXPORTS[0]
-                    archive.writestr(app, sample_macho(library=False) + marker[1:] + b"\0")
+                    marker = title_inspection.PAIR_DETAILS_EXPORT if mode != "original" else title_inspection.EXPORTS[0]
+                    app_bytes = sample_macho(library=False) + marker[1:] + b"\0"
+                    if mode == "runtime":
+                        app_bytes += title_inspection.RUNTIME_REPORT_MARKER + b"\0"
+                    archive.writestr(app, app_bytes)
                 digest = aot.digest(generic)
-                ipa = parent / "synthetic-pair.ipa"
-                if detailed:
-                    result = title_inspection.package(generic, joint, ipa, require_pair_diagnostics=True)
+                ipa = parent / f"synthetic-pair-{mode}.ipa"
+                if mode != "original":
+                    result = title_inspection.package(
+                        generic, joint, ipa, require_pair_diagnostics=True, require_runtime_report=mode == "runtime",
+                    )
                     with zipfile.ZipFile(ipa) as archive:
                         self.assertIsNone(archive.testzip())
                         self.assertEqual(archive.read(result["embedded"]), (joint / "analysis.dylib").read_bytes())
                 else:
                     with self.assertRaisesRegex(ValueError, "ABI|entry point|diagnostic"):
                         title_inspection.package(generic, joint, ipa, require_pair_diagnostics=True)
+                if mode != "runtime":
+                    rejected = parent / f"rejected-runtime-{mode}.ipa"
+                    with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
+                        title_inspection.package(generic, joint, rejected, require_runtime_report=True)
+                    self.assertFalse(rejected.exists())
                 self.assertEqual(aot.digest(generic), digest)
 
     def test_lifts_synthetic_fixture_and_rejects_unsupported_instruction(self):

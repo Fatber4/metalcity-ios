@@ -54,6 +54,7 @@ __declspec(dllexport) u32 title_crt_lifted(void) {
     st64(image + TITLE_INTERLOCKEDPUSHENTRYSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_PUSH]);
     st64(image + TITLE_INTERLOCKEDFLUSHSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_FLUSH]);
     st64(image + TITLE_STRCPY_S_IAT, (u64)&tokens[TITLE_IMPORT_STRCPY_S]);
+    st64(image + TITLE__INITIALIZE_ONEXIT_TABLE_IAT, (u64)&tokens[TITLE_IMPORT_ONEXIT_INIT]);
     u32 result = 0;
     for (unsigned i = 0; i < rt_table_n; ++i) {
         if (rt_table[i].rva != TITLE_CRT_ENTRY || rt_table[i].pad) continue;

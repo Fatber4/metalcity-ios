@@ -192,6 +192,42 @@ For CI after publication, run **BareMetalVI AOT Subsystem CI** with its default 
 
 Install the locally repackaged IPA in SideStore. Run **Diagnostics → CPU and System APIs → Verify prepared module imports** twice. Compare both reports against the prepared counts of 10/22 and 15/41, 38 unresolved, zero invalid, 209/209 relocations, 364/364 function mappings, 2/2 cross-module bindings and zero live allocations or handles. Expect status 0 with initialization blocked. Return both complete reports with the app build, device model, iOS version and signer.
 
+## Runtime binding report
+
+The 0.4.11 source retains the same pair ABI and adds a final inspection of every IAT slot before cleanup. It checks each typed token against its registered handler, each directly bound export against the dependency mapping, and each unresolved slot against its original contents. The off-main-thread iPhone report adds the app version and build, framework manifest identity, combined binding duration and cleanup totals.
+
+**LOCALLY VALIDATED** — The latest Windows preparation plans 15/22 primary and 19/41 dependency imports, or 34/63 total. The private baseline counted 38 distinct missing identities. The updated inventory contains 29 of them. The real inputs have 209 DIR64 relocations, 364 function mappings and two planned cross-module bindings. The preparation validates source provenance and produces one ARM64 device framework for both guest images with no framework initializers. Runtime IAT checks and cleanup for these real inputs await the device run.
+
+All 49 Windows tests and the ABI v1/v2/v3 native regression builds passed. The synthetic packaging test accepts the matching report marker and rejects both older app layouts. The callback-walk test uses synthetic dispatch targets to check order, skipped null entries, first-error return and preflight rejection. PowerShell syntax and workflow lint passed. The macOS build and physical iPhone checks are pending.
+
+| Adapter group | Pinned BareMetalVI-iOS source | Scope |
+|---|---|---|
+| `GetModuleHandleA/W`, `GetModuleFileNameW`, `GetProcAddress` | `crates/baremetal-hle/src/modules/kernel.rs` | Case-independent ASCII DLL lookup, an inspection-owned virtual path, and case-sensitive direct named or ordinal exports. Handles are live image bases and expire when the image is unregistered. There is no guest EXE in the inspection session. Forwarders and dynamic loading are outside this adapter. |
+| `IsProcessorFeaturePresent` | `crates/baremetal-hle/src/host_posix/system.rs` and `crates/baremetal-recomp/src/rt_host.c` | The pinned guest feature policy, including its conservative treatment of fast-fail. It does not report host ARM features. |
+| `RtlLookupFunctionEntry` | `crates/baremetal-hle/src/host_posix/unwinding.rs` and `crates/baremetal-loader/src/native/seh/dispatch.rs` | Static function lookup in a checked read-only AMD64 exception table. The adapter does not process unwind operations or dynamic function tables. |
+| `_initialize_onexit_table`, `_initterm`, `_initterm_e` | `crates/baremetal-hle/src/host_posix/ucrt/runtime.rs` and the recompiler's `rt_call_guest` | On-exit table setup and bounded initializer walks with preflighted lifted targets. The walk skips null entries and returns the first callback error for `_initterm_e`. The real diagnostic supplies no guest stack and calls none of these handlers. |
+
+These adapters use BareMetalVI-iOS revision `e704259a1e9da89fb20d0daf8e182c8268bab8b3`, available in the local checkout. The pinned source URL was unavailable to the web checker. Existing source comparisons and license terms are recorded in the [upstream audit](BAREMETALVI_IOS_AUDIT.md). [Win32 loader API](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/) · [Win64 function lookup](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtllookupfunctionentry) · [CRT initializer tables](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/initterm-initterm-e)
+
+The remaining `LoadLibraryA`, `LoadLibraryExW` and `DisableThreadLibraryCalls` require guest module search and acquisition, reference ownership, and attach and detach notifications. The four FLS imports need thread and fiber lifetime hooks that can deliver teardown callbacks before retiring a context. The four critical-section imports need independently owned guest threads and a tested blocking wakeup mechanism. Exception filters, context capture and unwind require an active Win64 exception dispatcher, caller-context capture, continuation and isolated termination. The remaining CRT calls need environment and argv state, on-exit table registration and execution, per-thread error services and guest variadic argument decoding. Pointer encoding requires a consistent guest process policy across the providers that consume those values. The private inventory retains per-slot details under the ignored build directory.
+
+### Package the consolidated diagnostic
+
+After publication, run **BareMetalVI AOT Subsystem CI** on `feature/complete-system-imports` with default inputs. Download and extract the `windows-ios-toolchain` artifact. The older 0.4.9 (83) generic app displays the previous paired diagnostic and is rejected by the new packaging command. The new framework can be prepared on Windows before receiving the generic build.
+
+```powershell
+$Prepared = '.\build\title-inspection\comprehensive-bindings-device'
+$Generic = '.\build\generic-runtime-report\MetalCity-generic-unsigned.ipa'
+$TestIpa = Join-Path $Prepared 'MetalCity-runtime-bindings-unsigned.ipa'
+python .\tools\windows\title_inspection.py package $Generic $Prepared $TestIpa --require-runtime-report
+if ($LASTEXITCODE -ne 0) { throw 'Consolidated runtime IPA packaging failed' }
+python -m zipfile -t $TestIpa
+```
+
+Use the [paired preparation commands](#package-and-test-the-detailed-report) to rebuild the framework from the original DLLs and their matching prior AOT reports. Use a fresh output directory for each prepare run. The signed library digest may differ from the unsigned digest. The ABI and manifest identity must still pass.
+
+Install the resulting IPA through SideStore. From the Home Screen, open **Diagnostics → CPU and System APIs → Verify runtime bindings**. Run it twice without restarting the app. Expect status 0, 15/22 and 19/41 bound, 29 unresolved, zero invalid, 2/2 cross-module targets, 209/209 relocations, 364/364 mapped functions and zero live allocations and handles. Initialization must remain blocked. Return the complete reports with the device, iOS version and signer. Include app and diagnostic identities, registration, relocations, mapping, each import count, cross-module results, cleanup, binding and total durations, footprint and headroom. The project-owned native and lifted behavior tests run separately on Windows.
+
 ## Bounded CPU AOT on Windows
 
 ### Selected DLL readiness

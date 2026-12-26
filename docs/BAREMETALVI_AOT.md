@@ -4,6 +4,8 @@ The [paired title inspection guide](REAL_TITLE_COMPATIBILITY.md#hle-integration)
 
 The [shared system services milestone](REAL_TITLE_COMPATIBILITY.md#shared-system-services) extends the same synthetic PE and paired packaging procedure. The native and lifted guests exercise identical list operations and string copy calls.
 
+The [runtime binding report](REAL_TITLE_COMPATIBILITY.md#runtime-binding-report) adds a final check of every IAT slot after both images have been bound. One signed framework contains two guest image descriptors in the existing RT_MULTI registry. The real-title entry point registers, verifies and releases both guest mappings without dispatching their code.
+
 The prepared launcher reuses the short Guest SSD fixture as its first synthetic title. The same pinned recompiler and runtime run behind Game Library validation and external folder association. [Prepared launch and acceptance test](PREPARED_GAME_RUNTIME.md)
 
 On launcher builds, open **Diagnostics → CPU and System APIs** for the AOT tests. [Launcher guide](LAUNCHER.md)

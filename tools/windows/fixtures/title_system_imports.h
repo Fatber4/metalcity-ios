@@ -19,6 +19,15 @@ enum TitleImportKind {
     TITLE_IMPORT_SLIST_PUSH,
     TITLE_IMPORT_SLIST_FLUSH,
     TITLE_IMPORT_STRCPY_S,
+    TITLE_IMPORT_MODULE_HANDLE_A,
+    TITLE_IMPORT_MODULE_HANDLE_W,
+    TITLE_IMPORT_MODULE_FILENAME,
+    TITLE_IMPORT_PROC_ADDRESS,
+    TITLE_IMPORT_ONEXIT_INIT,
+    TITLE_IMPORT_LOOKUP_FUNCTION,
+    TITLE_IMPORT_PROCESSOR_FEATURE,
+    TITLE_IMPORT_INITTERM,
+    TITLE_IMPORT_INITTERM_E,
     TITLE_IMPORT_LIMIT
 };
 
@@ -230,6 +239,35 @@ static void title_strcpy_s_import(Cpu *cpu) {
     cpu->r[0] = 34; /* ERANGE */
 }
 
+/* Adapted from host_posix/ucrt/runtime.rs::_initialize_onexit_table.
+ * The Win64 table holds three guest pointers. Existing lists stay intact. */
+static void title_onexit_init_import(Cpu *cpu) {
+    u8 *table = title_guest_output(cpu->r[1], 24, 8);
+    cpu->r[0] = UINT32_MAX;
+    if (!table || !title_access(cpu->r[1], 24, 0x40000000, 0)) return;
+    if (!ld64(table) && !ld64(table + 8)) st64(table + 16, 0);
+    cpu->r[0] = 0;
+}
+
+/* Matches the guest CPU policy in pinned host_posix/system.rs and rt_host.c.
+ * The host phone's ARM features do not enter the Win64 report. */
+static void title_processor_feature_import(Cpu *cpu) {
+    switch ((u32)cpu->r[1]) {
+        case 6: case 8: case 10: case 12: case 13: case 14: case 17:
+        case 28: case 36: case 37: case 38: case 39: case 40:
+            cpu->r[0] = 1;
+            break;
+        default:
+            cpu->r[0] = 0;
+            break;
+    }
+}
+
+#ifdef TITLE_MODULE_SERVICES
+#include "title_module_imports.h"
+#include "title_initializer_imports.h"
+#endif
+
 /* Same lookup and output contract as native/seh/dispatch.rs, limited to
  * registered PE mappings and an owned writable guest output. */
 static void title_pc_to_file_header_import(Cpu *cpu) {
@@ -302,4 +340,15 @@ static const struct {
     [TITLE_IMPORT_SLIST_PUSH] = {"api-ms-win-core-interlocked-l1-1-0.dll!InterlockedPushEntrySList", title_slist_push_import},
     [TITLE_IMPORT_SLIST_FLUSH] = {"api-ms-win-core-interlocked-l1-1-0.dll!InterlockedFlushSList", title_slist_flush_import},
     [TITLE_IMPORT_STRCPY_S] = {"api-ms-win-crt-string-l1-1-0.dll!strcpy_s", title_strcpy_s_import},
+    [TITLE_IMPORT_ONEXIT_INIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initialize_onexit_table", title_onexit_init_import},
+    [TITLE_IMPORT_PROCESSOR_FEATURE] = {"api-ms-win-core-processthreads-l1-1-1.dll!IsProcessorFeaturePresent", title_processor_feature_import},
+#ifdef TITLE_MODULE_SERVICES
+    [TITLE_IMPORT_MODULE_HANDLE_A] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleHandleA", title_module_handle_a_import},
+    [TITLE_IMPORT_MODULE_HANDLE_W] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleHandleW", title_module_handle_w_import},
+    [TITLE_IMPORT_MODULE_FILENAME] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleFileNameW", title_module_filename_import},
+    [TITLE_IMPORT_PROC_ADDRESS] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetProcAddress", title_proc_address_import},
+    [TITLE_IMPORT_LOOKUP_FUNCTION] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlLookupFunctionEntry", title_lookup_function_import},
+    [TITLE_IMPORT_INITTERM] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initterm", title_initterm_import},
+    [TITLE_IMPORT_INITTERM_E] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initterm_e", title_initterm_e_import},
+#endif
 };

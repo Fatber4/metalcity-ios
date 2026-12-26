@@ -44,7 +44,35 @@ static int title_guest_range(u64 address, u32 width, u32 required, u32 forbidden
     return (flags & required) == required && !(flags & forbidden);
 }
 
+#define TITLE_MODULE_SERVICES
 #include "title_system_imports.h"
+
+static const TitleNamedExport test_exports[] = {{"Ab", 7, 32}, {NULL, 8, 64}};
+
+static int title_module_at(unsigned index, TitleModule *module) {
+    if (index || !test_image) return 0;
+    *module = (TitleModule){"Test.dll", test_exports, 2, (u64)test_image, 64, 1};
+    return 1;
+}
+
+static u64 title_export_address(const TitleModule *module, u32 rva) {
+    return test_image && module->base == (u64)test_image && (rva == 32 || rva == 64) ? module->base + rva : 0;
+}
+
+static unsigned test_initializer_calls, test_initializer_trace;
+
+static int title_callback_available(const Cpu *cpu, u64 address) {
+    u64 base = (u64)test_image;
+    return test_image && title_active_teb(cpu) &&
+           (address == base + 32 || address == base + 40 || address == base + 48);
+}
+
+static u32 title_call_initializer(u64 address) {
+    unsigned item = (unsigned)((address - (u64)test_image - 32) / 8) + 1;
+    ++test_initializer_calls;
+    test_initializer_trace = test_initializer_trace * 10 + item;
+    return item == 2 ? 19 : 0;
+}
 
 __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u32 native_pid) {
     Cpu cpu = {0};
@@ -214,5 +242,101 @@ __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u3
     cpu.r[8] = base + 1;
     title_strcpy_s_import(&cpu);
     if (cpu.r[0] != 22 || title_image[1] != 'e') return 41;
+
+    cpu.r[1] = base;
+    st64(title_image, 0);
+    st64(title_image + 8, 0);
+    st64(title_image + 16, 123);
+    title_onexit_init_import(&cpu);
+    if (cpu.r[0] || ld64(title_image + 16)) return 42;
+    st64(title_image, base + 24);
+    st64(title_image + 16, base + 32);
+    title_onexit_init_import(&cpu);
+    if (cpu.r[0] || ld64(title_image) != base + 24 || ld64(title_image + 16) != base + 32) return 43;
+    cpu.r[1] = base + 16;
+    title_onexit_init_import(&cpu);
+    if (cpu.r[0] != UINT32_MAX || ld64(title_image + 16) != base + 32) return 44;
+
+    test_teb = first;
+    cpu.gs_base = (u64)first;
+    memcpy(title_image + 64, "tEsT", 5);
+    cpu.r[1] = base + 64;
+    title_module_handle_a_import(&cpu);
+    if (cpu.r[0] != base || ld32(first + TITLE_TEB_ERROR) != 0x12345678) return 45;
+    const u8 wide[] = {'T', 0, 'e', 0, 's', 0, 't', 0, 0, 0};
+    memcpy(title_image + 64, wide, sizeof wide);
+    title_module_handle_w_import(&cpu);
+    if (cpu.r[0] != base) return 46;
+    cpu.r[1] = base + 95;
+    title_module_handle_w_import(&cpu);
+    if (cpu.r[0] || ld32(first + TITLE_TEB_ERROR) != 126) return 47;
+    cpu.r[1] = base;
+    cpu.r[2] = base + 64;
+    memcpy(title_image + 64, "Ab", 3);
+    title_proc_address_import(&cpu);
+    if (cpu.r[0] != base + 32) return 48;
+    cpu.r[2] = 8;
+    title_proc_address_import(&cpu);
+    if (cpu.r[0] != base + 64) return 49;
+    cpu.r[2] = 9;
+    title_proc_address_import(&cpu);
+    if (cpu.r[0] || ld32(first + TITLE_TEB_ERROR) != 127) return 50;
+    cpu.r[2] = base;
+    cpu.r[8] = 16;
+    title_module_filename_import(&cpu);
+    if (cpu.r[0] != 11 || ld32(title_image) != 0x003a0047 || ld32(title_image + 20) != 'l' ||
+        ld32(first + TITLE_TEB_ERROR)) return 51;
+    cpu.r[8] = 3;
+    title_module_filename_import(&cpu);
+    if (cpu.r[0] != 3 || title_image[4] || title_image[5] ||
+        ld32(first + TITLE_TEB_ERROR) != 122) return 52;
+    st32(title_image + 64, 32);
+    st32(title_image + 68, 64);
+    st32(title_image + 72, 76);
+    cpu.r[1] = base + 63;
+    cpu.r[2] = base;
+    title_lookup_function_import(&cpu);
+    if (cpu.r[0] != base + 64 || ld64(title_image) != base) return 54;
+    cpu.r[1] = base + 64;
+    title_lookup_function_import(&cpu);
+    if (cpu.r[0] || ld64(title_image)) return 55;
+    cpu.r[1] = base + 32;
+    cpu.r[2] = base + 64;
+    title_lookup_function_import(&cpu);
+    if (cpu.r[0] || ld32(title_image + 64) != 32) return 56;
+    cpu.r[1] = 0x1234567800000028ull;
+    title_processor_feature_import(&cpu);
+    if (cpu.r[0] != 1) return 57;
+    cpu.r[1] = 41;
+    title_processor_feature_import(&cpu);
+    if (cpu.r[0]) return 58;
+    test_initializer_calls = test_initializer_trace = 0;
+    st64(title_image + 64, base + 32);
+    st64(title_image + 72, 0);
+    st64(title_image + 80, base + 40);
+    st64(title_image + 88, base + 48);
+    cpu.r[1] = base + 64;
+    cpu.r[2] = base + 96;
+    title_initterm_e_import(&cpu);
+    if (cpu.r[0] != 19 || test_initializer_calls != 2 || test_initializer_trace != 12) return 59;
+    test_initializer_calls = test_initializer_trace = 0;
+    title_initterm_import(&cpu);
+    if (cpu.r[0] != 19 || test_initializer_calls != 3 || test_initializer_trace != 123) return 60;
+    test_initializer_calls = test_initializer_trace = 0;
+    st64(title_image + 88, base + 64);
+    title_initterm_e_import(&cpu);
+    if (cpu.r[0] != UINT32_MAX || test_initializer_calls) return 61;
+    cpu.r[2] = cpu.r[1];
+    title_initterm_e_import(&cpu);
+    if (cpu.r[0] || test_initializer_calls) return 62;
+    cpu.r[2] = cpu.r[1] - 8;
+    title_initterm_e_import(&cpu);
+    if (cpu.r[0] != UINT32_MAX || test_initializer_calls) return 63;
+    test_image = NULL;
+    cpu.r[1] = base;
+    cpu.r[2] = 7;
+    title_proc_address_import(&cpu);
+    if (cpu.r[0] || ld32(first + TITLE_TEB_ERROR) != 6) return 53;
+    test_teb = NULL;
     return 0;
 }

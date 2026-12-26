@@ -149,7 +149,8 @@ class PE:
         return dict(machine=hex(self.machine), architecture="x86-64" if self.machine == 0x8664 else "unsupported",
                     imageBase=hex(self.base), imageSize=self.image_size, entryRVA=hex(self.entry),
                     sections=self.sections, imports=imports, exports=exports, relocations=dict(relocations),
-                    tls=bool(self.directory(9)[0]), exceptionDirectoryBytes=self.directory(3)[1],
+                    tls=bool(self.directory(9)[0]), exceptionDirectoryRVA=self.directory(3)[0],
+                    exceptionDirectoryBytes=self.directory(3)[1],
                     delayImportsPresent=bool(self.directory(13)[0]),
                     iatDirectoryRVA=self.directory(12)[0], iatDirectoryBytes=self.directory(12)[1],
                     tlsDirectoryRVA=self.directory(9)[0], tlsDirectoryBytes=self.directory(9)[1])
