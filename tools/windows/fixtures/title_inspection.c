@@ -63,14 +63,15 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
     return in_registered_image(&primary_image, ptr, width, required, forbidden);
 }
 
+#include "title_dispatch_validation.h"
+
+static int title_code_rva(const void *context, u32 rva) {
+    return in_section((const TitleImage *)context, rva, 1, 0x20000000, 0x80000000);
+}
+
 static int register_image(const TitleImage *image, unsigned index, u8 **buffer, MetalCityTitleInspection *report) {
-    if (*image->unit->img || *image->unit->n != image->functionCount ||
-        !image->functionCount || image->functionCount > 4096) return 0;
-    for (unsigned i = 0; i < image->functionCount; ++i) {
-        const RtEntry *item = &image->unit->tab[i];
-        if (!item->fn || !in_section(image, item->rva, 1, 0x20000000, 0x80000000) ||
-            (i && item->rva < image->unit->tab[i - 1].rva)) return 0;
-    }
+    int valid = title_dispatch_valid(image->unit, image->functions, image->functionCount, title_code_rva, image);
+    if (!valid || *image->unit->img) return 0;
     u64 start = uptime();
     u8 *backing = *buffer = malloc(image->size);
     if (!backing || (u64)backing > UINT64_MAX - image->size || (u64)backing == image->preferred) return 0;
@@ -198,18 +199,20 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
 #if TITLE_HAS_DEPENDENCY
     if (*dependency_image.unit->img) goto done;
 #endif
-    if (!register_image(&primary_image, 0, &primary_buffer, report)) goto cleanup;
+    if (!register_image(&primary_image, 0, &primary_buffer, report)) { status = 3; goto cleanup; }
 #if TITLE_HAS_DEPENDENCY
-    if (!register_image(&dependency_image, 1, &dependency_buffer, dependency)) goto cleanup;
+    if (!register_image(&dependency_image, 1, &dependency_buffer, dependency)) { status = 4; goto cleanup; }
     dependency_mapping = &images[1];
     if (!inspect_imports(&dependency_image, dependency) ||
         !bind_imports(&dependency_image, NULL, dependency)) {
         ++dependency->invalidBindings;
+        status = 5;
         goto cleanup;
     }
 #endif
     if (!inspect_imports(&primary_image, report) || !bind_imports(&primary_image, dependency_mapping, report)) {
         ++report->invalidBindings;
+        status = 6;
         goto cleanup;
     }
     report->unresolved -= report->bound;

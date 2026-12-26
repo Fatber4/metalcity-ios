@@ -232,7 +232,12 @@ def lift_dependency(experiment, scratch, compiler, pe_path, previous, prior):
     match = re.search(r"(\d+) functions, (\d+) lifted, (\d+) stubbed, (\d+) units", log.read_text(encoding="utf-8"))
     if not match or tuple(map(int, match.groups())) != (len(functions), len(functions), 0, len(units)) or not units:
         raise ValueError("Dependency does not have a complete stub-free lift")
-    names = ["IMG", "rt_table", "rt_table_n", "rt_unit", "rt_image_id", *(f"f_{f[2:]}" for f in functions)]
+    # The table declares alternate entry points and landing pads beyond `funcs`.
+    table_symbols = re.findall(r"^void ((?:f|pad)_[0-9a-f_]+)\(Cpu \*c\);$",
+                               (folder / "table.c").read_text(encoding="utf-8"), re.MULTILINE)
+    if not {f"f_{f[2:]}" for f in functions}.issubset(table_symbols):
+        raise ValueError("Dependency table omits a discovered function")
+    names = ["IMG", "rt_table", "rt_table_n", "rt_unit", "rt_image_id", *sorted(set(table_symbols))]
     prefix = "".join(f"#define {name} dependency_{name}\n" for name in names)
     generated = [*units, folder / "table.c", folder / "rt_unit.c"]
     if sum(path.stat().st_size for path in generated) > title_aot.MAX_GENERATED:
@@ -320,6 +325,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                         importStatuses=dict(Counter(row["resolution"]["status"] for row in bindings)),
                         bindingStatuses=dict(Counter(row["bindingStatus"] for row in audit)),
                         adapterSHA256=aot.digest(ios.FIXTURES / "title_inspection.c"),
+                        dispatchValidationSHA256=aot.digest(ios.FIXTURES / "title_dispatch_validation.h"),
                         systemImportsSHA256=aot.digest(ios.FIXTURES / "title_system_imports.h"),
                         liftedSourceSHA256={path.name: aot.digest(path) for path in sorted(scratch.glob("*.c"))})
         identity = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
@@ -357,8 +363,11 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         (scratch / "title_image.h").write_text(header, encoding="utf-8")
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleInspectionABI.h", scratch / "TitleInspectionABI.h")
         shutil.copyfile(ios.FIXTURES / "title_system_imports.h", scratch / "title_system_imports.h")
+        shutil.copyfile(ios.FIXTURES / "title_dispatch_validation.h", scratch / "title_dispatch_validation.h")
         with (scratch / "rt_host.c").open("ab") as stream:
             stream.write(b"\n" + (ios.FIXTURES / "title_inspection.c").read_bytes())
+        if dependency:
+            experiment.passed("lift", dependencyFunctionCount=len(dep_functions), dependencyStubCount=0)
         return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT,) if dependency else EXPORTS,
                     additional_sources=sources,
                     extra_host_symbols=("_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp"))

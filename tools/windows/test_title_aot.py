@@ -83,6 +83,29 @@ class AnalysisTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("METALCITY_TEST_TITLE_AOT") == "1", "requires the pinned AOT build job")
 class PinnedToolchainTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "uses a native Windows test library")
+    def test_title_dispatch_table_with_extra_entries(self):
+        upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
+        llvm = Path(os.environ["METALCITY_LLVM_BIN"]).resolve()
+        clang = ios.find_tool("clang", llvm)
+        linker = ios.find_tool("lld-link", llvm)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            obj, library = output / "dispatch.obj", output / "dispatch.dll"
+            ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
+                          "-fno-stack-protector", "-I", upstream / "crates/baremetal-recomp/src",
+                          "-isystem", upstream / "tools/ios/sysroot/usr/include",
+                          "-c", ios.FIXTURES / "title_dispatch_validation_test.c", "-o", obj])
+            ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", f"/out:{library}", obj])
+            compiled = ctypes.WinDLL(str(library))
+            try:
+                test = compiled.title_dispatch_validation_test
+                test.argtypes, test.restype = [], ctypes.c_uint32
+                self.assertEqual(test(), 0)
+            finally:
+                import _ctypes
+                _ctypes.FreeLibrary(compiled._handle)
+
     @unittest.skipUnless(os.name == "nt", "uses native Win32 reference APIs")
     def test_title_system_import_callbacks_against_native_values(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
@@ -270,6 +293,8 @@ class PinnedToolchainTests(unittest.TestCase):
             joint = parent / "paired"
             title_inspection.prepare(game, prior, joint, upstream, llvm, (engine, engine_prior))
             paired = json.loads((joint / "manifest.json").read_text())
+            lift = json.loads((joint / "report.json").read_text())["stages"]["lift"]
+            self.assertEqual((lift["status"], lift["dependencyFunctionCount"]), ("passed", 1))
             self.assertEqual(paired["importsSupported"], 1)
             self.assertEqual(paired["dependency"]["functionCount"], 1)
             self.assertEqual(paired["dependency"]["peSHA256"], engine_digest)
