@@ -48,4 +48,23 @@ You can reuse the matching dylib and build manifest from a previous verified fix
 5. In **Diagnostics → SSD Probe**, copy the log. It should show the package identity, live ABI and entry resolution, six checksum matches, zero live handles and allocations, and security scope release. Launch again to check repeat execution.
 6. Relaunch the app, verify the entry is retained, and validate again. Try validation with the test SSD unplugged. Reconnect, reselect the folder if needed and confirm a successful repeat. To test incorrect contents, use a separate test folder and reselect the valid folder afterward.
 
-Send the Actions URL, app build, device and iOS version, signing method, full copied log, packager JSON output and Windows build manifest. Include the build log and Mach-O report if preparation fails. Physical prepared launch and reconnect through the Game Library remain pending device evidence. Actual titles still require their module ABIs, system imports and graphics integration.
+Send the Actions URL, app build, device and iOS version, signing method, full copied log, packager JSON output and Windows build manifest. Include the build log and Mach-O report if preparation fails. Prepared synthetic launch passed twice on the base iPhone 17 with SideStore. Automatic reconnect recovery remains unverified. Actual titles still require their module ABIs, system imports and graphics integration.
+
+
+## Device results
+
+The base iPhone 17 on iOS 27.3, installed through SideStore, passed two prepared synthetic launches on commit `311407e`. The user selected the `MetalCitySSD` folder. The logs show the selected folder name and successful reads. They do not independently establish the physical storage location.
+
+| Check | Observed result |
+|---|---|
+| Preparation | Schema 2, ABI 1, title `MetalCity.SyntheticXboxGame`, version `1.2.3.4` |
+| Framework | Provenance, load, both symbol resolutions and ABI check passed |
+| Guest I/O | 6/6 checksums, 5/5 read rejection checks, 59 imports per run |
+| Cache | 2 hits, 4 misses, 2 evictions; 8 KiB payload limit |
+| Cleanup | One handle opened and closed, zero live handles or allocations, zero resident cache bytes; security scope released |
+| Memory | Sampled peak footprint 27.8 MB and 26 MB, minimum sampled headroom 3.27 GB in both runs |
+| Access recovery | Saved access unavailable once; reselecting the folder allowed the second launch |
+
+The Windows packager reported an 83,304-byte unsigned module with SHA-256 `cac763931e4547306ef3bd7e8ae2174389a96170f4094b7674f0b96484bba821`. The installed module logged 88,688 bytes and SHA-256 `9fd693a479010398358801ff8e67975eac56891640d7b5e7808f1a50b7789236`. Signing can change Mach-O bytes. The runtime provenance check passed; the installed hash is not a byte-for-byte match to the unsigned artifact.
+
+The Windows build also reported passing native/lifted comparisons and ten injected failure cleanup cases. Clang emitted precedence warnings in the upstream generated `rt.h`; the build continued. These results cover the small fixture. Large-file streaming through the prepared launch path and automatic bookmark recovery after reconnect remain unverified. A next milestone can exercise bounded random reads and cache replacement on a multi-gigabyte test asset, with latency, memory and disconnect diagnostics. Real title startup and graphics integration remain separate work.

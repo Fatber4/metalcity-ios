@@ -14,9 +14,9 @@ The current storage goal is to read large game data directly from an external SS
 
 ## Launcher and diagnostics
 
-The prepared synthetic package can be associated with an external fixture folder in Game Library. Its **Launch Test** action runs the BareMetalVI-recompiled Guest SSD fixture and reports the result. Physical verification of this launcher path is pending. [Preparation and device test](docs/PREPARED_GAME_RUNTIME.md)
+The prepared synthetic package can be associated with an external fixture folder in Game Library. Its **Launch Test** action runs the BareMetalVI-recompiled Guest SSD fixture and reports the result. The base iPhone 17 on iOS 27.3 passed the prepared synthetic launch twice through SideStore. Saved folder access required reauthorization once. This test uses a 12,296-byte fixture and does not launch a full game. [Preparation and device test](docs/PREPARED_GAME_RUNTIME.md)
 
-MetalCity iOS opens to the Game Library, Diagnostics and Shader Lab. The library remembers selected asset folders and shows preparation requirements. Open **Diagnostics ? SSD Probe** for storage and memory tests, or **Diagnostics ? CPU and System APIs** for the AOT and system probes. [Launcher guide](docs/LAUNCHER.md)
+MetalCity iOS opens to Home with links to Game Library and Diagnostics. Shader Lab is available under Diagnostics. The library remembers selected asset folders and shows preparation requirements. Open **Diagnostics ? SSD Probe** for storage and memory tests, or **Diagnostics ? CPU and System APIs** for the AOT and system probes. [Launcher guide](docs/LAUNCHER.md)
 
 [SSD Probe](SSDProbe/README.md) measures in-place external SSD reads and mixed CPU and Metal workloads. On the base iPhone 17, the Windows-built ARM64 control passed 5/5 and the first BareMetalVI-recompiled x86-64 fixture passed 6/6. The second signed iPhone fixture passed 8/8 with PE DIR64 relocations, bounded indirect calls and a typed import. Windows also validated the second fixture against 24 native x86-64 executions. [Windows-to-iOS toolchain](docs/WINDOWS_AOT_TOOLCHAIN.md) · [BareMetalVI AOT runtime](docs/BAREMETALVI_AOT.md)
 

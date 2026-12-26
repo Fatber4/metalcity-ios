@@ -61,7 +61,7 @@ VIvid makes the AOT ARM64 route worth studying, but it does not settle whether g
 
 ## Launcher and diagnostics
 
-The prepared-runtime milestone puts the verified Guest SSD fixture behind Game Library validation and a synthetic launch action. It checks the bundled preparation manifest and the selected folder, then reuses the AOT loader, live ABI checks and bounded file service. Windows verified the lifted fixture and failure cleanup. The new launcher path awaits simulator and iPhone results. [Prepared runtime contract](docs/PREPARED_GAME_RUNTIME.md)
+The prepared-runtime milestone puts the verified Guest SSD fixture behind Game Library validation and a synthetic launch action. It checks the bundled preparation manifest and the selected folder, then reuses the AOT loader, live ABI checks and bounded file service. Windows verified the lifted fixture and failure cleanup. The base iPhone 17 on iOS 27.3, installed through SideStore, passed the prepared synthetic launch twice. Saved folder access failed once and passed after reauthorization. The 12,296-byte fixture does not establish large-asset streaming through this launch path or real title compatibility. [Prepared runtime contract](docs/PREPARED_GAME_RUNTIME.md)
 
 The [MetalCity iOS launcher](docs/LAUNCHER.md) registers game folders and reports preparation requirements. [SSD Probe](SSDProbe/README.md) is available under Diagnostics. It selects a folder through Files, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
 

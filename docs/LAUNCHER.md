@@ -1,6 +1,6 @@
 # MetalCity iOS launcher
 
-MetalCity iOS opens to the game library, Diagnostics and Shader Lab. The library stores a display name and a folder bookmark for each entry. Folder checks acquire and release access for the duration of the check. If a folder is moved or access is lost, use **Reselect folder** on the entry. Assets remain at their original location.
+MetalCity iOS opens to Home with Game Info and App Info, plus links to Game Library and Diagnostics. Shader Lab is available under Diagnostics. The library stores a display name and a folder bookmark for each entry. Folder checks acquire and release access for the duration of the check. If a folder is moved or access is lost, use **Reselect folder** on the entry. Assets remain at their original location.
 
 Game Library supports a prepared synthetic launch test using the embedded Guest SSD framework. It validates the package and associated folder and delegates execution to the existing signed AOT loader. Real games still need supported title modules, system services and graphics. [Prepared runtime guide](PREPARED_GAME_RUNTIME.md)
 
@@ -28,9 +28,9 @@ Persistent shader caching was already on main. The Win32 clock fixture passed on
 3. Open **Game Library**, add a synthetic test folder, and open its entry. Check the displayed name, folder access and launch readiness. Close and reopen the app and check the saved entry again. Verify that **Reselect folder** updates the location.
 4. Open **Diagnostics → SSD Probe** and follow the [reconnect procedure](GUEST_LARGE_FILE_STREAMING.md). Use a test drive with no active writes. Confirm that the failed run cleans up its file handle and security scope, then reconnect and reselect the folder without restarting. Copy the full diagnostic log.
 5. Open **Diagnostics → CPU and System APIs** for CPU, system bridge and named clock tests. Each optional module requires its matching local packaging step before signing. [Windows packaging](WINDOWS_AOT_TOOLCHAIN.md)
-6. Open **Shader Lab** from Home or Diagnostics. For DXIL-to-Metal conversion and the cache test, build **Shader Subsystem CI** with `enable_ios_converter` enabled. [Converter instructions](APPLE_METAL_CONVERTER.md)
+6. Open **Shader Lab** from Diagnostics. For DXIL-to-Metal conversion and the cache test, build **Shader Subsystem CI** with `enable_ios_converter` enabled. [Converter instructions](APPLE_METAL_CONVERTER.md)
 
-Report the Actions URL, app build, device model and iOS version, signing method, and the copied logs for each test. Launcher navigation, persistent folder access and physical reconnect through the new screens require device verification.
+Report the Actions URL, app build, device model and iOS version, signing method, and the copied logs for each test. The prepared synthetic launch passed twice on the base iPhone 17 with SideStore. Saved access required reauthorization once; see the [device results](PREPARED_GAME_RUNTIME.md#device-results).
 ## App version and build numbers
 
 The app marketing version is set by `MARKETING_VERSION` in `SSDProbe/project.yml`. Advance it for milestones using major, minor and patch components. The checked-in `CURRENT_PROJECT_VERSION` is the fallback for local builds.
