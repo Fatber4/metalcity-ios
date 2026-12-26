@@ -96,10 +96,14 @@ enum GuestSSDDiagnostic {
     private static let statuses: [UInt32] = [0, 0, 0, 0, 0, 0, 3, 12, 2, 3, 4]
 
     static func expectedChecksum(offset: UInt64, count: UInt32) -> UInt32 {
-        (0..<UInt64(count)).reduce(0) { sum, index in
+        var sum: UInt32 = 0
+        for index in 0..<UInt64(count) {
             let position = offset + index
-            return sum + UInt32((position * 13 + (position >> 12) * 29 + 7) & 255)
+            let blockTerm: UInt64 = (position >> 12) * 29
+            let pattern: UInt64 = position * 13 + blockTerm + 7
+            sum += UInt32(UInt8(truncatingIfNeeded: pattern))
         }
+        return sum
     }
 
     private static func appendReport(_ report: inout MetalCitySSDReport, status: Int32,
