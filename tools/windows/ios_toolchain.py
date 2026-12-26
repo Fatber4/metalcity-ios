@@ -328,6 +328,13 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
     additions = {embedded_library: data, f"{framework_path}/Info.plist": framework_info}
     if game is not None:
         additions[GAME_METADATA] = json.dumps(game, ensure_ascii=False).encode("utf-8") + b"\n"
+        preparation = {
+            "schemaVersion": 1,
+            "kind": "diagnostic",
+            "framework": executable_name,
+            "sha256": digest,
+        }
+        additions[f"{APP}/MetalCityPreparation.json"] = json.dumps(preparation).encode() + b"\n"
     if provenance is not None:
         if provenance.get("librarySHA256") != digest or provenance.get("libraryBytes") != len(data):
             raise ValueError("AOT manifest does not describe the supplied unsigned framework")

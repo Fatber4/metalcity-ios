@@ -129,6 +129,10 @@ class IPATests(unittest.TestCase):
         self.assertEqual(result["game"], expected)
         with zipfile.ZipFile(self.output) as archive:
             self.assertEqual(json.loads(archive.read(tool.GAME_METADATA)), expected)
+            preparation = json.loads(archive.read(f"{tool.APP}/MetalCityPreparation.json"))
+            self.assertEqual(preparation["schemaVersion"], 1)
+            self.assertEqual(preparation["kind"], "diagnostic")
+            self.assertEqual(preparation["sha256"], result["librarySHA256"])
             self.assertEqual(archive.read(tool.EMBEDDED_LIBRARY), self.data)
             self.assertFalse(any(name.lower().endswith("appxmanifest.xml") for name in archive.namelist()))
 

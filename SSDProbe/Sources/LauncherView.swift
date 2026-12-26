@@ -9,6 +9,29 @@ struct LauncherView: View {
         let platform: String
     }
 
+    private struct Preparation: Decodable {
+        let schemaVersion: Int
+        let kind: String
+        let framework: String
+    }
+
+    private var preparationStatus: String {
+        guard let url = Bundle.main.url(forResource: "MetalCityPreparation", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let manifest = try? JSONDecoder().decode(Preparation.self, from: data) else {
+            return "Preparation manifest missing or invalid"
+        }
+        guard manifest.schemaVersion == 1, manifest.kind == "diagnostic",
+              manifest.framework == "MetalCityTest" else {
+            return "Unsupported preparation manifest"
+        }
+        let framework = Bundle.main.bundleURL
+            .appendingPathComponent("Frameworks/MetalCityTest.framework/MetalCityTest")
+        return FileManager.default.fileExists(atPath: framework.path)
+            ? "Diagnostic module present"
+            : "Diagnostic module missing"
+    }
+
     private var packagedGame: PackagedGame? {
         guard let url = Bundle.main.url(forResource: "MetalCityGameMetadata", withExtension: "json"),
               let data = try? Data(contentsOf: url) else { return nil }
@@ -47,6 +70,7 @@ struct LauncherView: View {
                         LabeledContent("Packaged for", value: game.name)
                         LabeledContent("Game version", value: game.version)
                         LabeledContent("Original platform", value: game.platform)
+                        LabeledContent("Preparation", value: preparationStatus)
                         Label("Game launch unavailable", systemImage: "hammer")
                     } else {
                         Label("Generic build - game launch unavailable", systemImage: "hammer")

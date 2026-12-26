@@ -12,6 +12,8 @@ Use the generic IPA from a build containing the metadata display and the synthet
 
 Sign the output and install it. Home should show **MetalCity Synthetic Xbox Game**, version **1.2.3.4**, and **Xbox Series X|S**. Game launch remains unavailable.
 
+The packager also writes a versioned preparation record with the diagnostic framework name and its unsigned SHA-256. Home checks the record and the presence of the supported diagnostic framework. Signing can change the framework hash, so the recorded digest identifies the pre-signing build. This check establishes module presence only. Executable validation, game ABI checks and launch remain future work.
+
 The packager looks for `AppXManifest.xml` at the supplied folder root, ignoring filename case. It reads `Properties/DisplayName` or a literal application visual display name and `Identity/@Version`. It stores only the display name, version and platform in the IPA. This option is scoped to Xbox Series packages supplied by the user. It assigns the platform label because the manifest's device family can say `Windows.Universal`. Resource-only names such as `ms-resource:Name` require separate resolution.
 
 Microsoft documents `AppXManifest.xml` as generated package metadata. A loose game folder may come from a different stage of the build pipeline. [Microsoft GDK manifest overview](https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/game-config/microsoftgameconfig-overview)
