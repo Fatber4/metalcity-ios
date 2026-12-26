@@ -106,6 +106,49 @@ Choose a fresh binding output directory for each prepare run. The packager check
 
 Import the output through **SideStore → My Apps → +**, then open the standalone app. Tap **Diagnostics → CPU and System APIs → Verify prepared module imports** twice. Both runs should report ABI 2, status 0, 22 inspected, four bound, 18 unresolved, zero invalid bindings and zero live allocations or handles. Return both complete log blocks, including the binding verification, unresolved count, readiness, load and binding timings and memory readings, plus iPhone model, OS and signing method. Keep the private per-slot report and generated files local.
 
+## Dependency and CRT verification
+
+The detailed paired interface reports the primary and dependency images independently. It shows each temporary guest base, relocation and mapping results, imports, and cleanup, then reports combined binding totals. Both images share one framework load and one exclusive RT_MULTI session. Registration rejects overlapping ranges. A cross-module IAT value must point to a named code export in the live dependency mapping and resolve to its lifted dispatch entry. Cleanup removes both images and their import tokens. The prior single and paired entry points remain available for older apps.
+
+The [pinned BareMetalVI-iOS source](https://github.com/Zapre/BareMetalVI-iOS/tree/e704259a1e9da89fb20d0daf8e182c8268bab8b3) supplies `rt_host.c` and the lifter. Its `native::dll::WithTitleDlls` and `baremetal_rt::attach_unit` inform image ownership. The CRT adapters follow `host_posix/ucrt/heap.rs` and `host_posix/ucrt/string.rs`. MetalCity adapts their semantics to its checked ranges and session-owned allocations. The named heap adapters allow up to 64 live allocations and 1 MiB total, verify alignment and multiplication, and free only exact owned pointers. `strncmp` compares unsigned bytes within the registered images or live heap blocks. The Windows differential fixture calls all four APIs from a project-owned PE and its lift, with additional tests for overflow, bounds and cleanup. The guest thread does not yet expose CRT errno or new-handler modes. [Microsoft CRT reference](https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-reference) · [Win64 calling convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention)
+
+The pinned fork's loader and HLE cover broader behavior through their own module, thread, synchronization and handle state. BareMetalVI and VIvid remain architecture references. Larp's public repository provided no verified replacement for these bounded providers. The requested xcl source URL was inaccessible during review. Public GDK material describes the development API and does not verify aliases for these console imports. No external HLE source was copied into the provider adapters. Continue to retain the pinned GPL-3.0-or-later source and notices for builds that link it. [BareMetalVI](https://github.com/BareMetalVI/BareMetalVI) · [VIvid](https://github.com/Deya012/VIvid) · [Larp](https://github.com/larp-more-better/larp-more-better) · [Public GDK](https://github.com/microsoft/GDK)
+
+The earlier iPhone log verifies 6/22 primary bindings. Reclassifying the private import tables with the new registry yields this local plan. Device verification of the new bindings and the separate dependency report is pending.
+
+| Image | Slots | Planned bindings | Unresolved | Cross-module targets |
+|---|---:|---:|---:|---:|
+| Primary | 22 | 8 | 14 | 2 |
+| Dependency | 41 | 7 | 34 | 0 |
+| Combined | 63 | 15 | 48 | 2 |
+
+Remaining primary requirements include module lookup and loading, guest thread identity, interlocked list layout, CRT startup and shutdown, and exception filtering. The dependency also needs guest unwind and context records, last-error and process state, critical sections, interlocked lists, FLS, pointer encoding, and additional CRT conversion, formatting and failure behavior. Forwarders, ordinal or data bindings without verified identity and type, and API-set names outside the exact provider list require additional evidence. The Windows preparation report keeps each slot, signature evidence, provider and blocker under the ignored build directory. Real DLL initialization, TLS callbacks and guest calls stay disabled.
+
+### Package and test the detailed report
+
+After publication, manually run **BareMetalVI AOT Subsystem CI** on `feature/dependency-import-resolution` with its defaults. The Windows job tests synthetic fixtures and the macOS job builds and tests the generic app. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. **Windows iOS Toolchain Support** can also produce that artifact on its own with default settings.
+
+Use an x64 Visual Studio Developer PowerShell from the repository root. Supply the original files and their complete prior AOT reports. Use the same compiler cache as the prior lift.
+
+```powershell
+$env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
+$env:CARGO_TARGET_DIR = (Resolve-Path .\build\loader-abi-v3\cargo).Path
+$PrimaryDll = 'E:\path\to\primary.dll'
+$DependencyDll = 'E:\path\to\dependency.dll'
+$PrimaryAot = '.\build\title-aot\primary-report-directory'
+$DependencyAot = '.\build\title-aot\dependency-report-directory'
+$GenericIpa = '.\build\generic-pair\MetalCity-generic-unsigned.ipa'
+$OutputDir = '.\build\title-inspection\dependency-device'
+python .\tools\windows\title_inspection.py prepare $PrimaryDll $PrimaryAot $OutputDir --dependency $DependencyDll $DependencyAot
+if ($LASTEXITCODE -ne 0) { throw 'Paired title preparation failed' }
+python .\tools\windows\title_inspection.py package $GenericIpa $OutputDir "$OutputDir\MetalCity-title-dependency-unsigned.ipa" --require-pair-diagnostics
+if ($LASTEXITCODE -ne 0) { throw 'Paired IPA packaging failed' }
+```
+
+Supply a fresh output directory for each preparation. The packager validates the unsigned library digest and both entry points. The `--require-pair-diagnostics` flag requires a generic app that can display the detailed pair report. SideStore signing can change the framework digest. The embedded manifest identity must still match the value compiled into the framework.
+
+Install the local IPA in **SideStore → My Apps → +**, open it from the Home Screen, then run **Diagnostics → CPU and System APIs → Verify prepared module imports** twice. Compare each module against its manifest counts. Expect status 0, distinct guest bases, both registration checks, the combined binding totals, and zero remaining allocations or handles. Initialization should report blocked. Return both complete **Title inspection** logs, including load, registration, relocation, mapping, binding and diagnostic timing, both guest bases, cross-module results, footprint and headroom. Include the app build, device model, iOS version and signing method. Keep the IPA, reports and original inputs local.
+
 ## Bounded CPU AOT on Windows
 
 ### Selected DLL readiness

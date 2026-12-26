@@ -7,3 +7,8 @@ typedef struct {
     uint32_t supported, invalidBindings, unresolved, liveHandles;
     uint64_t bindingNs;
 } MetalCityTitleInspection;
+
+typedef struct {
+    uint64_t primaryGuestBase, dependencyGuestBase;
+    uint32_t primaryCrossBindings, dependencyCrossBindings;
+} MetalCityTitlePairDetails;

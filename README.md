@@ -22,7 +22,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Bounded real-title CPU AOT | One local DLL lifted and linked as unsigned ARM64 on Windows. Device execution remains unverified |
 | Upstream runtime diagnostic | Synthetic RT_MULTI execution verified on iPhone |
 | Controlled title DLL inspection | iPhone 17 verified image registration, relocation, import inspection and function mapping for one locally prepared DLL |
-| Typed title imports | One binding verified on iPhone. The next local package prepares four bindings, including three Win32 providers |
+| Typed title imports | iPhone 17 verified 6/22 primary bindings twice. Independent dependency reporting and four bounded CRT providers are implemented for the next private build |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |
@@ -43,7 +43,7 @@ Windows recompiles x86-64 code ahead of time and prepares game-specific IPAs loc
 
 ## Roadmap and contributions
 
-The local analyzer traces imports from the entry module and can select one small dependency for bounded AOT. The next runtime milestone is synthetic image registration and typed import binding with the upstream runtime. [Local compatibility guide](docs/REAL_TITLE_COMPATIBILITY.md)
+The local analyzer traces imports from the entry module and can select a small dependency for bounded AOT. The paired diagnostic checks registration, relocations and import targets. Real initialization remains blocked while required services and dependency behavior await verification. [Local compatibility guide](docs/REAL_TITLE_COMPATIBILITY.md)
 
 Contributions with synthetic fixtures and reproducible tests are welcome. Use lawfully obtained software for local research and keep proprietary game files, keys, SDK materials, game-derived binaries and signing credentials local. [Roadmap](docs/ROADMAP.md) · [Research summary](PROJECT_SUMMARY.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 

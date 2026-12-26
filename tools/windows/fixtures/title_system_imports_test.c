@@ -13,6 +13,20 @@ static u32 test_pid;
 static u64 title_monotonic_ns(void) { return test_counter; }
 static u64 title_realtime_ns(void) { return test_realtime; }
 static u32 title_process_id(void) { return test_pid; }
+static _Alignas(16) u8 heap_block[64];
+static unsigned heap_in_use, heap_releases;
+static void *title_host_allocate(u32 bytes) {
+    if (heap_in_use || bytes > sizeof heap_block) return NULL;
+    heap_in_use = 1;
+    memset(heap_block, 0xab, sizeof heap_block);
+    return heap_block;
+}
+static void title_host_release(void *pointer) {
+    if (pointer != heap_block || !heap_in_use) __builtin_trap();
+    heap_in_use = 0;
+    ++heap_releases;
+}
+void rt_trap(const char *reason) { (void)reason; __builtin_trap(); }
 
 static int title_guest_range(u64 address, u32 width, u32 required, u32 forbidden) {
     if (!*rt_unit.img || address < (u64)*rt_unit.img) return 0;
@@ -83,5 +97,28 @@ __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u3
     cpu.r[2] = base + 17;
     title_copy_import(&cpu);
     if (cpu.r[0] || ld32(title_image + 16) != 0xdeadbeefu) return 12;
+
+    cpu.r[1] = UINT64_MAX;
+    cpu.r[2] = 2;
+    title_calloc_import(&cpu);
+    if (cpu.r[0] || heap_in_use) return 13;
+    cpu.r[1] = 4;
+    title_calloc_import(&cpu);
+    if (cpu.r[0] != (u64)heap_block || ld64(heap_block) || !heap_in_use) return 14;
+    if (!title_access((u64)heap_block + 7, 1, 0x80000000, 0x20000000) ||
+        title_access((u64)heap_block + 7, 2, 0x40000000, 0)) return 15;
+    cpu.r[1] = (u64)heap_block + 1;
+    title_free_import(&cpu);
+    if (!heap_in_use || heap_releases) return 16;
+    cpu.r[1] = (u64)heap_block;
+    title_free_import(&cpu);
+    title_free_import(&cpu);
+    if (heap_in_use || heap_releases != 1 || title_access((u64)heap_block, 1, 0x40000000, 0)) return 17;
+    cpu.r[1] = 16;
+    title_malloc_import(&cpu);
+    if (cpu.r[0] != (u64)heap_block || !heap_in_use) return 18;
+    title_heap_clear();
+    if (heap_in_use || heap_releases != 2 || title_heap_bytes) return 19;
+    heap_releases = 0;
     return 0;
 }

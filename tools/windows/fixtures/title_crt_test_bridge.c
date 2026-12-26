@@ -1,0 +1,47 @@
+/* Windows differential harness for a project-owned lifted guest. */
+#include "rt.h"
+#include "aot_host_memory.h"
+#include "title_crt_image.h"
+
+static void *title_host_allocate(u32 bytes) { return malloc(bytes); }
+static void title_host_release(void *pointer) { free(pointer); }
+static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+    (void)ptr; (void)width; (void)required; (void)forbidden;
+    return 0;
+}
+static u64 title_monotonic_ns(void) { return 0; }
+static u64 title_realtime_ns(void) { return 0; }
+static u32 title_process_id(void) { return 0; }
+void rt_trap(const char *reason) { (void)reason; __builtin_trap(); }
+#include "title_system_imports.h"
+
+static _Alignas(16) u8 image[TITLE_CRT_IMAGE_BYTES];
+static u8 tokens[TITLE_IMPORT_LIMIT];
+
+void rt_dispatch(Cpu *cpu, u64 address) {
+    u64 index = address - (u64)tokens;
+    if (index >= TITLE_IMPORT_LIMIT || !title_import_adapters[index].handler) rt_trap("invalid fixture token");
+    cpu->r[4] += 8;
+    title_import_adapters[index].handler(cpu);
+}
+
+__declspec(dllexport) u32 title_crt_lifted(void) {
+    _Alignas(16) u8 stack[512] = {0};
+    Cpu cpu = {0};
+    cpu.r[4] = (u64)(stack + sizeof stack - 0x48);
+    IMG = image;
+    st64(image + TITLE_MALLOC_IAT, (u64)&tokens[TITLE_IMPORT_MALLOC]);
+    st64(image + TITLE_CALLOC_IAT, (u64)&tokens[TITLE_IMPORT_CALLOC]);
+    st64(image + TITLE_FREE_IAT, (u64)&tokens[TITLE_IMPORT_FREE]);
+    st64(image + TITLE_STRNCMP_IAT, (u64)&tokens[TITLE_IMPORT_STRNCMP]);
+    u32 result = 0;
+    for (unsigned i = 0; i < rt_table_n; ++i) {
+        if (rt_table[i].rva != TITLE_CRT_ENTRY || rt_table[i].pad) continue;
+        rt_table[i].fn(&cpu);
+        if (!title_heap_bytes && cpu.r[4] == (u64)(stack + sizeof stack - 0x40)) result = (u32)cpu.r[0];
+        break;
+    }
+    title_heap_clear();
+    IMG = NULL;
+    return result;
+}

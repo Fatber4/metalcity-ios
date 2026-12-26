@@ -36,6 +36,8 @@ static u64 title_realtime_ns(void) {
     return (u64)value.tv_sec * 1000000000ull + (u64)value.tv_nsec;
 }
 static u32 title_process_id(void) { return (u32)getpid(); }
+static void *title_host_allocate(u32 bytes) { return malloc(bytes); }
+static void title_host_release(void *pointer) { free(pointer); }
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden);
 #include "title_system_imports.h"
@@ -69,15 +71,22 @@ static int title_code_rva(const void *context, u32 rva) {
     return in_section((const TitleImage *)context, rva, 1, 0x20000000, 0x80000000);
 }
 
-static int register_image(const TitleImage *image, unsigned index, u8 **buffer, MetalCityTitleInspection *report) {
+static int register_image(const TitleImage *image, unsigned index, u8 **buffer, MetalCityTitleInspection *report,
+                          uint64_t *guestBase) {
     int valid = title_dispatch_valid(image->unit, image->functions, image->functionCount, title_code_rva, image);
     if (!valid || *image->unit->img) return 0;
     u64 start = uptime();
     u8 *backing = *buffer = malloc(image->size);
     if (!backing || (u64)backing > UINT64_MAX - image->size || (u64)backing == image->preferred) return 0;
+    if (images_n() != index) return 0;
+    for (unsigned i = 0; i < index; ++i) {
+        u64 base = (u64)images[i].base;
+        if ((u64)backing < base + images[i].size && base < (u64)backing + image->size) return 0;
+    }
     memcpy(backing, image->bytes, image->size);
     rt_image_add(backing, image->size, image->unit);
     if (images_n() != index + 1 || *image->unit->img != backing) return 0;
+    *guestBase = (u64)backing;
     report->imageBytes = image->size;
     report->registered = 1;
     report->registrationNs = uptime() - start;
@@ -99,8 +108,10 @@ static int register_image(const TitleImage *image, unsigned index, u8 **buffer, 
         if (!entry || entry->pad) return 0;
         ++report->functions;
     }
-    for (unsigned i = 0; i < image->exportCount; ++i)
-        if (lookup(&images[index], image->exports[i])) ++report->exportsMapped;
+    for (unsigned i = 0; i < image->exportCount; ++i) {
+        const RtEntry *entry = lookup(&images[index], image->exports[i]);
+        if (entry && !entry->pad) ++report->exportsMapped;
+    }
     report->mappingNs = uptime() - start;
     return report->exportsMapped == image->exportCount;
 }
@@ -136,7 +147,12 @@ static u64 host_token(u32 kind) {
 
 static u64 dependency_address(const RtImg *mapped, u32 rva) {
 #if TITLE_HAS_DEPENDENCY
-    if (mapped && in_section(&dependency_image, rva, 1, 0x20000000, 0x80000000)) {
+    if (images_n() == 2 && mapped == &images[1] && mapped->base == *dependency_image.unit->img &&
+        rva < mapped->size && in_section(&dependency_image, rva, 1, 0x20000000, 0x80000000)) {
+        int exported = 0;
+        for (unsigned i = 0; i < dependency_image.exportCount; ++i)
+            if (dependency_image.exports[i] == rva) exported = 1;
+        if (!exported) return 0;
         const RtEntry *entry = lookup(mapped, rva);
         if (entry && !entry->pad) return (u64)(mapped->base + rva);
     }
@@ -147,7 +163,8 @@ static u64 dependency_address(const RtImg *mapped, u32 rva) {
     return 0;
 }
 
-static int bind_imports(const TitleImage *image, const RtImg *dependency, MetalCityTitleInspection *report) {
+static int bind_imports(const TitleImage *image, const RtImg *dependency, MetalCityTitleInspection *report,
+                        u32 *crossBindings) {
     u8 *backing = *image->unit->img;
     u64 start = uptime();
     for (unsigned i = 0; i < image->importCount; ++i) {
@@ -160,12 +177,14 @@ static int bind_imports(const TitleImage *image, const RtImg *dependency, MetalC
         st64(slot, address);
         if (ld64(slot) != address) return 0;
         ++report->bound;
+        if (import->dependencyRVA) ++*crossBindings;
     }
     report->bindingNs = uptime() - start;
     return 1;
 }
 
 static void clear_registry(void) {
+    title_heap_clear();
     for (unsigned i = 0; i < n_imps; ++i) {
         free((void *)imps[i].name);
         memset(&imps[i], 0, sizeof imps[i]);
@@ -182,11 +201,13 @@ static void clear_registry(void) {
     __atomic_store_n(&n_images, 0, __ATOMIC_RELEASE);
 }
 
-static int32_t verify(const char *identity, MetalCityTitleInspection *report, MetalCityTitleInspection *dependency) {
-    if (!identity || !report || !dependency || report == dependency ||
+static int32_t verify(const char *identity, MetalCityTitleInspection *report, MetalCityTitleInspection *dependency,
+                      MetalCityTitlePairDetails *details) {
+    if (!identity || !report || !dependency || report == dependency || !details ||
         __atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) return 1;
     memset(report, 0, sizeof *report);
     memset(dependency, 0, sizeof *dependency);
+    memset(details, 0, sizeof *details);
     int32_t status = 2;
     u8 *primary_buffer = NULL, *dependency_buffer = NULL;
     const RtImg *dependency_mapping = NULL;
@@ -194,23 +215,30 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
 #if TITLE_HAS_DEPENDENCY
     dependency->unresolved = dependency_image.importCount;
 #endif
-    if (memcmp(identity, title_identity, sizeof title_identity) || images_n() || n_imps ||
+    if (strcmp(identity, title_identity) || images_n() || n_imps ||
         *primary_image.unit->img) goto done;
 #if TITLE_HAS_DEPENDENCY
     if (*dependency_image.unit->img) goto done;
 #endif
-    if (!register_image(&primary_image, 0, &primary_buffer, report)) { status = 3; goto cleanup; }
+    if (!register_image(&primary_image, 0, &primary_buffer, report, &details->primaryGuestBase)) {
+        status = 3;
+        goto cleanup;
+    }
 #if TITLE_HAS_DEPENDENCY
-    if (!register_image(&dependency_image, 1, &dependency_buffer, dependency)) { status = 4; goto cleanup; }
+    if (!register_image(&dependency_image, 1, &dependency_buffer, dependency, &details->dependencyGuestBase)) {
+        status = 4;
+        goto cleanup;
+    }
     dependency_mapping = &images[1];
     if (!inspect_imports(&dependency_image, dependency) ||
-        !bind_imports(&dependency_image, NULL, dependency)) {
+        !bind_imports(&dependency_image, NULL, dependency, &details->dependencyCrossBindings)) {
         ++dependency->invalidBindings;
         status = 5;
         goto cleanup;
     }
 #endif
-    if (!inspect_imports(&primary_image, report) || !bind_imports(&primary_image, dependency_mapping, report)) {
+    if (!inspect_imports(&primary_image, report) ||
+        !bind_imports(&primary_image, dependency_mapping, report, &details->primaryCrossBindings)) {
         ++report->invalidBindings;
         status = 6;
         goto cleanup;
@@ -223,7 +251,10 @@ cleanup:
     free(dependency_buffer);
     free(primary_buffer);
 done:
-    if (status) report->bound = dependency->bound = 0;
+    if (status) {
+        report->bound = dependency->bound = 0;
+        details->primaryCrossBindings = details->dependencyCrossBindings = 0;
+    }
     report->liveAllocations = dependency->liveAllocations = images_n() + n_imps;
     __atomic_clear(&busy, __ATOMIC_RELEASE);
     return status;
@@ -231,12 +262,19 @@ done:
 
 int32_t metalcity_verify_title_imports_v2(const char *identity, MetalCityTitleInspection *report) {
     MetalCityTitleInspection dependency;
-    return verify(identity, report, &dependency);
+    MetalCityTitlePairDetails details;
+    return verify(identity, report, &dependency, &details);
 }
 
 #if TITLE_HAS_DEPENDENCY
 int32_t metalcity_verify_title_dependency_v1(const char *identity, MetalCityTitleInspection *report,
                                             MetalCityTitleInspection *dependency) {
-    return verify(identity, report, dependency);
+    MetalCityTitlePairDetails details;
+    return verify(identity, report, dependency, &details);
+}
+
+int32_t metalcity_verify_title_dependency_v2(const char *identity, MetalCityTitleInspection *report,
+                                            MetalCityTitleInspection *dependency, MetalCityTitlePairDetails *details) {
+    return verify(identity, report, dependency, details);
 }
 #endif

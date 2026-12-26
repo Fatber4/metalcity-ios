@@ -22,6 +22,7 @@ FRAMEWORK = "MetalCityTitleInspection"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
 EXPORTS = (b"_metalcity_verify_title_imports_v2",)
 MULTI_EXPORT = b"_metalcity_verify_title_dependency_v1"
+PAIR_DETAILS_EXPORT = b"_metalcity_verify_title_dependency_v2"
 
 MS_API = "https://learn.microsoft.com/en-us/windows/win32/api/"
 POSIX = "crates/baremetal-hle/src/host_posix"
@@ -48,6 +49,21 @@ BINDINGS = {
         POSIX + ".rs::GetCurrentProcessId",
     ),
 }
+CRT_API = "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/"
+for symbol, signature, policy in (
+    ("malloc", "void *(size_t)", "owned aligned heap block under the session byte and slot budget"),
+    ("calloc", "void *(size_t, size_t)", "checked multiplication and zeroed owned allocation"),
+    ("free", "void (void *)", "release only an exact live allocation in the shared heap"),
+):
+    BINDINGS["api-ms-win-crt-heap-l1-1-0.dll", symbol] = (
+        symbol.upper(), f"title_{symbol}_import", signature, CRT_API + symbol, policy,
+        f"{POSIX}/ucrt/heap.rs::{symbol}",
+    )
+BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strncmp"] = (
+    "STRNCMP", "title_strncmp_import", "int (const char *, const char *, size_t)",
+    CRT_API + "strncmp-wcsncmp-mbsncmp-mbsncmp-l", "checked unsigned-byte reads to NUL, count or diagnostic limit",
+    f"{POSIX}/ucrt/string.rs::strncmp",
+)
 
 
 def binding_for(row):
@@ -57,6 +73,8 @@ def binding_for(row):
 def import_support(row):
     binding = binding_for(row)
     if binding:
+        if binding[0] in ("MALLOC", "CALLOC", "FREE", "STRNCMP"):
+            return "bounded CRT provider"
         return "bounded memcpy adapter" if binding[0] == "COPY" else "bounded Win32 provider"
     if row["module"].lower().startswith(("api-ms-", "ext-ms-")):
         return "Xbox API-set mapping unverified"
@@ -77,6 +95,9 @@ def audit_import(row):
                       runtimeState="registered image and RT_MULTI token registry",
                       aliasEvidence=None if kind == "COPY" else "public Win32 ABI and pinned upstream dispatch",
                       remainingBlocker=None)
+        if kind in ("MALLOC", "CALLOC", "FREE"):
+            result.update(runtimeState="shared session-owned heap, 64 live blocks and 1 MiB maximum",
+                          executionLimit="guest CRT errno, new-handler modes and general heap integration pending")
     else:
         module, symbol = row["module"].lower(), row["function"]
         if module.startswith("api-ms-win-core-libraryloader-"):
@@ -99,6 +120,23 @@ def audit_import(row):
                           remainingBlocker="requires guest SEH and unwind context")
         elif symbol == "__std_type_info_destroy_list":
             result.update(remainingBlocker="requires a compatible registered CRT provider with RTTI allocation ownership")
+        else:
+            blockers = {
+                "api-ms-win-core-rtlsupport-": ("host_posix.rs::exceptions", "requires guest unwind tables, context and continuation support"),
+                "api-ms-win-core-errorhandling-": ("host_posix.rs", "requires owned guest TEB last-error or SEH dispatch state"),
+                "api-ms-win-core-interlocked-": ("host_posix/system.rs", "requires an aligned, shared atomic Win64 SLIST representation"),
+                "api-ms-win-core-synch-": ("host_posix.rs", "requires guest critical-section ownership, waiters and thread identity"),
+                "api-ms-win-core-fibers-": ("host_posix.rs", "requires guest FLS slots, per-thread values and teardown callbacks"),
+                "api-ms-win-core-util-": ("host_posix.rs", "requires matching process pointer encoding and decoding state"),
+                "api-ms-win-core-processthreads-": ("host_posix.rs", "requires guest process handles, isolated exit or guest CPU feature policy"),
+                "api-ms-win-crt-stdio-": ("host_posix/ucrt/stdio.rs", "requires checked Win64 va_list and CRT format semantics"),
+                "api-ms-win-crt-convert-": ("host_posix/ucrt", "requires bounded string parsing and matching CRT errno"),
+                "api-ms-win-crt-string-": ("host_posix/ucrt/string.rs", "requires bounded destination and CRT invalid-parameter policy"),
+            }
+            for prefix, (source, blocker) in blockers.items():
+                if module.startswith(prefix):
+                    result.update(upstream="crates/baremetal-hle/src/" + source, remainingBlocker=blocker)
+                    break
     return result
 
 
@@ -302,7 +340,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             dependency_audit = [audit_import(row) for row in dep_bindings]
             resolver = ImportResolver([dict(dep_meta, path=dep_pe.name)])
             for index, row in enumerate(bindings):
-                if planned[index] or row["module"].lower() != dep_pe.name.lower():
+                if planned[index] or row["module"].lower() != dep_pe.name.lower() or row["function"].startswith("#"):
                     continue
                 resolved = resolver.resolve(row["module"], row["function"])
                 if (resolved["status"] == "local export candidate" and len(resolved["chain"]) == 1 and
@@ -315,7 +353,9 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                                           relocationCount=len(dep_plan[3]), importCount=len(dep_plan[4]),
                                           importsSupported=sum(item is not None for item in dep_providers),
                                           functionCount=len(dep_functions), codeExportCount=len(dep_plan[-1]),
+                                          crossBindings=0, tls=dep_meta["tls"], exceptionBytes=dep_meta["exceptionDirectoryBytes"],
                                           liftedSourceSHA256={path.name: aot.digest(path) for path in sources})
+            manifest.update(pairDetailsVersion=2, crossBindings=sum(target != 0 for target in targets))
             dependency_header = image_header("dependency", dep_plan, dep_functions, dep_providers,
                                              [0] * len(dep_bindings))
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
@@ -349,6 +389,15 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             },
             "imports": audit,
             "dependencyImports": dependency_audit,
+            "dependencyImportCounts": None if dependency_audit is None else {
+                "discovered": len(dependency_audit),
+                "supported": manifest["dependency"]["importsSupported"],
+                "unresolved": len(dependency_audit) - manifest["dependency"]["importsSupported"],
+                "bound": None,
+            },
+            "unresolvedBySubsystem": dict(Counter(
+                row["module"].lower() for row in [*audit, *(dependency_audit or [])] if row["remainingBlocker"]
+            )),
             "sections": current["sections"], "exports": current["exports"],
             "preferredBase": preferred, "referenceBase": reference_base,
             "relocations": [dict(slotRVA=slot, original=preferred + target, referenceRelocated=reference_base + target)
@@ -368,7 +417,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             stream.write(b"\n" + (ios.FIXTURES / "title_inspection.c").read_bytes())
         if dependency:
             experiment.passed("lift", dependencyFunctionCount=len(dep_functions), dependencyStubCount=0)
-        return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT,) if dependency else EXPORTS,
+        return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT, PAIR_DETAILS_EXPORT) if dependency else EXPORTS,
                     additional_sources=sources,
                     extra_host_symbols=("_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp"))
 
@@ -376,13 +425,13 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                          compiler, upstream, llvm, None, inspection_adapter=adapt):
         raise ValueError(experiment.report["error"])
     library = ios.read_library(output / "analysis.dylib")
-    exports = EXPORTS + (MULTI_EXPORT,) if dependency else EXPORTS
+    exports = EXPORTS + (MULTI_EXPORT, PAIR_DETAILS_EXPORT) if dependency else EXPORTS
     ios.inspect_macho(library, expected_install_name=INSTALL_NAME, required_exports=exports, forbid_initializers=True)
     manifest.update(librarySHA256=sha256(library).hexdigest(), libraryBytes=len(library))
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
-def package(generic, build, output):
+def package(generic, build, output, *, require_pair_diagnostics=False):
     if not output.is_relative_to((aot.ROOT / "build/title-inspection").resolve()):
         raise ValueError("Keep the private IPA under build/title-inspection")
     manifest = json.loads((build / "manifest.json").read_text(encoding="utf-8"))
@@ -392,11 +441,15 @@ def package(generic, build, output):
     if aot.digest(library) != manifest.get("librarySHA256"):
         raise ValueError("Unsigned framework digest differs from its manifest")
     exports = EXPORTS + (MULTI_EXPORT,) if "dependency" in manifest else EXPORTS
+    if manifest.get("pairDetailsVersion") == 2:
+        exports += (PAIR_DETAILS_EXPORT,)
+    if require_pair_diagnostics and PAIR_DETAILS_EXPORT not in exports:
+        raise ValueError("Prepare a paired framework with the detailed dependency interface")
     ios.inspect_macho(ios.read_library(library), expected_install_name=INSTALL_NAME,
                       required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
-                       required_app_marker=EXPORTS[0][1:])
+                       required_app_marker=(PAIR_DETAILS_EXPORT if require_pair_diagnostics else EXPORTS[0])[1:])
 
 
 def main():
@@ -411,13 +464,16 @@ def main():
     packager = sub.add_parser("package")
     for name in ("generic", "build", "output"):
         packager.add_argument(name, type=Path)
+    packager.add_argument("--require-pair-diagnostics", action="store_true",
+                          help="require the newer generic app that reports both images")
     args = parser.parse_args()
     try:
         if args.command == "prepare":
             prepare(args.pe.resolve(), args.previous.resolve(), args.output.resolve(), args.upstream.resolve(),
                     args.llvm_bin, tuple(path.resolve() for path in args.dependency) if args.dependency else None)
         else:
-            print(json.dumps(package(args.generic, args.build, args.output.resolve()), indent=2))
+            print(json.dumps(package(args.generic, args.build, args.output.resolve(),
+                                     require_pair_diagnostics=args.require_pair_diagnostics), indent=2))
     except (OSError, ValueError, KeyError, TypeError, struct.error) as error:
         parser.exit(1, f"Title inspection: {error}\n")
 

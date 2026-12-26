@@ -1,6 +1,6 @@
 # Named system library imports
 
-The typed title diagnostic allows three exact Win32 API-set and symbol pairs for the performance counter, UTC file time and process ID. The Windows loader confirmed these pairs and the pinned BareMetalVI-iOS host supplies matching behavior. The diagnostic records these as bounded compatibility providers, with Xbox execution still pending. Other API-set aliases remain unresolved. [Typed import verification](REAL_TITLE_COMPATIBILITY.md#typed-import-verification)
+The typed title diagnostic allows exact Win32 API-set and symbol pairs for the performance counter, UTC file time, process ID, `malloc`, `calloc`, `free` and `strncmp`. The pinned BareMetalVI-iOS host supplies the semantic reference. The Windows loader and the lifted synthetic guest exercise the CRT names and successful call paths. Guest CRT errno, new-handler modes, wider memory integration and Xbox execution remain pending. Other API-set aliases require their own evidence. [Paired title verification](REAL_TITLE_COMPATIBILITY.md#dependency-and-crt-verification)
 
 The first slice uses three real Win32 clock interfaces. The synthetic Win64 PE imports them by name from `KERNEL32.dll`. BareMetalVI-iOS recompiles the PE, and the checked MetalCity bridge maps the three IAT slots to typed host handlers. Xbox Series X|S title import tables and console-specific module aliases remain unverified.
 

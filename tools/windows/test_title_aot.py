@@ -83,6 +83,66 @@ class AnalysisTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("METALCITY_TEST_TITLE_AOT") == "1", "requires the pinned AOT build job")
 class PinnedToolchainTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "uses native Win64 CRT imports")
+    def test_title_crt_guest_matches_native(self):
+        upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
+        llvm = Path(os.environ["METALCITY_LLVM_BIN"]).resolve()
+        compiler = aot.prepare_recompiler(upstream, Path(os.environ["CARGO_TARGET_DIR"]).resolve())
+        clang = ios.find_tool("clang", llvm)
+        linker = ios.find_tool("lld-link", llvm)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+
+            def import_lib(module, symbols):
+                definition = output / (module + ".def")
+                library = output / (module + ".lib")
+                definition.write_text(f"LIBRARY {module}\nEXPORTS\n" + "\n".join(symbols) + "\n", encoding="ascii")
+                ios.run_tool([linker, "/lib", "/machine:x64", f"/def:{definition}", f"/out:{library}"])
+                return library
+
+            def compile_coff(source, obj, includes=()):
+                ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
+                              "-fno-stack-protector", *includes, "-c", source, "-o", obj])
+
+            heap = import_lib("api-ms-win-crt-heap-l1-1-0.dll", ("malloc", "calloc", "free"))
+            string = import_lib("api-ms-win-crt-string-l1-1-0.dll", ("strncmp",))
+            native, guest_obj = output / "guest.dll", output / "guest.obj"
+            ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
+                          ios.FIXTURES / "title_crt_guest.s", "-o", guest_obj])
+            ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/export:title_crt_guest",
+                          f"/out:{native}", guest_obj, heap, string])
+            metadata = inspect_module(native, native.name)
+            self.assertEqual(len(metadata["imports"]), 4)
+            self.assertTrue(all(title_inspection.binding_for(row) for row in metadata["imports"]))
+            defines = {"TITLE_CRT_IMAGE_BYTES": metadata["imageSize"],
+                       "TITLE_CRT_ENTRY": metadata["exports"][0]["rva"]}
+            defines.update({f"TITLE_{row['function'].upper()}_IAT": row["iatRVA"] for row in metadata["imports"]})
+            (output / "title_crt_image.h").write_text(
+                "".join(f"#define {key} {value}u\n" for key, value in defines.items()), encoding="ascii")
+            lifted = output / "lifted"
+            lifted.mkdir()
+            process = subprocess.run([compiler, "lift-split", native, lifted, "64"],
+                                     capture_output=True, text=True, check=True)
+            self.assertIn("1 functions, 1 lifted, 0 stubbed", process.stdout + process.stderr)
+            includes = ("-I", output, "-I", lifted, "-isystem", upstream / "tools/ios/sysroot/usr/include")
+            objs = []
+            for source in [*sorted(lifted.glob("tu_*.c")), lifted / "table.c", lifted / "rt_unit.c",
+                           ios.FIXTURES / "title_crt_test_bridge.c"]:
+                obj = output / (source.stem + ".obj")
+                compile_coff(source, obj, includes)
+                objs.append(obj)
+            translated = output / "lifted.dll"
+            ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", f"/out:{translated}", *objs, heap])
+            # Run the lifted code in a subprocess so a bad dispatch fails the test without terminating the suite.
+            command = (
+                "import ctypes, sys\n"
+                "native = ctypes.WinDLL(sys.argv[1]).title_crt_guest\n"
+                "lifted = ctypes.WinDLL(sys.argv[2]).title_crt_lifted\n"
+                "for _ in range(2):\n"
+                "    assert native() == lifted() == 17\n"
+            )
+            ios.run_tool([sys.executable, "-c", command, native, translated])
+
     @unittest.skipUnless(os.name == "nt", "uses a native Windows test library")
     def test_title_dispatch_table_with_extra_entries(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
@@ -298,14 +358,39 @@ class PinnedToolchainTests(unittest.TestCase):
             self.assertEqual(paired["importsSupported"], 1)
             self.assertEqual(paired["dependency"]["functionCount"], 1)
             self.assertEqual(paired["dependency"]["peSHA256"], engine_digest)
+            self.assertEqual((paired["pairDetailsVersion"], paired["crossBindings"],
+                              paired["dependency"]["crossBindings"]), (2, 1, 0))
             audit = json.loads((joint / "private-inspection.json").read_text())
             self.assertEqual(audit["imports"][0]["bindingStatus"], "lifted dependency export")
             self.assertEqual(audit["imports"][0]["providerRVA"], engine_module["exports"][0]["rva"])
             ios.inspect_macho(
                 (joint / "analysis.dylib").read_bytes(),
-                required_exports=title_inspection.EXPORTS + (title_inspection.MULTI_EXPORT,),
+                required_exports=title_inspection.EXPORTS + (title_inspection.MULTI_EXPORT,
+                                                              title_inspection.PAIR_DETAILS_EXPORT),
                 expected_install_name=title_inspection.INSTALL_NAME, forbid_initializers=True,
             )
+            for detailed in (False, True):
+                generic = parent / f"generic-{detailed}.ipa"
+                with zipfile.ZipFile(generic, "w") as archive:
+                    archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
+                        "CFBundleIdentifier": "dev.metalcity.ssdprobe", "CFBundleExecutable": "SSDProbe",
+                    }))
+                    app = zipfile.ZipInfo(f"{ios.APP}/SSDProbe")
+                    app.create_system = 3
+                    app.external_attr = (stat.S_IFREG | 0o755) << 16
+                    marker = title_inspection.PAIR_DETAILS_EXPORT if detailed else title_inspection.EXPORTS[0]
+                    archive.writestr(app, sample_macho(library=False) + marker[1:] + b"\0")
+                digest = aot.digest(generic)
+                ipa = parent / "synthetic-pair.ipa"
+                if detailed:
+                    result = title_inspection.package(generic, joint, ipa, require_pair_diagnostics=True)
+                    with zipfile.ZipFile(ipa) as archive:
+                        self.assertIsNone(archive.testzip())
+                        self.assertEqual(archive.read(result["embedded"]), (joint / "analysis.dylib").read_bytes())
+                else:
+                    with self.assertRaisesRegex(ValueError, "ABI|entry point|diagnostic"):
+                        title_inspection.package(generic, joint, ipa, require_pair_diagnostics=True)
+                self.assertEqual(aot.digest(generic), digest)
 
     def test_lifts_synthetic_fixture_and_rejects_unsupported_instruction(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"])

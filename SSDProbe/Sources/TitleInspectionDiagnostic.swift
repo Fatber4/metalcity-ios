@@ -3,13 +3,17 @@ import Foundation
 enum TitleInspectionDiagnostic {
     private typealias Inspect = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>) -> Int32
     private typealias InspectPair = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>) -> Int32
+    private typealias InspectPairDetails = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitlePairDetails>) -> Int32
 
     private struct Dependency: Decodable {
         let imageBytes: UInt64
         let relocationCount, importCount, importsSupported, functionCount, codeExportCount: UInt32
+        let crossBindings, exceptionBytes: UInt32?
+        let tls: Bool?
 
         var isValid: Bool {
-            (1...8_388_608).contains(imageBytes) && importsSupported <= importCount
+            (1...8_388_608).contains(imageBytes) && importsSupported <= importCount &&
+                (crossBindings.map { $0 <= importsSupported } ?? true)
         }
 
         func matches(_ report: MetalCityTitleInspection) -> Bool {
@@ -32,6 +36,7 @@ enum TitleInspectionDiagnostic {
         let importStatuses: [String: UInt32]
         let bindingStatuses: [String: UInt32]?
         let dependency: Dependency?
+        let pairDetailsVersion, crossBindings: UInt32?
     }
 
     private enum ManifestError: Error { case invalid }
@@ -60,7 +65,11 @@ enum TitleInspectionDiagnostic {
                           value.bindingStatuses.map({ counts in
                               counts.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(value.importCount)
                           }) ?? true,
-                          value.dependency.map({ value.abiVersion == 2 && $0.isValid }) ?? true
+                          value.dependency.map({ value.abiVersion == 2 && $0.isValid }) ?? true,
+                          value.pairDetailsVersion.map({ version in
+                              version == 2 && value.dependency?.crossBindings != nil &&
+                                  value.crossBindings.map { $0 <= (value.importsSupported ?? 0) } == true
+                          }) ?? true
                     else { throw ManifestError.invalid }
                     manifest = value
                     log.append("Inspection manifest ABI \(value.abiVersion) PASS")
@@ -68,7 +77,9 @@ enum TitleInspectionDiagnostic {
             ) { handle, log in
                 guard let manifest else { return }
                 let symbol: String
-                if manifest.dependency != nil {
+                if manifest.pairDetailsVersion == 2 {
+                    symbol = "metalcity_verify_title_dependency_v2"
+                } else if manifest.dependency != nil {
                     symbol = "metalcity_verify_title_dependency_v1"
                 } else {
                     symbol = manifest.abiVersion == 2 ? "metalcity_verify_title_imports_v2" : "metalcity_inspect_title"
@@ -76,9 +87,13 @@ enum TitleInspectionDiagnostic {
                 guard let entry = EmbeddedARM64Library.symbol(symbol, in: handle, lines: &log) else { return }
                 var report = MetalCityTitleInspection()
                 var dependencyReport = MetalCityTitleInspection()
+                var details = MetalCityTitlePairDetails()
                 let before = MemorySnapshot.current()
                 let status = manifest.identity.withCString { identity in
-                    if manifest.dependency != nil {
+                    if manifest.pairDetailsVersion == 2 {
+                        let inspect = unsafeBitCast(entry, to: InspectPairDetails.self)
+                        return inspect(identity, &report, &dependencyReport, &details)
+                    } else if manifest.dependency != nil {
                         let inspect = unsafeBitCast(entry, to: InspectPair.self)
                         return inspect(identity, &report, &dependencyReport)
                     }
@@ -87,6 +102,10 @@ enum TitleInspectionDiagnostic {
                 }
                 let after = MemorySnapshot.current()
                 log.append("Inspection status \(status)")
+                log.append("Primary DLL")
+                if manifest.pairDetailsVersion == 2 {
+                    log.append("Primary guest base 0x\(String(details.primaryGuestBase, radix: 16))")
+                }
                 log.append("Image registration \(report.registered)/1, \(report.imageBytes)/\(manifest.imageBytes) backing bytes, \(report.registrationNs) ns")
                 log.append("DIR64 verification \(report.relocations)/\(manifest.relocationCount), \(report.relocationNs) ns")
                 log.append("Import inspection \(report.imports)/\(manifest.importCount), \(report.importNs) ns")
@@ -107,13 +126,35 @@ enum TitleInspectionDiagnostic {
                     log.append("Import classification \(category) \(count)")
                 }
                 log.append("Function mapping \(report.functions)/\(manifest.functionCount), code exports \(report.exportsMapped)/\(manifest.codeExportCount), \(report.mappingNs) ns")
+                log.append("Primary initialization disabled. TLS directory \(manifest.tls), exception metadata \(manifest.exceptionBytes) bytes")
+                log.append("Primary cleanup \(report.liveAllocations) live runtime allocations, \(report.liveHandles) live guest handles")
                 if let dependency = manifest.dependency {
                     let valid = status == 0 && dependency.matches(dependencyReport)
+                    log.append("Dependency DLL")
+                    if manifest.pairDetailsVersion == 2 {
+                        log.append("Dependency guest base 0x\(String(details.dependencyGuestBase, radix: 16))")
+                    }
                     log.append("Dependency verification \(valid ? "PASS" : "FAIL"): image \(dependencyReport.registered)/1, DIR64 \(dependencyReport.relocations)/\(dependency.relocationCount), functions \(dependencyReport.functions)/\(dependency.functionCount), exports \(dependencyReport.exportsMapped)/\(dependency.codeExportCount)")
+                    log.append("Dependency backing \(dependencyReport.imageBytes)/\(dependency.imageBytes) bytes, registration \(dependencyReport.registrationNs) ns, DIR64 \(dependencyReport.relocationNs) ns, mapping \(dependencyReport.mappingNs) ns")
                     log.append("Dependency imports: inspected \(dependencyReport.imports)/\(dependency.importCount), supported \(dependencyReport.supported), bound \(dependencyReport.bound), unresolved \(dependencyReport.unresolved), invalid \(dependencyReport.invalidBindings), \(dependencyReport.bindingNs) ns")
+                    if let tls = dependency.tls, let exceptionBytes = dependency.exceptionBytes {
+                        log.append("Dependency initialization disabled. TLS directory \(tls), exception metadata \(exceptionBytes) bytes")
+                    }
+                    log.append("Dependency cleanup \(dependencyReport.liveAllocations) live runtime allocations, \(dependencyReport.liveHandles) live guest handles")
+                    log.append("Combined binding state")
+                    let bound = UInt64(report.bound) + UInt64(dependencyReport.bound)
+                    let total = UInt64(manifest.importCount) + UInt64(dependency.importCount)
+                    let unresolved = UInt64(report.unresolved) + UInt64(dependencyReport.unresolved)
+                    let invalid = UInt64(report.invalidBindings) + UInt64(dependencyReport.invalidBindings)
+                    log.append("Combined imports \(bound)/\(total) bound, \(unresolved) unresolved, \(invalid) invalid")
+                    if manifest.pairDetailsVersion == 2 {
+                        let crossOK = status == 0 && details.primaryGuestBase != 0 && details.dependencyGuestBase != 0 &&
+                            details.primaryCrossBindings == manifest.crossBindings &&
+                            details.dependencyCrossBindings == dependency.crossBindings
+                        log.append("Cross-module binding \(crossOK ? "PASS" : "FAIL"): primary \(details.primaryCrossBindings)/\(manifest.crossBindings ?? 0), dependency \(details.dependencyCrossBindings)/\(dependency.crossBindings ?? 0)")
+                    }
+                    log.append("Combined initialization readiness: blocked")
                 }
-                log.append("Initialization disabled. TLS directory \(manifest.tls), exception metadata \(manifest.exceptionBytes) bytes")
-                log.append("Cleanup \(report.liveAllocations) live runtime allocations, \(report.liveHandles) live guest handles")
                 let footprint = [before.footprintBytes, after.footprintBytes].compactMap { $0 }.max()
                 let headroom = min(before.availableBytes, after.availableBytes)
                 log.append("Before/after sample extrema \(RDNA2CompilerDiagnostic.format(footprint)) footprint, \(RDNA2CompilerDiagnostic.format(headroom)) minimum headroom")
