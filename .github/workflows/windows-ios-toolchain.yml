@@ -7,6 +7,7 @@ on:
     paths:
       - "tools/windows/**"
       - "SSDProbe/**"
+      - "tools/package_memory_sideload_ipa.sh"
       - "tools/baremetalvi_ffi/**"
       - "tools/prepare_baremetalvi_ffi.py"
       - ".github/actions/build-ios-shader-compiler/**"
@@ -102,12 +103,15 @@ jobs:
           PY
           (cd ipa && zip -qr ../MetalCity-generic-unsigned.ipa Payload)
           unzip -tq MetalCity-generic-unsigned.ipa
+      - name: Package IPA with increased-memory signing request
+        run: bash tools/package_memory_sideload_ipa.sh ipa/Payload/SSDProbe.app SSDProbe/SSDProbe.entitlements MetalCity-memory-sideload.ipa
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-ios-toolchain
           path: |
             MetalCity-generic-unsigned.ipa
+            MetalCity-memory-sideload.ipa
             windows-ios-toolchain.log
             metalcity-build-metadata.json
             SSDProbe/build/WindowsToolchainTests.xcresult

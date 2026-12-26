@@ -59,6 +59,12 @@ The intended path would have to provide all of the following:
 
 VIvid makes the AOT ARM64 route worth studying, but it does not settle whether generated title code can be translated and executed within a signed iOS app. That code-signing and execution path needs a small, game-independent proof. The CPU/runtime path and the D3D12.X-to-Metal path remain separate major projects; a launcher alone does not solve either one. Prioritize direct Metal research and add an intermediate graphics layer only if a concrete component needs it.
 
+## Consolidated roadmap
+
+Local main includes the verified launcher, AOT fixtures, on-device shader compiler and cache, and prepared SSD runtime through `1bc3b2e`. Prepared streaming passed 512/512 checksums in Quick and 16,791/16,791 in Sustained on iPhone 17. Cancellation released resources. The user confirmed physical disconnect and the recovery retry passed. The disconnect error and reauthorization details remain undocumented.
+
+The analyzer remains on `feature/real-title-compatibility` pending synthetic CI and parser review. It reports static PE metadata and preliminary imports. Next, trace direct and transitive dependencies from the entry module, verify API-set mappings, and distinguish title exports from system APIs. Rank likely startup gaps and report unresolved delay imports, ordinals, TLS, relocation and exception requirements. CPU lifting, shader coverage and commercial title startup still need separate verification.
+
 ## Launcher and diagnostics
 
 Prepared streaming is implemented in Game Library through the signed large-stream framework, schema 3 manifest, and existing named guest file service. Windows verified the lifted guest against deterministic and sparse data above 4 GiB. GitHub CI and the iPhone prepared-streaming procedure remain pending. [Prepared streaming milestone](docs/PREPARED_GAME_STREAMING.md)

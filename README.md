@@ -14,7 +14,7 @@ The current storage goal is to read large game data directly from an external SS
 
 ## Launcher and diagnostics
 
-Game Library can launch the prepared large-asset fixture with quick and sustained profiles. The Windows lifted guest passed boundary reads across 4 GiB and failure cleanup. The prepared iPhone route awaits device testing. [Build and test prepared streaming](docs/PREPARED_GAME_STREAMING.md)
+Game Library can launch the prepared large-asset fixture with quick and sustained profiles. The Windows lifted guest passed boundary reads across 4 GiB and failure cleanup. On iPhone 17, the quick and sustained tests passed, including reads beyond 4 GiB. Cancellation released resources, and a quick retry passed after a user-confirmed SSD disconnect. [Build and test prepared streaming](docs/PREPARED_GAME_STREAMING.md)
 
 The prepared synthetic package can be associated with an external fixture folder in Game Library. Its **Launch Test** action runs the BareMetalVI-recompiled Guest SSD fixture and reports the result. The base iPhone 17 on iOS 27.3 passed the prepared synthetic launch twice through SideStore. Saved folder access required reauthorization once. This test uses a 12,296-byte fixture and does not launch a full game. [Preparation and device test](docs/PREPARED_GAME_RUNTIME.md)
 
@@ -30,7 +30,7 @@ Shader Lab compiled the bundled GFX10 fixture to DXIL and Metal on the base iPho
 
 ## Build
 
-For a local Mac build, follow the [macOS build tutorial](docs/BUILDING_ON_MACOS.md). The [SSD Probe workflow](.github/workflows/ssd-probe.yml) is the primary build path: it uses XcodeGen and Xcode on a GitHub-hosted macOS runner and uploads an unsigned IPA artifact. The artifact needs a signing and installation path before device use; a successful CI build confirms compilation only.
+For a local Mac build, follow the [macOS build tutorial](docs/BUILDING_ON_MACOS.md). The [SSD Probe workflow](.github/workflows/ssd-probe.yml) is the primary build path: it uses XcodeGen and Xcode on a GitHub-hosted macOS runner and uploads an unsigned IPA artifact. For a generic install requesting increased memory, use `MetalCity-memory-sideload.ipa` with a signer that supports the entitlement. For Windows repacking, start with the unsigned generic IPA. [Signing and memory verification](docs/IOS_MEMORY_SIGNING.md)
 
 The [Shader Subsystem CI workflow](.github/workflows/shader-subsystem.yml) builds the pinned compiler for device and Apple Silicon simulator, runs the linked GFX10 diagnostic and container/cache unit tests on the simulator, and packages an unsigned ARM64 iOS app. The [December 25 CI run](https://github.com/Fatber4/metalcity-ios/actions/runs/51789047305) built both static libraries and the ARM64 IPA and passed all 14 simulator tests.
 

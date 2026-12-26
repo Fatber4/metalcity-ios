@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "SSDProbe/**"
+      - "tools/package_memory_sideload_ipa.sh"
       - "tools/baremetalvi_ffi/**"
       - "tools/prepare_baremetalvi_ffi.py"
       - ".github/actions/build-ios-shader-compiler/**"
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - "SSDProbe/**"
+      - "tools/package_memory_sideload_ipa.sh"
       - "tools/baremetalvi_ffi/**"
       - "tools/prepare_baremetalvi_ffi.py"
       - ".github/actions/build-ios-shader-compiler/**"
@@ -40,10 +42,14 @@ jobs:
           ditto SSDProbe/build/Build/Products/Release-iphoneos/SSDProbe.app ipa/Payload/SSDProbe.app
           cd ipa
           zip -qr ../SSDProbe-unsigned.ipa Payload
+      - name: Package IPA with increased-memory signing request
+        run: bash tools/package_memory_sideload_ipa.sh ipa/Payload/SSDProbe.app SSDProbe/SSDProbe.entitlements MetalCity-memory-sideload.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: ssd-probe-unsigned-ipa
-          path: SSDProbe-unsigned.ipa
+          path: |
+            SSDProbe-unsigned.ipa
+            MetalCity-memory-sideload.ipa
           if-no-files-found: error
       - name: Upload compiler diagnostics
         if: always()
