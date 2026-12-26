@@ -41,3 +41,5 @@ Install the output through **SideStore → My Apps → +**, launch from the Home
 
 - Created `tools/windows/aot_xbox_clock.py`, `tools/windows/test_aot_xbox_clock.py`, `tools/windows/fixtures/xbox_clock.s`, `tools/windows/fixtures/xbox_clock_bridge.c`, `SSDProbe/Sources/XboxClockABI.h`, `SSDProbe/Sources/XboxClockDiagnostic.swift` and this guide.
 - Updated the Windows builder, Guest SSD I/O CI, iOS bridging header and `ContentView.swift`. The updated `GuestSSDFileTests.swift` checks descriptor cleanup and reopening with new data. The streaming guide records recoverability evidence and device steps. The README, project summary and earlier AOT and bridge guides link here.
+
+Local title inventory and its current limitations are documented in [Real Title Compatibility](REAL_TITLE_COMPATIBILITY.md).

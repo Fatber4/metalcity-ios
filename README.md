@@ -41,3 +41,5 @@ The large-file streaming diagnostic extends the selected-folder guest path with 
 
 
 The iPhone 17 passed the synthetic fixture for three named Win32 Kernel32 timing APIs. Actual Xbox title import compatibility remains pending. [Named system library imports](docs/XBOX_SYSTEM_LIBRARIES.md)
+
+Local title inventory and its current limitations are documented in [Real Title Compatibility](docs/REAL_TITLE_COMPATIBILITY.md).

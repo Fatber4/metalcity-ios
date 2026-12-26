@@ -131,3 +131,5 @@ The large-file streaming diagnostic extends the selected-folder guest path with 
 
 
 The Xbox system-library fixture exercises three named Kernel32 timing APIs with the pinned BareMetalVI-iOS recompiler. [Named system library imports](XBOX_SYSTEM_LIBRARIES.md)
+
+Local title inventory and its current limitations are documented in [Real Title Compatibility](REAL_TITLE_COMPATIBILITY.md).
