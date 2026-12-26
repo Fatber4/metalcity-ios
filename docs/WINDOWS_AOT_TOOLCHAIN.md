@@ -1,6 +1,6 @@
 # Windows-to-iOS ARM64 toolchain proof
 
-The controlled title diagnostic uses the same local framework packager and a generic unsigned IPA from the matching device build. [Private Windows packaging and SideStore acceptance](REAL_TITLE_COMPATIBILITY.md#controlled-title-inspection)
+The controlled title diagnostic uses the same local framework packager and a generic unsigned IPA from the matching device build. The packager checks the unsigned framework digest and requires the ABI 2 entry point marker in the app. [Private Windows packaging and SideStore acceptance](REAL_TITLE_COMPATIBILITY.md#typed-import-verification)
 
 For prepared large-asset streaming, combine the existing `-LargeStreamFixture` build and `package --large` with the synthetic AppX metadata. The packager writes a schema 3 manifest and embeds the ARM64 module. [Windows commands and device acceptance](PREPARED_GAME_STREAMING.md)
 

@@ -54,18 +54,31 @@ The adapter uses the existing MetalCity PE inventory and the pinned BareMetalVI-
 
 The local build found 17 DIR64 fixups, 60 discovered functions, five code exports and 22 import slots. Static resolution classified three local export candidates, one Windows clock API-set candidate and 18 unverified API-set mappings. No provider or verified Xbox signature is available in this one-module diagnostic, so the import slots remain unbound. The selected PE has no static TLS directory and contains 552 bytes of exception metadata. Thread isolation on separate host threads, Win64 unwind and initialization remain open. The private report lists original and reference-rebased values. The iPhone diagnostic reports counts, stage durations and memory samples taken before and after the synchronous inspection.
 
-After pushing the feature branch when authorized, run **Windows iOS Toolchain Support** on that branch. Download `MetalCity-generic-unsigned.ipa` from its `windows-ios-toolchain` artifact. Put it at `build/MetalCity-generic-unsigned.ipa`. From the repository root in an x64 Visual Studio Developer PowerShell, use the same local LLVM and compiler cache as the prior AOT run.
+ABI 1 is **DEVICE VERIFIED** on iPhone 17. The inspection returned status 0, one registered image, 17 verified relocations, 22 inspected imports, zero bindings, 60 mapped functions and zero live allocations. Footprint was 26.6 MB before and 27.3 MB after, sampled headroom was 3.27 GB and the diagnostic took 30.699 ms.
+
+## Typed import verification
+
+ABI 2 uses the pinned BareMetalVI-iOS RT_MULTI registry in `rt_host.c`. Lifted indirect imports read an IAT value and call `rt_dispatch`. The diagnostic uses `rt_import_bind` to obtain a dispatch token, checks the token against `rt_import_name` and the registry entry, then drops the registry entries and disposable image at teardown. The IAT holds a token rather than an ARM64 callback address.
+
+The first adapter implements the named Windows CRT memory-copy signature for nonoverlapping ranges within the registered image. Its Win64 inputs are RCX, RDX and R8, and it returns the destination in RAX. The destination must be writable and nonexecutable, and the source must be readable. Out-of-policy ranges return zero. Guest stacks and heaps need separate validation before execution. [Microsoft CRT reference](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memcpy-wmemcpy) · [Win64 calling convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention) · [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+
+BareMetalVI and VIvid are architectural references. Larp's public repository was available for review. The requested xcl source URL was inaccessible during review. The adapter uses the existing pinned host and project-owned code, with upstream attribution retained. Local exports require a registered provider with a verified ABI. Ordinals and forwarded exports stay unresolved in this diagnostic. The private report lists each slot and its binding eligibility.
+
+After the feature is published, manually dispatch **Windows iOS Toolchain Support** on the feature branch with default inputs. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. Save it as `build/MetalCity-generic-unsigned.ipa`. Use the same compiler cache as the prior AOT run and an x64 Visual Studio Developer PowerShell.
 
 ```powershell
 $env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
 $env:CARGO_TARGET_DIR = (Resolve-Path .\build\loader-abi-v3\cargo).Path
-python .\tools\windows\title_inspection.py prepare $OriginalDll $PriorAotDirectory .\build\title-inspection\device
-python .\tools\windows\title_inspection.py package .\build\MetalCity-generic-unsigned.ipa .\build\title-inspection\device .\build\title-inspection\device\MetalCity-title-inspection-unsigned.ipa
+$OriginalDll = 'E:\path\to\local-title.dll'
+$PriorAotDirectory = '.\build\title-aot\your-prior-run'
+$BindingDirectory = '.\build\title-inspection\binding-device'
+python .\tools\windows\title_inspection.py prepare $OriginalDll $PriorAotDirectory $BindingDirectory
+python .\tools\windows\title_inspection.py package .\build\MetalCity-generic-unsigned.ipa $BindingDirectory "$BindingDirectory\MetalCity-title-binding-unsigned.ipa"
 ```
 
-Set `$OriginalDll` to the original PE on the SSD and `$PriorAotDirectory` to the earlier AOT directory with `report.json`, `funcs.log` and `analysis.dylib`. Skip preparation if the `device` directory already contains a successful local build. Keep the output IPA on your local devices.
+Choose a fresh binding output directory for each prepare run. The packager checks the unsigned framework digest and rejects a generic app missing the ABI 2 entry point marker. SideStore signing can change the installed digest. The device checks the embedded manifest identity against the framework's compiled identity.
 
-Import the IPA via **SideStore → My Apps → +**, let SideStore sign the app and nested framework, then open the standalone app from the Home Screen. Under **Diagnostics → CPU and System APIs**, tap **Inspect prepared title module**. Return the framework load, manifest ABI, inspection status, image registration, relocation, import classification and binding, mapping, initialization, cleanup and timing lines, plus the memory measurements and device details. The device test should report status 0, one registered image, 17 verified relocations, 22 inspected imports, zero bindings, 60 mapped functions and zero live allocations. DEVICE VERIFIED on iPhone 17. The inspection returned status 0 with all expected counts, zero live allocations and zero acquired handles. Footprint was 26.6 MB before and 27.3 MB after, sampled headroom was 3.27 GB and the diagnostic took 30.699 ms.
+Import the output through **SideStore → My Apps → +**, then open the standalone app. Tap **Diagnostics → CPU and System APIs → Verify prepared module imports** twice. Both runs should report ABI 2, status 0, matching supported and bound counts, zero invalid bindings and zero live allocations or handles. Return both complete log blocks, including the binding verification, unresolved count, readiness, load and binding timings and memory readings, plus iPhone model, OS and signing method. Keep the private per-slot report and generated files local.
 
 ## Bounded CPU AOT on Windows
 

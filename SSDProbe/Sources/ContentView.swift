@@ -290,7 +290,7 @@ struct DiagnosticsView: View {
                         }
                     }
                     .disabled(isRunningCPUFramework)
-                    Button("Inspect prepared title module") {
+                    Button("Verify prepared module imports") {
                         isRunningAOTMultiModule = true
                         Task {
                             let report = await Task.detached(priority: .userInitiated) {

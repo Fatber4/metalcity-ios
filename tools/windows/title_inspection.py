@@ -18,7 +18,16 @@ import title_aot
 
 FRAMEWORK = "MetalCityTitleInspection"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
-EXPORTS = (b"_metalcity_inspect_title",)
+EXPORTS = (b"_metalcity_verify_title_imports_v2",)
+
+def import_support(row):
+    if row["module"].lower() == "vcruntime140.dll" and row["function"] == "memcpy":
+        return "bounded memcpy adapter"
+    if row["module"].lower().startswith(("api-ms-", "ext-ms-")):
+        return "Xbox API-set mapping unverified"
+    if row["resolution"]["status"] == "local export candidate":
+        return "provider not registered with verified ABI"
+    return row["resolution"]["status"]
 
 
 def image_plan(data, inventory, bindings):
@@ -47,7 +56,7 @@ def image_plan(data, inventory, bindings):
         return any(start <= rva and rva + width <= start + size for start, size, _ in sections)
 
     slots = [item["iatRVA"] for item in inventory["imports"]]
-    if len(set(slots)) != len(slots) or any(not mapped(slot, 8) for slot in slots):
+    if any(slot % 8 or not mapped(slot, 8) for slot in slots) or len(set(slots)) != len(slots):
         raise ValueError("Invalid or duplicate IAT slot")
     keys = ("module", "function", "iatRVA")
     if [tuple(row[k] for k in keys) for row in bindings] != [
@@ -70,7 +79,7 @@ def image_plan(data, inventory, bindings):
             kind, slot = record >> 12, page + (record & 4095)
             if kind == 0:
                 continue
-            if kind != 10 or not mapped(slot, 8) or slot in fixups or slot in slots:
+            if kind != 10 or not mapped(slot, 8) or slot in fixups or any(abs(slot - iat) < 8 for iat in slots):
                 raise ValueError("Unsupported or invalid DIR64 relocation slot")
             value, = struct.unpack_from("<Q", image, slot)
             target = value - pe.base
@@ -107,7 +116,7 @@ def prepare(pe_path, previous, output, upstream, llvm):
     if compiler_hash != prior["compilerSHA256"]:
         raise ValueError("Compiler binary differs from the AOT report. Regenerate the local AOT report with this compiler.")
     experiment.deadline = time.monotonic() + 120
-    manifest = dict(schemaVersion=1, abiVersion=1, upstreamRevision=aot.REVISION, peSHA256=prior["inputSHA256"],
+    manifest = dict(schemaVersion=1, abiVersion=2, upstreamRevision=aot.REVISION, peSHA256=prior["inputSHA256"],
                     priorArmSHA256=sha256(original_arm).hexdigest(), compilerSHA256=compiler_hash,
                     initializationEnabled=False, importsBound=0, tls=meta["tls"],
                     exceptionBytes=meta["exceptionDirectoryBytes"])
@@ -124,15 +133,21 @@ def prepare(pe_path, previous, output, upstream, llvm):
         exports = sorted({row["rva"] for row in current["exports"] if not row["forwarded"] and
                           any(start <= row["rva"] < start + size and flags & 0x20000000
                               for start, size, flags in sections)})
+        support = [import_support(row) for row in bindings]
+        kinds = [int(reason == "bounded memcpy adapter") for reason in support]
+        manifest["importsSupported"] = sum(kinds)
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
                         functionCount=len(functions), codeExportCount=len(exports),
                         importStatuses=dict(Counter(row["resolution"]["status"] for row in bindings)),
+                        adapterSHA256=aot.digest(ios.FIXTURES / "title_inspection.c"),
                         liftedSourceSHA256={path.name: aot.digest(path) for path in sorted(scratch.glob("*.c"))})
         identity = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         manifest["identity"] = identity
         reference_base = 0x100000000 if preferred != 0x100000000 else 0x200000000
         (output / "private-inspection.json").write_text(json.dumps({
-            "imports": [dict(row, bindingStatus="unbound") for row in bindings],
+            "imports": [dict(row, bindingStatus=reason,
+                             signature="void *(void *, const void *, size_t)" if kind else None)
+                        for row, reason, kind in zip(bindings, support, kinds)],
             "sections": current["sections"], "exports": current["exports"],
             "preferredBase": preferred, "referenceBase": reference_base,
             "relocations": [dict(slotRVA=slot, original=preferred + target, referenceRelocated=reference_base + target)
@@ -154,6 +169,7 @@ def prepare(pe_path, previous, output, upstream, llvm):
         header += table("TitleSection", "sections", "section", ["{" + ",".join(map(str, row)) + "}" for row in sections])
         header += table("TitleFixup", "fixups", "fixup", [f"{{{slot},{target}}}" for slot, target in fixups])
         header += table("u32", "import_slots", "import", list(map(str, slots)))
+        header += "static const u8 title_import_kinds[] = {" + (",".join(map(str, kinds)) or "0") + "};\n"
         header += table("u32", "functions", "function", list(map(str, functions)))
         header += table("u32", "exports", "export", list(map(str, exports)))
         (scratch / "title_image.h").write_text(header, encoding="utf-8")
@@ -175,14 +191,16 @@ def package(generic, build, output):
     if not output.is_relative_to((aot.ROOT / "build/title-inspection").resolve()):
         raise ValueError("Keep the private IPA under build/title-inspection")
     manifest = json.loads((build / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("schemaVersion") != 1 or manifest.get("abiVersion") != 1 or manifest.get("initializationEnabled") is not False:
+    if manifest.get("schemaVersion") != 1 or manifest.get("abiVersion") != 2 or manifest.get("initializationEnabled") is not False:
         raise ValueError("Invalid inspection manifest")
     library = build / "analysis.dylib"
+    if aot.digest(library) != manifest.get("librarySHA256"):
+        raise ValueError("Unsigned framework digest differs from its manifest")
     ios.inspect_macho(ios.read_library(library), expected_install_name=INSTALL_NAME,
                       required_exports=EXPORTS, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=EXPORTS, provenance=manifest,
-                       required_app_marker=f"Frameworks/{FRAMEWORK}.framework/{FRAMEWORK}".encode())
+                       required_app_marker=EXPORTS[0][1:])
 
 
 def main():

@@ -1,5 +1,7 @@
 # Named system library imports
 
+The typed title diagnostic keeps Xbox API-set aliases unresolved until their mapping is established. The verified Win32 clock handlers are candidates for reuse once those aliases are confirmed. [Typed title import verification](REAL_TITLE_COMPATIBILITY.md#typed-import-verification)
+
 The first slice uses three real Win32 clock interfaces. The synthetic Win64 PE imports them by name from `KERNEL32.dll`. BareMetalVI-iOS recompiles the PE, and the checked MetalCity bridge maps the three IAT slots to typed host handlers. Xbox Series X|S title import tables and console-specific module aliases remain unverified.
 
 | Import | Win64 ABI | Implemented behavior |

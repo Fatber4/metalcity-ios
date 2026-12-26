@@ -25,6 +25,19 @@ def module(path, code=4096, image=32768, tls=False):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_import_adapter_requires_exact_module_and_named_signature(self):
+        cases = [
+            ("VCRUNTIME140.dll", "memcpy", "local export candidate", "bounded memcpy adapter"),
+            ("VCRUNTIME140.dll", "Memcpy", "missing symbol", "missing symbol"),
+            ("VCRUNTIME140.dll", "#61", "local export candidate", "provider not registered with verified ABI"),
+            ("other.dll", "memcpy", "missing dependency", "missing dependency"),
+            ("api-ms-win-crt-string-l1-1-0.dll", "memcpy", "API-set mapping unverified", "Xbox API-set mapping unverified"),
+        ]
+        for library, symbol, status, expected in cases:
+            with self.subTest(library=library, symbol=symbol):
+                row = dict(module=library, function=symbol, resolution=dict(status=status))
+                self.assertEqual(title_inspection.import_support(row), expected)
+
     def test_selects_small_reachable_module_without_tls(self):
         names = ["large.exe", "tls.dll", "small.dll", "unreachable.dll"]
         modules = [module(names[0], image=MAX_IMAGE + 1), module(names[1], code=512, tls=True),
@@ -86,6 +99,14 @@ class PinnedToolchainTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<Q", image, slot)[0], preferred + target_rva)
             with self.assertRaisesRegex(ValueError, "import report disagrees"):
                 title_inspection.image_plan(data, module, [])
+            original_import = module["imports"][0]
+            for invalid in (
+                [original_import, original_import],
+                [dict(original_import, iatRVA=original_import["iatRVA"] + 1)],
+                [dict(original_import, iatRVA=module["imageSize"])],
+            ):
+                with self.subTest(imports=invalid), self.assertRaisesRegex(ValueError, "Invalid or duplicate IAT"):
+                    title_inspection.image_plan(data, dict(module, imports=invalid), invalid)
             pe = PE(BytesIO(data), len(data))
             corrupt = bytearray(data)
             struct.pack_into("<Q", corrupt, pe.offset(slot, 8), (1 << 64) - 1)
@@ -105,6 +126,7 @@ class PinnedToolchainTests(unittest.TestCase):
             title_inspection.prepare(game, prior, output, upstream, llvm)
             manifest = json.loads((output / "manifest.json").read_text())
             self.assertFalse(manifest["initializationEnabled"])
+            self.assertEqual((manifest["abiVersion"], manifest["importsSupported"]), (2, 0))
             self.assertEqual((manifest["relocationCount"], manifest["importCount"], manifest["importsBound"]), (1, 1, 0))
             self.assertEqual(manifest["librarySHA256"], aot.digest(output / "analysis.dylib"))
             self.assertFalse((output / "intermediates").exists())
