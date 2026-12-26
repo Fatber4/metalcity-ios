@@ -3,6 +3,18 @@ import UIKit
 import Darwin
 
 struct LauncherView: View {
+    private struct PackagedGame: Decodable {
+        let name: String
+        let version: String
+        let platform: String
+    }
+
+    private var packagedGame: PackagedGame? {
+        guard let url = Bundle.main.url(forResource: "MetalCityGameMetadata", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(PackagedGame.self, from: data)
+    }
+
     private var deviceModel: String {
         var size = 0
         guard sysctlbyname("hw.machine", nil, &size, nil, 0) == 0, size > 0 else {
@@ -31,10 +43,17 @@ struct LauncherView: View {
         NavigationStack {
             List {
                 Section {
-                    Label("Generic build - game launch unavailable", systemImage: "hammer")
-                    Text("This app has no prepared game modules. See the project guide for local IPA repacking with your game executables.")
-                        .font(.footnote)
-                    Link("Repacking guide", destination: URL(string: "https://github.com/Fatber4/metalcity-ios/blob/feature/metalcity-launcher/docs/WINDOWS_AOT_TOOLCHAIN.md")!)
+                    if let game = packagedGame {
+                        LabeledContent("Packaged for", value: game.name)
+                        LabeledContent("Game version", value: game.version)
+                        LabeledContent("Original platform", value: game.platform)
+                        Label("Game launch unavailable", systemImage: "hammer")
+                    } else {
+                        Label("Generic build - game launch unavailable", systemImage: "hammer")
+                        Text("This app has no prepared game modules. See the project guide for local IPA repacking with your game executables.")
+                            .font(.footnote)
+                        Link("Repacking guide", destination: URL(string: "https://github.com/Fatber4/metalcity-ios/blob/feature/metalcity-launcher/docs/WINDOWS_AOT_TOOLCHAIN.md")!)
+                    }
                     LabeledContent("Build", value: buildIdentifier)
                     LabeledContent("Device", value: "\(deviceModel) · iOS \(UIDevice.current.systemVersion)")
                 } header: {

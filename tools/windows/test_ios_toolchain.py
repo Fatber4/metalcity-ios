@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -113,11 +114,41 @@ class IPATests(unittest.TestCase):
         self.assertEqual(input_digest, hashlib.sha256(self.original.read_bytes()).digest())
         with zipfile.ZipFile(self.output) as archive:
             self.assertEqual(archive.read(tool.EMBEDDED_LIBRARY), self.data)
+            self.assertNotIn(tool.GAME_METADATA, archive.namelist())
             self.assertEqual(plistlib.loads(archive.read(tool.FRAMEWORK_PLIST))["CFBundlePackageType"], "FMWK")
             self.assertEqual(archive.read(unmodified), b"other bytes")
             self.assertEqual(archive.getinfo(f"{tool.APP}/SSDProbe").external_attr >> 16 & 0o777, 0o755)
         with self.assertRaisesRegex(ValueError, "new output"):
             tool.package(self.original, self.library, self.output)
+
+    def test_package_embeds_only_the_synthetic_game_metadata(self):
+        self.make_input()
+        folder = tool.FIXTURES / "synthetic-xbox-game"
+        result = tool.package(self.original, self.library, self.output, game_folder=folder)
+        expected = {"name": "MetalCity Synthetic Xbox Game", "version": "1.2.3.4", "platform": "Xbox Series X|S"}
+        self.assertEqual(result["game"], expected)
+        with zipfile.ZipFile(self.output) as archive:
+            self.assertEqual(json.loads(archive.read(tool.GAME_METADATA)), expected)
+            self.assertEqual(archive.read(tool.EMBEDDED_LIBRARY), self.data)
+            self.assertFalse(any(name.lower().endswith("appxmanifest.xml") for name in archive.namelist()))
+
+    def test_invalid_game_manifest_leaves_no_output(self):
+        self.make_input()
+        manifest = self.root / "AppxManifest.XML"
+        for contents, message in (
+            (None, "game folder root"),
+            (b"<Package", "Invalid AppXManifest"),
+            (b"<!DOCTYPE Package><Package/>", "DOCTYPE"),
+            (b'<Package><Identity Version="1.0"/><Properties><DisplayName>Test</DisplayName></Properties></Package>',
+             "Identity Version"),
+            (b'<Package><Identity Version="1.0.0.0"/><Properties><DisplayName>ms-resource:Name</DisplayName>'
+             b'</Properties></Package>', "literal DisplayName"),
+        ):
+            if contents is not None:
+                manifest.write_bytes(contents)
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                tool.package(self.original, self.library, self.output, game_folder=self.root)
+            self.assertFalse(self.output.exists())
 
     def test_package_adds_frameworks_to_generic_app(self):
         self.make_input()

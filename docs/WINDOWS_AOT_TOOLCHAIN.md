@@ -2,6 +2,20 @@
 
 The generic IPA opens the launcher and diagnostics. Game launch requires a future game preparation pipeline with a versioned runtime manifest and signed game modules. The current Windows packaging tools support the synthetic diagnostic fixtures documented below.
 
+## Show game metadata on Home
+
+Use the generic IPA from a build containing the metadata display and the synthetic dylib from the Windows build instructions below. Pass `-GameFolder` when repacking. For a test with no game files, use the included synthetic manifest.
+
+```powershell
+.\tools\windows\package-test-ipa.ps1 -GenericIpa .\build\windows-ios\MetalCity-generic-unsigned.ipa -Library .\build\windows-ios\metalcity_test.dylib -OutputIpa .\build\windows-ios\MetalCity-synthetic-game-unsigned.ipa -GameFolder .\tools\windows\fixtures\synthetic-xbox-game
+```
+
+Sign the output and install it. Home should show **MetalCity Synthetic Xbox Game**, version **1.2.3.4**, and **Xbox Series X|S**. Game launch remains unavailable.
+
+The packager looks for `AppXManifest.xml` at the supplied folder root, ignoring filename case. It reads `Properties/DisplayName` or a literal application visual display name and `Identity/@Version`. It stores only the display name, version and platform in the IPA. This option is scoped to Xbox Series packages supplied by the user. It assigns the platform label because the manifest's device family can say `Windows.Universal`. Resource-only names such as `ms-resource:Name` require separate resolution.
+
+Microsoft documents `AppXManifest.xml` as generated package metadata. A loose game folder may come from a different stage of the build pipeline. [Microsoft GDK manifest overview](https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/game-config/microsoftgameconfig-overview)
+
 On launcher builds, open **Diagnostics ? CPU and System APIs** for the CPU Toolchain tests. The generic IPA and local packaging paths are unchanged. [Launcher guide](LAUNCHER.md)
 
 The guest SSD milestone uses the shared Windows build script with `-GuestSSDFixture` and embeds its ARM64 framework in the matching generic IPA. The package check requires the guest SSD diagnostic in the app binary. [Guest SSD Windows commands and SideStore steps](GUEST_FILE_IO.md#build-on-windows-and-test-on-iphone)

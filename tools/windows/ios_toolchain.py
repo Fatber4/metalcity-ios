@@ -16,6 +16,8 @@ import sys
 import tempfile
 import zipfile
 
+from game_manifest import read_game_metadata
+
 
 FIXTURES = Path(__file__).with_name("fixtures")
 APP = "Payload/SSDProbe.app"
@@ -24,6 +26,7 @@ FRAMEWORK = "MetalCityTest.framework"
 FRAMEWORK_APP_PATH = f"{APP}/Frameworks/{FRAMEWORK}"
 EMBEDDED_LIBRARY = f"{FRAMEWORK_APP_PATH}/MetalCityTest"
 FRAMEWORK_PLIST = f"{FRAMEWORK_APP_PATH}/Info.plist"
+GAME_METADATA = f"{APP}/MetalCityGameMetadata.json"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}/MetalCityTest"
 SYSTEM_LIBRARY = "/usr/lib/libSystem.B.dylib"
 EXPORT = b"_metalcity_test_add"
@@ -303,11 +306,12 @@ def validate_app(archive, entries):
 
 
 def package(generic, library, output, *, executable_name="MetalCityTest", bundle_suffix="toolchain",
-            required_exports=(EXPORT,), provenance=None, required_app_marker=None):
+            required_exports=(EXPORT,), provenance=None, required_app_marker=None, game_folder=None):
     if output.resolve() in (generic.resolve(), library.resolve()) or output.exists():
         raise ValueError("Select a new output path. Input files and existing output are preserved")
     if not output.parent.is_dir():
         raise ValueError("Create the output directory before packaging")
+    game = read_game_metadata(game_folder) if game_folder is not None else None
     data = read_library(library)
     framework_path = f"{APP}/Frameworks/{executable_name}.framework"
     embedded_library = f"{framework_path}/{executable_name}"
@@ -322,6 +326,8 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
         "CFBundleSupportedPlatforms": ["iPhoneOS"], "MinimumOSVersion": "17.0",
     })
     additions = {embedded_library: data, f"{framework_path}/Info.plist": framework_info}
+    if game is not None:
+        additions[GAME_METADATA] = json.dumps(game, ensure_ascii=False).encode("utf-8") + b"\n"
     if provenance is not None:
         if provenance.get("librarySHA256") != digest or provenance.get("libraryBytes") != len(data):
             raise ValueError("AOT manifest does not describe the supplied unsigned framework")
@@ -339,12 +345,12 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
             reserved = {path.casefold(): path for path in [*additions, framework_path, f"{APP}/Frameworks"]}
             for name, info in entries.items():
                 if reserved.get(name.casefold(), name) != name:
-                    raise ValueError(f"Case-colliding framework path: {name}")
+                    raise ValueError(f"Case-colliding IPA path: {name}")
                 if name.startswith(f"{framework_path}/_CodeSignature"):
                     raise ValueError("The test framework must be unsigned before replacement")
                 if name in additions:
                     if info.is_dir():
-                        raise ValueError(f"Framework file is a directory: {name}")
+                        raise ValueError(f"IPA file is a directory: {name}")
                     if name == embedded_library:
                         replaced = True
                     continue
@@ -387,6 +393,7 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
     return {
         "output": str(output), "embedded": embedded_library, "replacedExistingLibrary": replaced,
         "librarySHA256": digest, "signingRequired": True, **metadata,
+        **({"game": game} if game is not None else {}),
     }
 
 
@@ -400,6 +407,7 @@ def main():
     package_parser = commands.add_parser("package")
     for argument in ("generic", "library", "output"):
         package_parser.add_argument(argument, type=Path)
+    package_parser.add_argument("--game-folder", type=Path, help="Loose Xbox Series game folder with AppXManifest.xml")
     inspect_parser = commands.add_parser("inspect")
     inspect_parser.add_argument("library", type=Path)
     args = parser.parse_args()
@@ -407,7 +415,7 @@ def main():
         if args.command == "build":
             build(args.output_dir.resolve(), args.llvm_bin, args.sdk_root)
         elif args.command == "package":
-            print(json.dumps(package(args.generic, args.library, args.output), indent=2))
+            print(json.dumps(package(args.generic, args.library, args.output, game_folder=args.game_folder), indent=2))
         else:
             print(json.dumps(inspect_macho(read_library(args.library)), indent=2))
     except (ValueError, OSError, zipfile.BadZipFile, plistlib.InvalidFileException, RuntimeError) as error:
