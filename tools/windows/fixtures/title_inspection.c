@@ -40,6 +40,20 @@ static void *title_host_allocate(u32 bytes) { return malloc(bytes); }
 static void title_host_release(void *pointer) { free(pointer); }
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden);
+static u8 *title_session_teb;
+
+static u8 *title_active_teb(const Cpu *cpu) {
+    return title_session_teb == tl_gs && cpu->gs_base == (u64)tl_gs ? title_session_teb : NULL;
+}
+
+static u64 title_registered_pc_base(u64 pc) {
+    for (unsigned i = 0, count = images_n(); i < count; ++i) {
+        u64 base = (u64)images[i].base;
+        if (pc >= base && pc - base < images[i].size) return base;
+    }
+    return 0;
+}
+
 #include "title_system_imports.h"
 #include "title_image.h"
 
@@ -59,6 +73,9 @@ static int in_registered_image(const TitleImage *image, u64 ptr, u32 width, u32 
 }
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+    if (title_session_teb && title_session_teb == tl_gs && tl_lo && tl_hi &&
+        !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
+        ptr >= (u64)tl_lo && ptr < (u64)tl_hi && width <= (u64)tl_hi - ptr) return 1;
 #if TITLE_HAS_DEPENDENCY
     if (in_registered_image(&dependency_image, ptr, width, required, forbidden)) return 1;
 #endif
@@ -208,6 +225,7 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
     memset(report, 0, sizeof *report);
     memset(dependency, 0, sizeof *dependency);
     memset(details, 0, sizeof *details);
+    _Alignas(16) u8 teb[TITLE_TEB_BYTES];
     int32_t status = 2;
     u8 *primary_buffer = NULL, *dependency_buffer = NULL;
     const RtImg *dependency_mapping = NULL;
@@ -215,11 +233,14 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
 #if TITLE_HAS_DEPENDENCY
     dependency->unresolved = dependency_image.importCount;
 #endif
-    if (strcmp(identity, title_identity) || images_n() || n_imps ||
+    if (strcmp(identity, title_identity) || images_n() || n_imps || tl_gs || tl_lo || tl_hi || title_session_teb ||
         *primary_image.unit->img) goto done;
 #if TITLE_HAS_DEPENDENCY
     if (*dependency_image.unit->img) goto done;
 #endif
+    title_teb_initialize(teb, title_process_id(), 1);
+    title_session_teb = teb;
+    rt_thread_init(teb, NULL, NULL);
     if (!register_image(&primary_image, 0, &primary_buffer, report, &details->primaryGuestBase)) {
         status = 3;
         goto cleanup;
@@ -248,6 +269,9 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
     status = 0;
 cleanup:
     clear_registry();
+    rt_thread_init(NULL, NULL, NULL);
+    title_session_teb = NULL;
+    memset(teb, 0, sizeof teb);
     free(dependency_buffer);
     free(primary_buffer);
 done:

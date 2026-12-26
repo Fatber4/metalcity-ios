@@ -13,6 +13,13 @@ static u32 test_pid;
 static u64 title_monotonic_ns(void) { return test_counter; }
 static u64 title_realtime_ns(void) { return test_realtime; }
 static u32 title_process_id(void) { return test_pid; }
+static u8 *test_teb;
+static u8 *title_active_teb(const Cpu *cpu) {
+    return cpu->gs_base == (u64)test_teb ? test_teb : NULL;
+}
+static u64 title_registered_pc_base(u64 pc) {
+    return test_image && pc - (u64)test_image < sizeof title_image ? (u64)test_image : 0;
+}
 static _Alignas(16) u8 heap_block[64];
 static unsigned heap_in_use, heap_releases;
 static void *title_host_allocate(u32 bytes) {
@@ -120,5 +127,40 @@ __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u3
     title_heap_clear();
     if (heap_in_use || heap_releases != 2 || title_heap_bytes) return 19;
     heap_releases = 0;
+
+    _Alignas(16) u8 first[TITLE_TEB_BYTES], second[TITLE_TEB_BYTES];
+    title_teb_initialize(first, 7, 42);
+    title_teb_initialize(second, 7, 43);
+    test_teb = first;
+    cpu.gs_base = (u64)first;
+    cpu.r[1] = 0xfedcbabe12345678ull;
+    cpu.r[0] = 161;
+    title_set_last_error_import(&cpu);
+    if (cpu.r[0] != 161 || ld32(first + TITLE_TEB_ERROR) != 0x12345678) return 20;
+    title_thread_id_import(&cpu);
+    if (cpu.r[0] != 42) return 21;
+    test_teb = second;
+    title_set_last_error_import(&cpu); /* Reject the stale first-thread context. */
+    cpu.gs_base = (u64)second;
+    title_get_last_error_import(&cpu);
+    if (cpu.r[0]) return 22;
+    title_thread_id_import(&cpu);
+    if (cpu.r[0] != 43 || ld32(first + TITLE_TEB_ERROR) != 0x12345678) return 23;
+    test_teb = NULL;
+
+    cpu.r[1] = base + 63;
+    cpu.r[2] = base + 16;
+    title_pc_to_file_header_import(&cpu);
+    if (cpu.r[0] != base || ld64(title_image + 16) != base) return 24;
+    cpu.r[1] = base + sizeof title_image;
+    title_pc_to_file_header_import(&cpu);
+    if (cpu.r[0] || ld64(title_image + 16)) return 25;
+    cpu.r[1] = base + 63;
+    cpu.r[2] = base + 17;
+    title_pc_to_file_header_import(&cpu);
+    if (cpu.r[0] || ld64(title_image + 16)) return 26;
+    cpu.r[2] = base + 64;
+    title_pc_to_file_header_import(&cpu);
+    if (cpu.r[0] || ld32(title_image + 92) != 0xdeadbeefu) return 27;
     return 0;
 }

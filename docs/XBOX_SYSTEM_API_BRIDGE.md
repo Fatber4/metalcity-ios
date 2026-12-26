@@ -24,6 +24,8 @@ Run **BareMetalVI AOT Subsystem CI** with its default inputs. Extract the generi
 
 Each run clears its bounded service state. A separate typed import reuses its guest arena and handle table for read-only file requests. Actual Xbox exports, page protection, asynchronous I/O and GDK identity services remain future work. [Guest file I/O](GUEST_FILE_IO.md)
 
+The [title HLE adapters](REAL_TITLE_COMPATIBILITY.md#hle-integration) reuse the paired inspector's RT_MULTI image and typed import tables. Thread identity and last error share one scoped guest TEB per diagnostic session. The process pseudo handle needs no entry in the SSD bridge's owned handle table.
+
 ## Research and reuse
 
 The pinned BareMetalVI-iOS revision is `e704259a1e9da89fb20d0daf8e182c8268bab8b3`, licensed GPL-3.0-or-later. Its `crates/baremetal-recomp/src/rt_host.c::rt_dispatch` and `import_call` provide the Win64 dispatch model. MetalCity's ABI v3 bridge already owns module mappings and validates call frames.

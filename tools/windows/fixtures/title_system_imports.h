@@ -10,8 +10,45 @@ enum TitleImportKind {
     TITLE_IMPORT_CALLOC,
     TITLE_IMPORT_FREE,
     TITLE_IMPORT_STRNCMP,
+    TITLE_IMPORT_THREAD_ID,
+    TITLE_IMPORT_GET_LAST_ERROR,
+    TITLE_IMPORT_SET_LAST_ERROR,
+    TITLE_IMPORT_CURRENT_PROCESS,
+    TITLE_IMPORT_PC_TO_FILE_HEADER,
     TITLE_IMPORT_LIMIT
 };
+
+/* Offsets from pinned native/teb.rs. This prefix carries identity and
+ * last-error state only. It does not expose PE TLS, the PEB or a guest stack. */
+enum { TITLE_TEB_ID = 0x48, TITLE_TEB_ERROR = 0x68, TITLE_TEB_BYTES = 0x70 };
+
+static void title_teb_initialize(u8 *teb, u32 processID, u32 threadID) {
+    memset(teb, 0, TITLE_TEB_BYTES);
+    st64(teb + 0x30, (u64)teb);
+    st64(teb + 0x40, processID);
+    st64(teb + TITLE_TEB_ID, threadID);
+}
+
+static void title_thread_id_import(Cpu *cpu) {
+    u8 *teb = title_active_teb(cpu);
+    cpu->r[0] = teb ? ld32(teb + TITLE_TEB_ID) : 0;
+}
+
+static void title_get_last_error_import(Cpu *cpu) {
+    u8 *teb = title_active_teb(cpu);
+    cpu->r[0] = teb ? ld32(teb + TITLE_TEB_ERROR) : 0;
+}
+
+static void title_set_last_error_import(Cpu *cpu) {
+    u8 *teb = title_active_teb(cpu);
+    if (teb) st32(teb + TITLE_TEB_ERROR, (u32)cpu->r[1]);
+}
+
+/* Pinned host_posix/system.rs uses the Win64 current-process pseudo handle.
+ * The value never enters the owned handle table. */
+static void title_current_process_import(Cpu *cpu) {
+    cpu->r[0] = UINT64_MAX;
+}
 
 enum { TITLE_HEAP_SLOTS = 64, TITLE_HEAP_BUDGET = 1024 * 1024, TITLE_STRING_LIMIT = 65536 };
 static struct { u8 *pointer; u32 bytes; } title_heap[TITLE_HEAP_SLOTS];
@@ -108,6 +145,18 @@ static u8 *title_guest_output(u64 ptr, u32 width, u32 alignment) {
     return (u8 *)ptr;
 }
 
+/* Same lookup and output contract as native/seh/dispatch.rs, limited to
+ * registered PE mappings and an owned writable guest output. */
+static void title_pc_to_file_header_import(Cpu *cpu) {
+    u64 address = cpu->r[2];
+    u8 *output = address ? title_guest_output(address, 8, 8) : NULL;
+    cpu->r[0] = 0;
+    if (address && !output) return;
+    u64 base = title_registered_pc_base(cpu->r[1]);
+    if (output) st64(output, base);
+    cpu->r[0] = base;
+}
+
 /* Win64 RCX, RDX, R8 and RAX. Only the registered image is available. */
 static void title_copy_import(Cpu *cpu) {
     u64 dest = cpu->r[1], source = cpu->r[2], size = cpu->r[8];
@@ -159,4 +208,9 @@ static const struct {
     [TITLE_IMPORT_CALLOC] = {"api-ms-win-crt-heap-l1-1-0.dll!calloc", title_calloc_import},
     [TITLE_IMPORT_FREE] = {"api-ms-win-crt-heap-l1-1-0.dll!free", title_free_import},
     [TITLE_IMPORT_STRNCMP] = {"api-ms-win-crt-string-l1-1-0.dll!strncmp", title_strncmp_import},
+    [TITLE_IMPORT_THREAD_ID] = {"api-ms-win-core-processthreads-l1-1-0.dll!GetCurrentThreadId", title_thread_id_import},
+    [TITLE_IMPORT_GET_LAST_ERROR] = {"api-ms-win-core-errorhandling-l1-1-0.dll!GetLastError", title_get_last_error_import},
+    [TITLE_IMPORT_SET_LAST_ERROR] = {"api-ms-win-core-errorhandling-l1-1-0.dll!SetLastError", title_set_last_error_import},
+    [TITLE_IMPORT_CURRENT_PROCESS] = {"api-ms-win-core-processthreads-l1-1-0.dll!GetCurrentProcess", title_current_process_import},
+    [TITLE_IMPORT_PC_TO_FILE_HEADER] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlPcToFileHeader", title_pc_to_file_header_import},
 };

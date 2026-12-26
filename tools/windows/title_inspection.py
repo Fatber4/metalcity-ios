@@ -64,6 +64,23 @@ BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strncmp"] = (
     CRT_API + "strncmp-wcsncmp-mbsncmp-mbsncmp-l", "checked unsigned-byte reads to NUL, count or diagnostic limit",
     f"{POSIX}/ucrt/string.rs::strncmp",
 )
+HLE_KINDS = {"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER"}
+for contract, symbol, kind, handler, signature, doc, policy, source in (
+    ("processthreads-l1-1-0", "GetCurrentThreadId", "THREAD_ID", "thread_id", "DWORD (void)",
+     "processthreadsapi/nf-processthreadsapi-getcurrentthreadid", "active guest TEB", ".rs"),
+    ("errorhandling-l1-1-0", "GetLastError", "GET_LAST_ERROR", "get_last_error", "DWORD (void)",
+     "errhandlingapi/nf-errhandlingapi-getlasterror", "active guest TEB", ".rs"),
+    ("errorhandling-l1-1-0", "SetLastError", "SET_LAST_ERROR", "set_last_error", "void (DWORD)",
+     "errhandlingapi/nf-errhandlingapi-setlasterror", "active guest TEB", ".rs"),
+    ("processthreads-l1-1-0", "GetCurrentProcess", "CURRENT_PROCESS", "current_process", "HANDLE (void)",
+     "processthreadsapi/nf-processthreadsapi-getcurrentprocess", "guest pseudo handle", "/system.rs"),
+    ("rtlsupport-l1-1-0", "RtlPcToFileHeader", "PC_TO_FILE_HEADER", "pc_to_file_header", "void *(void *, void **)",
+     "winnt/nf-winnt-rtlpctofileheader", "registered image and checked aligned guest output", "/unwinding.rs"),
+):
+    upstream_symbol = "rtl_pc_to_file_header" if kind == "PC_TO_FILE_HEADER" else symbol
+    BINDINGS[f"api-ms-win-core-{contract}.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, MS_API + doc, policy, POSIX + source + "::" + upstream_symbol,
+    )
 
 
 def binding_for(row):
@@ -75,6 +92,8 @@ def import_support(row):
     if binding:
         if binding[0] in ("MALLOC", "CALLOC", "FREE", "STRNCMP"):
             return "bounded CRT provider"
+        if binding[0] in HLE_KINDS:
+            return "bounded HLE provider"
         return "bounded memcpy adapter" if binding[0] == "COPY" else "bounded Win32 provider"
     if row["module"].lower().startswith(("api-ms-", "ext-ms-")):
         return "Xbox API-set mapping unverified"
@@ -98,6 +117,8 @@ def audit_import(row):
         if kind in ("MALLOC", "CALLOC", "FREE"):
             result.update(runtimeState="shared session-owned heap, 64 live blocks and 1 MiB maximum",
                           executionLimit="guest CRT errno, new-handler modes and general heap integration pending")
+        if kind in HLE_KINDS:
+            result.update(runtimeState=memory, executionLimit="inspection session or synthetic guest only")
     else:
         module, symbol = row["module"].lower(), row["function"]
         if module.startswith("api-ms-win-core-libraryloader-"):
@@ -109,9 +130,6 @@ def audit_import(row):
         elif module.startswith("api-ms-win-crt-runtime-"):
             result.update(upstream=f"{POSIX}/ucrt/runtime.rs",
                           remainingBlocker="requires verified CRT startup, callback table, exit handling or SEH behavior")
-        elif symbol == "GetCurrentThreadId":
-            result.update(upstream=f"{POSIX}.rs::GetCurrentThreadId",
-                          remainingBlocker="requires stable guest thread IDs shared with the TEB and synchronization services")
         elif symbol == "InitializeSListHead":
             result.update(upstream=f"{POSIX}/system.rs::InitializeSListHead",
                           remainingBlocker="requires a compatible 16-byte aligned list layout and matching interlocked operations")
@@ -122,15 +140,15 @@ def audit_import(row):
             result.update(remainingBlocker="requires a compatible registered CRT provider with RTTI allocation ownership")
         else:
             blockers = {
-                "api-ms-win-core-rtlsupport-": ("host_posix.rs::exceptions", "requires guest unwind tables, context and continuation support"),
+                "api-ms-win-core-rtlsupport-": ("host_posix/unwinding.rs", "requires guest unwind tables, context and continuation support"),
                 "api-ms-win-core-errorhandling-": ("host_posix.rs", "requires owned guest TEB last-error or SEH dispatch state"),
                 "api-ms-win-core-interlocked-": ("host_posix/system.rs", "requires an aligned, shared atomic Win64 SLIST representation"),
-                "api-ms-win-core-synch-": ("host_posix.rs", "requires guest critical-section ownership, waiters and thread identity"),
-                "api-ms-win-core-fibers-": ("host_posix.rs", "requires guest FLS slots, per-thread values and teardown callbacks"),
+                "api-ms-win-core-synch-": ("host_posix/sync.rs", "requires guest critical-section ownership, waiters and thread identity"),
+                "api-ms-win-core-fibers-": ("host_posix/system.rs", "requires guest FLS slots, per-thread values and teardown callbacks"),
                 "api-ms-win-core-util-": ("host_posix.rs", "requires matching process pointer encoding and decoding state"),
                 "api-ms-win-core-processthreads-": ("host_posix.rs", "requires guest process handles, isolated exit or guest CPU feature policy"),
                 "api-ms-win-crt-stdio-": ("host_posix/ucrt/stdio.rs", "requires checked Win64 va_list and CRT format semantics"),
-                "api-ms-win-crt-convert-": ("host_posix/ucrt", "requires bounded string parsing and matching CRT errno"),
+                "api-ms-win-crt-convert-": ("host_posix/ucrt/convert.rs", "requires bounded string parsing and matching CRT errno"),
                 "api-ms-win-crt-string-": ("host_posix/ucrt/string.rs", "requires bounded destination and CRT invalid-parameter policy"),
             }
             for prefix, (source, blocker) in blockers.items():
@@ -138,6 +156,46 @@ def audit_import(row):
                     result.update(upstream="crates/baremetal-hle/src/" + source, remainingBlocker=blocker)
                     break
     return result
+
+
+def inventory_missing(report, upstream):
+    """Reclassify the unresolved slots from a previously prepared pair."""
+    pinned_sources = sorted((upstream / "crates/baremetal-hle/src").rglob("*.rs"))
+    search = [(path.relative_to(upstream).as_posix(), path.read_text(encoding="utf-8").splitlines())
+              for path in pinned_sources]
+    implementations = {}
+    for requester, key in (("primary", "imports"), ("dependency", "dependencyImports")):
+        for row in report.get(key) or []:
+            if not row.get("remainingBlocker"):
+                continue
+            identity = (row["module"].lower(), row["function"])
+            if identity not in implementations:
+                updated = audit_import(row)
+                symbol = re.escape(identity[1])
+                exact = re.compile(r'\bfn\s+' + symbol + r'\s*\(')
+                export = re.compile(r'"' + symbol + r'"\s*=>')
+                matches = []
+                for path, lines in search:
+                    for number, line in enumerate(lines, start=1):
+                        if exact.search(line) or export.search(line):
+                            matches.append(dict(path=path, line=number, kind="handler" if exact.search(line) else "dispatch"))
+                adapted = binding_for(row) is not None
+                category = ("adapter implemented" if adapted else "upstream adaptation required" if matches
+                            else "no exact upstream handler established")
+                implementations[identity] = dict(
+                    dll=identity[0], symbol=identity[1], importKind=updated["importKind"],
+                    requiredSignature=updated["signature"], signatureEvidence=updated.get("signatureEvidence"),
+                    provider=updated["provider"], upstream=updated.get("upstream"),
+                    upstreamEvidence=matches, runtimeState=updated.get("runtimeState"),
+                    approach=category, remainingBlocker=updated["remainingBlocker"], requests=[],
+                )
+            implementations[identity]["requests"].append(dict(
+                module=requester, iatRVA=row["iatRVA"], previousStatus=row["bindingStatus"],
+            ))
+    groups = sorted(implementations.values(), key=lambda row: (row["dll"], row["symbol"]))
+    return dict(schemaVersion=1, baselineIdentity=report["identity"], upstreamRevision=aot.REVISION,
+                unresolvedSlots=sum(len(item["requests"]) for item in groups), uniqueImports=len(groups),
+                byApproach=dict(Counter(item["approach"] for item in groups)), implementations=groups)
 
 
 def image_plan(data, inventory, bindings):
@@ -466,14 +524,31 @@ def main():
         packager.add_argument(name, type=Path)
     packager.add_argument("--require-pair-diagnostics", action="store_true",
                           help="require the newer generic app that reports both images")
+    inventory = sub.add_parser("inventory", help="classify missing imports from a private inspection report")
+    inventory.add_argument("baseline", type=Path)
+    inventory.add_argument("output", type=Path)
+    inventory.add_argument("--upstream", type=Path, default=aot.UPSTREAM)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
             prepare(args.pe.resolve(), args.previous.resolve(), args.output.resolve(), args.upstream.resolve(),
                     args.llvm_bin, tuple(path.resolve() for path in args.dependency) if args.dependency else None)
-        else:
+        elif args.command == "package":
             print(json.dumps(package(args.generic, args.build, args.output.resolve(),
                                      require_pair_diagnostics=args.require_pair_diagnostics), indent=2))
+        else:
+            root = (aot.ROOT / "build/title-inspection").resolve()
+            output = args.output.resolve()
+            if not output.is_relative_to(root) or output == root:
+                raise ValueError("Keep the private inventory under build/title-inspection")
+            upstream = args.upstream.resolve()
+            if ios.run_tool(["git", "-C", upstream, "rev-parse", "HEAD"]).strip() != aot.REVISION:
+                raise ValueError("Expected the pinned BareMetalVI-iOS checkout")
+            result = inventory_missing(json.loads(args.baseline.read_text(encoding="utf-8")), upstream)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with output.open("x", encoding="utf-8") as file:
+                json.dump(result, file, indent=2)
+            print(json.dumps({key: value for key, value in result.items() if key != "implementations"}, indent=2))
     except (OSError, ValueError, KeyError, TypeError, struct.error) as error:
         parser.exit(1, f"Title inspection: {error}\n")
 

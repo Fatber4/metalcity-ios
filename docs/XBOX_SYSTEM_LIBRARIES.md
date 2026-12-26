@@ -39,6 +39,10 @@ python .\tools\windows\aot_xbox_clock.py package .\build\windows-xbox-clock\Meta
 
 Install the output through **SideStore → My Apps → +**, launch from the Home Screen, and open **CPU Toolchain → Run Xbox system library test**. Run twice. Expect seven dispatches, a 1 GHz frequency, nondecreasing counter and tick values, two invalid guest destinations, one unknown-token check and guest/runtime status zero. For an issue, include the full **Copy log**, Actions link, `xbox-clock-build.log`, `xbox-clock-manifest.json`, `xbox-clock-macho.txt` and packager output. Test the previous synthetic system bridge using its separately packaged framework when checking the older runtime.
 
+## HLE integration
+
+The pinned BareMetalVI-iOS host supplies the thread context and image registry used by the new adapters. The [paired HLE diagnostic](REAL_TITLE_COMPATIBILITY.md#hle-integration) adds thread identity, last-error get and set, the current-process pseudo handle, and checked image-base lookup. The Windows test runs the five named imports from a native and a lifted synthetic PE. The real DLL diagnostic checks binding without dispatching guest code.
+
 ## Changed files
 
 - Created `tools/windows/aot_xbox_clock.py`, `tools/windows/test_aot_xbox_clock.py`, `tools/windows/fixtures/xbox_clock.s`, `tools/windows/fixtures/xbox_clock_bridge.c`, `SSDProbe/Sources/XboxClockABI.h`, `SSDProbe/Sources/XboxClockDiagnostic.swift` and this guide.

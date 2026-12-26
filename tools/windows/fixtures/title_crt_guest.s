@@ -9,6 +9,21 @@ title_crt_guest:
         subq    $40, %rsp
         .seh_stackalloc 40
         .seh_endprologue
+        callq   *__imp_GetCurrentThreadId(%rip)
+        testl   %eax, %eax
+        je      failed
+        movl    %eax, %ebx
+        callq   *__imp_GetCurrentThreadId(%rip)
+        cmpl    %ebx, %eax
+        jne     failed
+        movabsq $0x12345678fabc1234, %rcx
+        callq   *__imp_SetLastError(%rip)
+        callq   *__imp_GetLastError(%rip)
+        cmpl    $0xfabc1234, %eax
+        jne     failed
+        callq   *__imp_GetCurrentProcess(%rip)
+        cmpq    $-1, %rax
+        jne     failed
         movl    $8, %ecx
         callq   *__imp_malloc(%rip)
         testq   %rax, %rax
@@ -42,6 +57,18 @@ title_crt_guest:
         callq   *__imp_strncmp(%rip)
         testl   %eax, %eax
         jne     free_both
+        leaq    title_crt_guest(%rip), %rcx
+        movq    %rbx, %rdx
+        callq   *__imp_RtlPcToFileHeader(%rip)
+        testq   %rax, %rax
+        je      free_both
+        cmpq    (%rbx), %rax
+        jne     free_both
+        xorl    %ecx, %ecx
+        movq    %rbx, %rdx
+        callq   *__imp_RtlPcToFileHeader(%rip)
+        testq   %rax, %rax
+        jne     free_both
         movq    %rsi, %rcx
         callq   *__imp_free(%rip)
         movq    %rbx, %rcx
@@ -62,3 +89,8 @@ done:
         popq    %rbx
         retq
         .seh_endproc
+
+        .data
+        .p2align 3
+title_crt_guest_address:
+        .quad title_crt_guest

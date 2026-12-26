@@ -10,6 +10,8 @@ The fork reports boot, save loading and open-world rendering on one iPhone 17 Pr
 
 ## What the source provides
 
+For the HLE integration, the pinned `host_posix.rs` handlers and `native/teb.rs` provide the Win64 identity and last-error model. The adapter installs a limited owned TEB prefix using the pinned `rt_thread_init`. `host_posix/system.rs::GetCurrentProcess` defines the pseudo-handle behavior. The `RtlPcToFileHeader` wrapper delegates to `native/seh/dispatch.rs` and `native/seh/unwind.rs::image_base_of`. MetalCity adapts it to the existing RT_MULTI guest image table and checked output range. [HLE integration and limits](REAL_TITLE_COMPATIBILITY.md#hle-integration)
+
 | Area | Source and symbols | Implication for MetalCity |
 |---|---|---|
 | AOT CPU | `tools/lift-win/lift_win.py::main` orchestrates x86-64 lifting and compilation into signed-loadable ARM64 libraries. `tools/lift-win/gc_patch.py` and `rebuild.py` repair and rebuild parts of that output. `apps/baremetal-ios/src/lift.rs::open` and `run` load and test lifted code. The fork documents 18 libraries and 561 MiB for one lift. | Start with a synthetic Windows-built module and prove signed loading, ABI calls and imports. The fork's title-specific patches and binary builds need separate review. |

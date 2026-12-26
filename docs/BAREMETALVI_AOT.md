@@ -1,6 +1,6 @@
 # BareMetalVI AOT fixture on iOS
 
-The [paired title inspection guide](REAL_TITLE_COMPATIBILITY.md#dependency-and-crt-verification) covers private two-image linking, separate iPhone reports and the bounded CRT provider tests. It uses the pinned RT_MULTI registry directly and preserves the existing synthetic ABI v1/v2/v3 paths.
+The [paired title inspection guide](REAL_TITLE_COMPATIBILITY.md#hle-integration) covers private two-image linking, separate iPhone reports, and bounded CRT and HLE provider tests. It uses the pinned RT_MULTI registry directly and preserves the existing synthetic ABI v1/v2/v3 paths.
 
 The prepared launcher reuses the short Guest SSD fixture as its first synthetic title. The same pinned recompiler and runtime run behind Game Library validation and external folder association. [Prepared launch and acceptance test](PREPARED_GAME_RUNTIME.md)
 

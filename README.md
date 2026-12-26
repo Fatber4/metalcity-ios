@@ -22,7 +22,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Bounded real-title CPU AOT | One local DLL lifted and linked as unsigned ARM64 on Windows. Device execution remains unverified |
 | Upstream runtime diagnostic | Synthetic RT_MULTI execution verified on iPhone |
 | Controlled title DLL inspection | iPhone 17 verified image registration, relocation, import inspection and function mapping for one locally prepared DLL |
-| Typed title imports | iPhone 17 verified 8/22 primary and 7/41 dependency bindings twice, including two cross-module targets |
+| Typed title imports | iPhone 17 verified 8/22 primary and 7/41 dependency bindings twice. Five more bounded HLE adapters are implemented |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |

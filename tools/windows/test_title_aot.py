@@ -30,6 +30,24 @@ def module(path, code=4096, image=32768, tls=False):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_inventory_deduplicates_names_within_exact_contract(self):
+        symbol = "GetCurrentThreadId"
+        contract = "api-ms-win-core-processthreads-l1-1-0.dll"
+        row = dict(module=contract, function=symbol, iatRVA=0x1000,
+                   resolution=dict(status="API-set mapping unverified"),
+                   bindingStatus="unresolved", remainingBlocker="no thread context")
+        report = dict(identity="test", imports=[row], dependencyImports=[
+            dict(row, module=contract.upper(), iatRVA=0x2000),
+            dict(row, module="api-ms-win-core-processthreads-l1-1-1.dll", iatRVA=0x2008),
+        ])
+        with tempfile.TemporaryDirectory() as upstream:
+            inventory = title_inspection.inventory_missing(report, Path(upstream))
+        self.assertEqual((inventory["unresolvedSlots"], inventory["uniqueImports"]), (3, 2))
+        supported, unsupported = inventory["implementations"]
+        self.assertEqual(supported["approach"], "adapter implemented")
+        self.assertEqual([row["module"] for row in supported["requests"]], ["primary", "dependency"])
+        self.assertIsNone(unsupported["provider"])
+
     def test_import_adapter_requires_exact_module_and_named_signature(self):
         cases = [
             ("VCRUNTIME140.dll", "memcpy", "local export candidate", "bounded memcpy adapter"),
@@ -39,7 +57,8 @@ class AnalysisTests(unittest.TestCase):
             ("api-ms-win-crt-string-l1-1-0.dll", "memcpy", "API-set mapping unverified", "Xbox API-set mapping unverified"),
             ("api-ms-win-core-profile-l1-1-0.dll", "QueryPerformanceCounter", "API-set mapping unverified", "bounded Win32 provider"),
             ("api-ms-win-core-profile-l9-1-0.dll", "QueryPerformanceCounter", "API-set mapping unverified", "Xbox API-set mapping unverified"),
-            ("api-ms-win-core-processthreads-l1-1-0.dll", "GetCurrentThreadId", "API-set mapping unverified", "Xbox API-set mapping unverified"),
+            ("api-ms-win-core-processthreads-l1-1-0.dll", "GetCurrentThreadId", "API-set mapping unverified", "bounded HLE provider"),
+            ("api-ms-win-core-processthreads-l1-1-1.dll", "GetCurrentThreadId", "API-set mapping unverified", "Xbox API-set mapping unverified"),
         ]
         for library, symbol, status, expected in cases:
             with self.subTest(library=library, symbol=symbol):
@@ -84,7 +103,7 @@ class AnalysisTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("METALCITY_TEST_TITLE_AOT") == "1", "requires the pinned AOT build job")
 class PinnedToolchainTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "uses native Win64 CRT imports")
-    def test_title_crt_guest_matches_native(self):
+    def test_title_crt_and_hle_guest_matches_native(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
         llvm = Path(os.environ["METALCITY_LLVM_BIN"]).resolve()
         compiler = aot.prepare_recompiler(upstream, Path(os.environ["CARGO_TARGET_DIR"]).resolve())
@@ -106,13 +125,17 @@ class PinnedToolchainTests(unittest.TestCase):
 
             heap = import_lib("api-ms-win-crt-heap-l1-1-0.dll", ("malloc", "calloc", "free"))
             string = import_lib("api-ms-win-crt-string-l1-1-0.dll", ("strncmp",))
+            threads = import_lib("api-ms-win-core-processthreads-l1-1-0.dll",
+                                 ("GetCurrentThreadId", "GetCurrentProcess"))
+            errors = import_lib("api-ms-win-core-errorhandling-l1-1-0.dll", ("GetLastError", "SetLastError"))
+            rtl = import_lib("api-ms-win-core-rtlsupport-l1-1-0.dll", ("RtlPcToFileHeader",))
             native, guest_obj = output / "guest.dll", output / "guest.obj"
             ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                           ios.FIXTURES / "title_crt_guest.s", "-o", guest_obj])
             ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/export:title_crt_guest",
-                          f"/out:{native}", guest_obj, heap, string])
+                          f"/out:{native}", guest_obj, heap, string, threads, errors, rtl])
             metadata = inspect_module(native, native.name)
-            self.assertEqual(len(metadata["imports"]), 4)
+            self.assertEqual(len(metadata["imports"]), 9)
             self.assertTrue(all(title_inspection.binding_for(row) for row in metadata["imports"]))
             defines = {"TITLE_CRT_IMAGE_BYTES": metadata["imageSize"],
                        "TITLE_CRT_ENTRY": metadata["exports"][0]["rva"]}
