@@ -2,17 +2,19 @@
 
 MetalCity iOS source is licensed under GPL-3.0-only; see [`LICENSE`](LICENSE) and preserve third-party notices.
 
-The synthetic system API bridge passed on the base iPhone 17 with checksum 394, ten imports and zero live allocations or handles. The guest SSD diagnostic now uses a Windows-recompiled PE to request bounded reads from a test file selected on the external SSD. The file path has passed the Windows differential and awaits CI and iPhone results. [System API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) · [Guest SSD test instructions](docs/GUEST_FILE_IO.md)
+The synthetic system API bridge passed on the base iPhone 17 with checksum 394, ten imports and zero live allocations or handles. The guest SSD diagnostic now uses a Windows-recompiled PE to request bounded reads from a test file selected on the external SSD. The iPhone 17 passed the large-file streaming, cancellation, disconnect cleanup and reconnect recovery tests. [System API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) · [Guest SSD test instructions](docs/GUEST_FILE_IO.md)
 
 MetalCity aims to become a reusable Xbox Series X|S compatibility runtime. It initially targets newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary development and testing device. Future development may extend support to additional iPhones and Apple Silicon Macs through a shared Metal-based runtime.
 
 iOS determines available process memory dynamically. The base iPhone 17 showed approximately 6 GB of process headroom under tested conditions. Runtime budgets should adapt to measured headroom and Metal capabilities, allowing larger caches, texture residency and streaming budgets where appropriate. Platform compatibility requires device and OS testing.
 
-The planned distribution pairs a generic IPA with local Windows AOT compilation and game-specific IPA packaging. Original assets stay on external SSD. The iPhone translates shaders and stores reusable Metal libraries internally. The project roadmap explains the platform boundaries and planned Windows ABI validation. [Project summary](PROJECT_SUMMARY.md)
+The planned distribution pairs a generic IPA with local Windows AOT compilation and game-specific IPA packaging. Original assets stay on external SSD. The iPhone translates shaders and stores reusable Metal libraries internally. The project roadmap records the verified Windows ABI milestones and remaining platform work. [Project summary](PROJECT_SUMMARY.md)
 
 The current storage goal is to read large game data directly from an external SSD. Support for game files already stored on iPhone internal storage may be considered later; it is outside the current milestone. The IPA should contain the launcher and essential runtime files, not a copy of the full game. You can build the project locally on a Mac with Xcode, or use GitHub-hosted macOS runners. Runner-based builds are the primary supported workflow, so owning a Mac is not required.
 
-## Current prototype
+## Launcher and diagnostics
+
+MetalCity opens to the Game Library, Diagnostics and Shader Lab. The library remembers selected asset folders and shows preparation requirements. Open **Diagnostics ? SSD Probe** for storage and memory tests, or **Diagnostics ? CPU and System APIs** for the AOT and system probes. [Launcher guide](docs/LAUNCHER.md)
 
 [SSD Probe](SSDProbe/README.md) measures in-place external SSD reads and mixed CPU and Metal workloads. On the base iPhone 17, the Windows-built ARM64 control passed 5/5 and the first BareMetalVI-recompiled x86-64 fixture passed 6/6. The second signed iPhone fixture passed 8/8 with PE DIR64 relocations, bounded indirect calls and a typed import. Windows also validated the second fixture against 24 native x86-64 executions. [Windows-to-iOS toolchain](docs/WINDOWS_AOT_TOOLCHAIN.md) · [BareMetalVI AOT runtime](docs/BAREMETALVI_AOT.md)
 
@@ -34,4 +36,4 @@ The [RDNA2 Compiler Probe](.github/workflows/rdna2-compiler-probe.yml) checks ou
 The large-file streaming diagnostic extends the selected-folder guest path with real reads across 4 GiB, seeded requests and separate quick and sustained runs. [Large-file guest streaming](docs/GUEST_LARGE_FILE_STREAMING.md)
 
 
-The Xbox system-library fixture exercises three named Kernel32 timing APIs with the pinned BareMetalVI-iOS recompiler. [Named system library imports](docs/XBOX_SYSTEM_LIBRARIES.md)
+The iPhone 17 passed the synthetic fixture for three named Win32 Kernel32 timing APIs. Actual Xbox title import compatibility remains pending. [Named system library imports](docs/XBOX_SYSTEM_LIBRARIES.md)

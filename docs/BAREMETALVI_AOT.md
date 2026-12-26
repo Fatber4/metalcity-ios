@@ -1,5 +1,7 @@
 # BareMetalVI AOT fixture on iOS
 
+On launcher builds, open **Diagnostics ? CPU and System APIs** for the AOT tests. [Launcher guide](LAUNCHER.md)
+
 The guest SSD fixture uses the same pinned recompiler and checked import dispatch to run a separate PE with a typed file import. It preserves ABI v1, v2 and v3 and ships as a separate unsigned framework for local packaging. [Guest file I/O ABI and acceptance test](GUEST_FILE_IO.md)
 
 ## Status

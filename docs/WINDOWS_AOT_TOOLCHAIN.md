@@ -1,5 +1,7 @@
 # Windows-to-iOS ARM64 toolchain proof
 
+On launcher builds, open **Diagnostics ? CPU and System APIs** for the CPU Toolchain tests. The generic IPA and local packaging paths are unchanged. [Launcher guide](LAUNCHER.md)
+
 The guest SSD milestone uses the shared Windows build script with `-GuestSSDFixture` and embeds its ARM64 framework in the matching generic IPA. The package check requires the guest SSD diagnostic in the app binary. [Guest SSD Windows commands and SideStore steps](GUEST_FILE_IO.md#build-on-windows-and-test-on-iphone)
 
 ## Status

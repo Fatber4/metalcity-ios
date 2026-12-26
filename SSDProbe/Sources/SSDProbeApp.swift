@@ -4,7 +4,7 @@ import SwiftUI
 struct SSDProbeApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            LauncherView()
         }
     }
 }

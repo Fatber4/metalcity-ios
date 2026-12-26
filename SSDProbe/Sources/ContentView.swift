@@ -4,7 +4,20 @@ import UIKit
 import Metal
 import Darwin
 
-struct ContentView: View {
+enum DiagnosticArea {
+    case storage, cpu, shaders
+
+    var title: String {
+        switch self {
+        case .storage: return "SSD Probe"
+        case .cpu: return "CPU and System APIs"
+        case .shaders: return "Shader Lab"
+        }
+    }
+}
+
+struct DiagnosticsView: View {
+    let area: DiagnosticArea
     @State private var showingFolderPicker = false
     @State private var isReading = false
     @State private var selectedName = "No folder selected"
@@ -60,8 +73,8 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
+        Form {
+            if area == .storage {
                 Section("Live responsiveness") {
                     MetalClearView(isActive: isStreamingTest) { fps in
                         renderFPS = fps
@@ -158,7 +171,9 @@ struct ContentView: View {
                             .textSelection(.enabled)
                     }
                 }
+            }
 
+            if area == .cpu {
                 Section("ARM64 AOT execution probe") {
                     Text(aotSummary)
                         .font(.system(.subheadline, design: .monospaced))
@@ -171,7 +186,9 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+            }
 
+            if area == .shaders {
                 Section("Native Metal compute baseline") {
                     Text(metalShaderSummary)
                         .font(.system(.subheadline, design: .monospaced))
@@ -197,7 +214,9 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+            }
 
+            if area == .cpu {
                 Section("CPU Toolchain") {
                     Button(isRunningWindowsARM64 ? "Running…" : "Run Windows-built ARM64 library test") {
                         isRunningWindowsARM64 = true
@@ -290,7 +309,9 @@ struct ContentView: View {
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                 }
+            }
 
+            if area == .shaders {
                 Section("Translated RDNA2 GPU test") {
                     Text(translatedGPUReport)
                         .font(.system(.caption, design: .monospaced))
@@ -333,14 +354,16 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+            }
 
-                Section("License") {
-                    Text("MetalCity iOS is licensed under GPL-3.0-only. This software is provided without warranty.")
-                        .font(.footnote)
-                    Link("View the GPL-3.0 license", destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!)
-                    Link("MetalCity iOS source code", destination: URL(string: "https://github.com/Fatber4/metalcity-ios")!)
-                }
+            Section("License") {
+                Text("MetalCity iOS is licensed under GPL-3.0-only. This software is provided without warranty.")
+                    .font(.footnote)
+                Link("View the GPL-3.0 license", destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!)
+                Link("MetalCity iOS source code", destination: URL(string: "https://github.com/Fatber4/metalcity-ios")!)
+            }
 
+            if area == .storage {
                 Section("Read probe") {
                     Text(status)
                     LabeledContent("Bytes read", value: ByteCountFormatter.string(fromByteCount: bytesRead, countStyle: .file))
@@ -364,78 +387,78 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+            }
 
-                Section("Debug log") {
-                    Text(debugLines.isEmpty ? "No events yet." : debugLines.joined(separator: "\n"))
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack {
-                        Button("Copy log") {
-                            UIPasteboard.general.string = debugLines.joined(separator: "\n")
-                            log("Diagnostic log copied")
-                        }
-                        Button("Clear") {
-                            debugLines.removeAll()
-                            UserDefaults.standard.removeObject(forKey: "SSDProbe.debugLines")
-                        }
+            Section("Debug log") {
+                Text(debugLines.isEmpty ? "No events yet." : debugLines.joined(separator: "\n"))
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack {
+                    Button("Copy log") {
+                        UIPasteboard.general.string = debugLines.joined(separator: "\n")
+                        log("Diagnostic log copied")
+                    }
+                    Button("Clear") {
+                        debugLines.removeAll()
+                        UserDefaults.standard.removeObject(forKey: "SSDProbe.debugLines")
                     }
                 }
+            }
 
+            if area == .storage {
                 Section {
                     Text("The probe reads up to 256 MiB from one file in 4 MiB chunks directly on the SSD. It does not copy the file into the app or read the whole game file. Keep the SSD connected until the sample finishes.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("SSD Probe")
-            .onAppear {
-                if debugLines.isEmpty {
-                    debugLines = UserDefaults.standard.stringArray(forKey: "SSDProbe.debugLines") ?? []
-                }
-            }
-            .background {
-                ExternalFolderPicker(
-                    isPresented: $showingFolderPicker,
-                    onPick: { folderURL in
-                        log("Picker returned folder URL: \(folderURL.lastPathComponent)")
-                        showingFolderPicker = false
-                        selectedName = folderURL.lastPathComponent
-                        if pickingGuestSSD {
-                            pickingGuestSSD = false
-                            let config = pendingStream
-                            pendingStream = nil
-                            runGuestSSD(folderURL, stream: config)
-                            return
-                        }
-                        status = "Folder selected. Finding a readable file…"
-                        bytesRead = 0
-                        readRate = "—"
-                        randomReadSummary = "Not run yet"
-                        Task { await probe(folderURL, streamSeconds: selectedStreamDuration, mixedMemory: selectedMixedMemoryTest) }
-                    },
-                    onCancel: {
-                        log("Picker cancellation callback received")
-                        showingFolderPicker = false
-                        if pickingGuestSSD {
-                            pickingGuestSSD = false
-                            pendingStream = nil
-                            guestSSDReport = "Guest SSD I/O: NOT RUN, folder selection cancelled."
-                        }
-                        status = "Folder selection cancelled."
-                    },
-                    onLog: { message in log(message) }
-                )
-                .frame(width: 1, height: 1)
-            }
-            .alert("Read failed", isPresented: Binding(
-                get: { errorText != nil },
-                set: { if !$0 { errorText = nil } }
-            )) {
-                Button("OK", role: .cancel) { errorText = nil }
-            } message: {
-                Text(errorText ?? "Unknown error")
-            }
+        }
+        .navigationTitle(area.title)
+        .onAppear {
+            debugLines = UserDefaults.standard.stringArray(forKey: "SSDProbe.debugLines") ?? []
+        }
+        .background {
+            ExternalFolderPicker(
+                isPresented: $showingFolderPicker,
+                onPick: { folderURL in
+                    log("Picker returned folder URL: \(folderURL.lastPathComponent)")
+                    showingFolderPicker = false
+                    selectedName = folderURL.lastPathComponent
+                    if pickingGuestSSD {
+                        pickingGuestSSD = false
+                        let config = pendingStream
+                        pendingStream = nil
+                        runGuestSSD(folderURL, stream: config)
+                        return
+                    }
+                    status = "Folder selected. Finding a readable file…"
+                    bytesRead = 0
+                    readRate = "—"
+                    randomReadSummary = "Not run yet"
+                    Task { await probe(folderURL, streamSeconds: selectedStreamDuration, mixedMemory: selectedMixedMemoryTest) }
+                },
+                onCancel: {
+                    log("Picker cancellation callback received")
+                    showingFolderPicker = false
+                    if pickingGuestSSD {
+                        pickingGuestSSD = false
+                        pendingStream = nil
+                        guestSSDReport = "Guest SSD I/O: NOT RUN, folder selection cancelled."
+                    }
+                    status = "Folder selection cancelled."
+                },
+                onLog: { message in log(message) }
+            )
+            .frame(width: 1, height: 1)
+        }
+        .alert("Read failed", isPresented: Binding(
+            get: { errorText != nil },
+            set: { if !$0 { errorText = nil } }
+        )) {
+            Button("OK", role: .cancel) { errorText = nil }
+        } message: {
+            Text(errorText ?? "Unknown error")
         }
     }
 
@@ -443,6 +466,7 @@ struct ContentView: View {
         let timestamp = Date.now.formatted(date: .omitted, time: .standard)
         let line = "[\(timestamp)] \(message)"
         print("[SSDProbe] \(line)")
+        debugLines = UserDefaults.standard.stringArray(forKey: "SSDProbe.debugLines") ?? []
         debugLines.append(line)
         if debugLines.count > 80 { debugLines.removeFirst(debugLines.count - 80) }
         UserDefaults.standard.set(debugLines, forKey: "SSDProbe.debugLines")
@@ -1082,7 +1106,7 @@ private enum MetalMemoryError: LocalizedError {
     }
 }
 
-private struct ExternalFolderPicker: UIViewControllerRepresentable {
+struct ExternalFolderPicker: UIViewControllerRepresentable {
     @Binding var isPresented: Bool
     let onPick: (URL) -> Void
     let onCancel: () -> Void

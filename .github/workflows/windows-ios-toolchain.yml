@@ -2,7 +2,7 @@ name: Windows iOS Toolchain Support
 
 on:
   push:
-    branches: [feature/windows-ios-toolchain]
+    branches: [feature/windows-ios-toolchain, feature/metalcity-launcher]
   pull_request:
     paths:
       - "tools/windows/**"
@@ -42,6 +42,7 @@ jobs:
         working-directory: SSDProbe
         env:
           GUEST_SSD_ONLY: ${{ inputs.guest_ssd_only }}
+          LAUNCHER_BRANCH: ${{ github.ref == 'refs/heads/feature/metalcity-launcher' }}
         run: |
           set -o pipefail
           xcodebuild -version | tee -a ../windows-ios-toolchain.log
@@ -51,6 +52,8 @@ jobs:
           test_args=()
           if [[ "$GUEST_SSD_ONLY" == true ]]; then
             test_args+=(-only-testing:ShaderSubsystemTests/GuestSSDFileTests)
+          elif [[ "$LAUNCHER_BRANCH" == true ]]; then
+            test_args+=(-only-testing:ShaderSubsystemTests/GameLibraryTests -only-testing:ShaderSubsystemTests/GuestSSDFileTests)
           fi
           xcodebuild test -project SSDProbe.xcodeproj -scheme SSDProbe \
             -destination "platform=iOS Simulator,id=$device_id" -derivedDataPath build \

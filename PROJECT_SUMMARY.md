@@ -2,11 +2,11 @@
 
 ## Goal
 
-The synthetic system API bridge passed on the base iPhone 17 with ten calls, checksum 394, complete cleanup and 11/11 host rejection checks. Its guest arena and handle table now support a separate file diagnostic that accepts 64-bit offsets and reads a synthetic test file from the selected external location. Windows verified native and lifted guest results with bounded caching. Physical guest SSD results remain pending. [System API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) · [Guest file I/O](docs/GUEST_FILE_IO.md)
+The synthetic system API bridge passed on the base iPhone 17 with ten calls, checksum 394, complete cleanup and 11/11 host rejection checks. Its guest arena and handle table now support a separate file diagnostic that accepts 64-bit offsets and reads a synthetic test file from the selected external location. Windows verified native and lifted guest results with bounded caching. The iPhone 17 verified in-place large-file reads, cancellation, disconnect cleanup and reconnect recovery. [System API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) · [Guest file I/O](docs/GUEST_FILE_IO.md)
 
 The current direction is a reusable Xbox Series X|S compatibility runtime targeting newer iPhones with at least 8 GB of physical RAM. A generic IPA will be distributed through GitHub Releases. A Windows toolkit will prepare game-specific IPAs locally from user-owned files. Original assets stay on an external SSD, with on-device shader translation and an internal shader cache. Signed ARM64 modules will execute without JIT.
 
-The proposed Windows pipeline identifies executable modules, recompiles x86-64 code using BareMetalVI-derived AOT tooling, links iOS ARM64 libraries with Clang and a Mach-O linker, and embeds libraries and versioned metadata in the generic IPA. The user signs and installs the result. The upstream output contract, runtime ABI and execution of Windows-generated libraries require verification.
+The proposed Windows pipeline identifies executable modules, recompiles x86-64 code using BareMetalVI-derived AOT tooling, links iOS ARM64 libraries with Clang and a Mach-O linker, and embeds libraries and versioned metadata in the generic IPA. The user signs and installs the result. The synthetic Windows-to-iOS build, local signing and ARM64 execution path are device verified through ABI v3.
 
 GitHub will host source, synthetic fixtures, toolkit releases, generic iOS builds and tests. Game files, proprietary assets, game-specific compiled code and IPAs remain local. The installed runtime is intended to include the launcher, Xbox APIs, signed CPU modules, CPU support, RDNA2 compiler, Metal converter, graphics backend and cache management.
 
@@ -59,13 +59,13 @@ The intended path would have to provide all of the following:
 
 VIvid makes the AOT ARM64 route worth studying, but it does not settle whether generated title code can be translated and executed within a signed iOS app. That code-signing and execution path needs a small, game-independent proof. The CPU/runtime path and the D3D12.X-to-Metal path remain separate major projects; a launcher alone does not solve either one. Prioritize direct Metal research and add an intermediate graphics layer only if a concrete component needs it.
 
-## Current prototype: SSD Probe
+## Launcher and diagnostics
 
-[SSD Probe](SSDProbe/README.md) provides device diagnostics. It selects a folder through Files, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
+The [MetalCity launcher](docs/LAUNCHER.md) registers game folders and reports preparation requirements. [SSD Probe](SSDProbe/README.md) is available under Diagnostics. It selects a folder through Files, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
 
 It also has a 30-second SSD test and a five-minute mixed CPU and Metal memory test. The mixed test targets up to 5 GiB across an SSD-read CPU cache and staged shared Metal buffers, with a small compute shader running on one buffer. Diagnostics include compute pass count and time, sampled minimum headroom, and current and peak iOS thermal state. The target uses app-limit headroom at test start with a 128 MiB planning margin above the 1 GiB reserve. It stops after two consecutive one-second samples below 1 GiB and checks the reserve again at completion. LiveContainer reports host-process memory, and termination can still happen between samples. This synthetic test measures storage and memory behavior; it does not emulate game assets, Xbox APIs, or a console renderer. The diagnostic changes need a successful GitHub build and device run before they are considered verified.
 
-The app includes an ARM64-linked C probe, native Metal control, container detection, a translation boundary and a cache implementation. The translated GPU diagnostic uses the bundled synthetic GFX10 input. Persistent cache integration and cross-launch validation remain planned.
+The app includes an ARM64-linked C probe, native Metal control, container detection, a translation boundary and a cache implementation. The translated GPU diagnostic uses the bundled synthetic GFX10 input. The device verified a persistent cache hit after relaunch with no compiler or converter calls.
 
 ### iPhone 17 reference test baseline supplied by the user
 
@@ -83,14 +83,13 @@ Keep title data, keys, and generated game assets out of the repository and CI ar
 
 ## Development roadmap
 
-1. **Persistent shader cache** — Store converted Metal libraries internally. Key entries by shader content, metadata, compiler and converter versions, options and target compatibility. Validate integrity and compatibility, invalidate stale entries and use atomic writes. Verify a disk hit after force-quit and relaunch with zero RDNA2 translation and DXIL conversion, then validate GPU output. Time pipeline creation separately. Investigate Metal binary archives later.
-2. **Windows iOS toolchain proof** — Compile a synthetic C function using Windows-hosted Clang and Mach-O linking. Inspect ARM64 iOS platform metadata, dependencies and install names. Embed the dylib locally, sign it with the app and execute on iPhone without JIT. Document SDK acquisition and licensing.
-3. **BareMetalVI AOT integration** — Audit compiler outputs and runtime ABI. Integrate x86-64 compilation using synthetic fixtures, guest register state, memory, imports and indirect calls. Verify execution on iPhone and record output size and memory.
-4. **Generic IPA preparation** — Implement local injection and packaging with a versioned module manifest and ABI. Validate embedded dependencies and signing compatibility. Keep generic releases reusable and builds reproducible locally.
-5. **Xbox runtime integration** — Implement required system APIs, guest memory, threading, synchronization and filesystem interfaces. Integrate D3D12.X command translation, Metal resource management and on-device shader compilation. Review licenses before reusing upstream components.
-6. **External SSD game streaming** — Integrate security-scoped access, bounded asynchronous reads and asset caching. Handle permission loss and drive removal under simultaneous CPU and GPU load.
-7. **Memory and performance** — Profile guest memory, Metal resources, compilation and streaming. Measure dynamic headroom, resource lifetimes, mip streaming and eviction on tested devices. Adapt asset caches, texture residency and streaming budgets to available process memory and Metal capabilities.
-8. **First game boot** — Prepare and sign a local game-specific IPA, stream original assets from SSD, and record startup, rendering, input, audio and stability.
+1. **Integrated baseline** ? The synthetic CPU runtime, shader cache, system API bridge and external SSD diagnostics are consolidated locally.
+2. **Launcher** ? Validate Home, folder registration, persisted access and Diagnostics on iPhone.
+3. **Xbox system APIs** ? Identify actual Xbox title imports and expand system services. Three named Win32 clock APIs passed the synthetic iPhone diagnostic. [Clock verification](docs/XBOX_SYSTEM_LIBRARIES.md)
+4. **Graphics** ? Integrate D3D12.X command and resource handling and validate guest rendering on Metal.
+5. **Storage and memory** ? Integrate on-demand asset streaming and adapt cache, residency and eviction budgets to measured device limits.
+6. **Title startup and playability** ? Define the prepared manifest and module ABI, validate guest startup, then measure rendering, input, audio and stability before widening compatibility.
+7. **Platform research** ? Evaluate Xbox One and Apple Silicon Mac support separately.
 
 ### Future Xbox One research
 

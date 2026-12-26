@@ -1,5 +1,7 @@
 # Large-file guest streaming and SSD reliability
 
+On launcher builds, open **Diagnostics ? SSD Probe** for guest storage and reconnect tests. [Launcher guide](LAUNCHER.md)
+
 The separate MetalCityLargeStream framework contains the BareMetalVI-recompiled `guest_large_stream.s` PE. It loads through the existing signed framework loader. The guest opens and queries the authorized file, issues positional requests through the same Win64 file import, sums little-endian 32-bit words from guest memory and closes the handle. The host checks every result against the absolute-offset fixture pattern. The quick and sustained tests run on a cancellable background task.
 
 ## Status and acceptance
