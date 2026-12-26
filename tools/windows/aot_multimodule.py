@@ -99,7 +99,7 @@ def generate(clang, linker, scratch):
     return game, engine, twin
 
 
-def lift(recompiler, pe, label, meta, scratch, log):
+def lift(recompiler, pe, label, meta, scratch, log, *, checked=True):
     output = scratch / f"{label}-lifted"
     result = aot.lift_command(recompiler, pe, output)
     evidence = result.stdout + result.stderr
@@ -121,7 +121,7 @@ def lift(recompiler, pe, label, meta, scratch, log):
     sources = []
     for source in generated[:-1]:
         contents = source.read_text(encoding="utf-8")
-        if source == unit:
+        if source == unit and checked:
             if contents.count('#include "rt.h"') != 1:
                 raise ValueError("Missing compiled memory-check header substitution")
             contents = contents.replace('#include "rt.h"', '#include "aot_multimodule_checked.h"')

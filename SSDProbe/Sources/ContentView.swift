@@ -278,6 +278,18 @@ struct DiagnosticsView: View {
                     Text(aotMultiModuleReport)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
+                    Button("Run upstream runtime test") {
+                        isRunningAOTMultiModule = true
+                        Task {
+                            let report = await Task.detached(priority: .userInitiated) {
+                                UpstreamRuntimeDiagnostic.run()
+                            }.value
+                            aotMultiModuleReport = report.joined(separator: "\n")
+                            for line in report { log("Upstream runtime: \(line)") }
+                            isRunningAOTMultiModule = false
+                        }
+                    }
+                    .disabled(isRunningCPUFramework)
                     Button(isRunningSystemAPI ? "Running…" : "Run system API bridge test") {
                         isRunningSystemAPI = true
                         Task {

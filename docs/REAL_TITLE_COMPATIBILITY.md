@@ -48,6 +48,20 @@ The existing AOT fixture comparisons passed on Windows. ABI v1 matched 134 cases
 
 ## Bounded CPU AOT on Windows
 
+### Selected DLL readiness
+
+The local inventory confirms 22 import slots, 17 DIR64 entries, no static TLS directory and 552 bytes of exception-directory data. The decoder found three register jumps without recovered tables.
+
+| Requirement | Synthetic baseline | Remaining title blocker |
+| --- | --- | --- |
+| 22 import slots | Static resolver and verified ABI v3 call. The upstream diagnostic adds one named cross-module binding and a checked synthetic host callback through `rt_import_bind`. | Resolve each Xbox contract and verify its signature, pointer ownership and semantics. |
+| 17 DIR64 entries and image mapping | Two rebased buffers, preferred-base checks and malformed DIR64 cases exercise the probe adapter and `rt_image_add`. | Validate all title fixups and section protections with upstream PE mapping. Multi-block title data and cross-image relocation targets remain unverified. |
+| Three indirect register jumps | The probe covers lifted indirect calls, nested dispatch and two unknown target rejections through `rt_dispatch`. | Validate tail jumps and actual target sets. |
+| Thread context | Two sequential guest contexts, stack bounds and nested import restoration exercise `rt_thread_init` and `rt_call_guest`. | Validate thread lifetimes and GS expectations. TLS directory absence alone gives no execution guarantee. |
+| Initialization and unwind | Synthetic callable export with owned buffers and teardown. Upstream has native attach ordering and an x64 unwind interpreter. | Verify dependencies, initializers, guest exceptions and unwind behavior before title execution. |
+
+The upstream diagnostic framework passes Windows structural inspection. Its runtime cases await signed iPhone execution.
+
 Run from the repository root in an x64 Visual Studio Developer PowerShell with Python, Rust 1.98.1 and Windows LLVM configured. Run the existing inventory first. Use the same game directory and the output directory containing `modules.json` and `dependency-report.json`.
 
 ```powershell

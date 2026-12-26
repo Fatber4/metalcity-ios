@@ -20,6 +20,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Prepared synthetic game launch | Device verified |
 | Local real-title inventory | Synthetic analyzer CI passed for import resolution and forwarders |
 | Bounded real-title CPU AOT | One local DLL lifted and linked as unsigned ARM64 on Windows. Device execution remains unverified |
+| Upstream runtime diagnostic | Synthetic RT_MULTI framework built on Windows. Signed execution pending |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |

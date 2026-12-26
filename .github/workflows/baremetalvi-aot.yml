@@ -26,6 +26,30 @@ permissions:
   contents: read
 
 jobs:
+  upstream-runtime-package:
+    needs: [generic-ios-ipa, windows-lift]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-ios-toolchain
+          path: generic
+      - uses: actions/download-artifact@v4
+        with:
+          name: upstream-runtime-windows-evidence
+          path: runtime
+      - name: Package the synthetic diagnostic IPA
+        run: python tools/windows/upstream_runtime.py package generic/MetalCity-generic-unsigned.ipa runtime/build/windows-upstream-runtime MetalCity-upstream-runtime-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upstream-runtime-unsigned-ipa
+          path: MetalCity-upstream-runtime-unsigned.ipa
+          if-no-files-found: error
+
   generic-ios-ipa:
     uses: ./.github/workflows/windows-ios-toolchain.yml
 
@@ -74,6 +98,8 @@ jobs:
           .\tools\windows\build-aot-fixture.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
           python -m unittest discover -s tools/windows -p test_title_aot.py -v 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/windows/upstream_runtime.py build build/windows-upstream-runtime 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare ABI v2 with native x86-64 and inspect the unsigned ARM64 module
         run: |
           .\tools\windows\build-aot-runtime-fixture.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
@@ -87,6 +113,15 @@ jobs:
       - name: Build and verify synthetic system API probe
         run: |
           .\tools\windows\build-system-api-test.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-runtime-windows-evidence
+          path: |
+            aot-windows-ci.log
+            build/windows-upstream-runtime/*.log
+            build/windows-upstream-runtime/*.json
+            build/windows-upstream-runtime/analysis.dylib
       - uses: actions/upload-artifact@v4
         if: always()
         with:

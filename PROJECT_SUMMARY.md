@@ -69,6 +69,8 @@ The bounded Windows experiment lifted 60 discovered functions with the pinned Ba
 
 ## Launcher and diagnostics
 
+The upstream runtime diagnostic links two synthetic PE lifts with the pinned BareMetalVI-iOS RT_MULTI host. Windows checked the native reference and the ARM64 framework structure. The signed iPhone test will compare the lifted outputs and report registration, relocation, dispatch, context and cleanup results. [Runtime acceptance procedure](docs/BAREMETALVI_AOT.md#upstream-runtime-diagnostic)
+
 Prepared streaming is implemented in Game Library through the signed large-stream framework, schema 3 manifest, and existing named guest file service. Windows verified the lifted guest against deterministic and sparse data above 4 GiB. The iPhone 17 passed the prepared Quick and Sustained runs with complete cleanup. [Prepared streaming milestone](docs/PREPARED_GAME_STREAMING.md)
 
 The prepared-runtime milestone puts the verified Guest SSD fixture behind Game Library validation and a synthetic launch action. It checks the bundled preparation manifest and the selected folder, then reuses the AOT loader, live ABI checks and bounded file service. Windows verified the lifted fixture and failure cleanup. The base iPhone 17 on iOS 27.3, installed through SideStore, passed the prepared synthetic launch twice. Saved folder access failed once and passed after reauthorization. The 12,296-byte fixture does not establish large-asset streaming through this launch path or real title compatibility. [Prepared runtime contract](docs/PREPARED_GAME_RUNTIME.md)

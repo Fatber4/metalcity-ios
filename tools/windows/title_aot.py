@@ -166,23 +166,24 @@ def check_input(path, inventory):
     return data, PE(BytesIO(data), len(data)).inventory()
 
 
-def native_undefined(log):
+def native_undefined(log, exports=(b"_rt_unit",), extra_host_symbols=()):
     defined, undefined = set(), set()
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         if not re.match(r"^[0-9a-fA-F]{16}\s", line):
             continue
         symbol = line.split()[-1]
         (undefined if "*UND*" in line else defined).add(symbol)
-    if "_rt_unit" not in defined:
-        raise ValueError("Object symbols did not include the expected upstream rt_unit")
+    if any(symbol.decode() not in defined for symbol in exports):
+        raise ValueError("Object symbols did not include the expected exports")
     external = undefined - defined
-    unknown = external - HOST_SYMBOLS
+    unknown = external - HOST_SYMBOLS - set(extra_host_symbols)
     if unknown:
         raise ValueError(f"Unverified native symbols in SDK-free mode: {', '.join(sorted(unknown))}")
     return external
 
 
-def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root):
+def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
+                     *, install_name=INSTALL_NAME, exports=(b"_rt_unit",), extra_host_symbols=()):
     stage = experiment.report["stages"]["compile"]
     stage["status"] = "failed"
     clang, linker, objdump, versions = ios.get_toolchain(llvm_bin)
@@ -202,7 +203,8 @@ def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root)
     experiment.report["stages"]["link"]["status"] = "failed"
     version, flags, sdk_source = ios.sdk_inputs(sdk_root)
     if sdk_root is None:
-        symbols = native_undefined(experiment.command("link", "host-symbols", [objdump, "--syms", *objects]))
+        symbols = native_undefined(experiment.command("link", "host-symbols", [objdump, "--syms", *objects]),
+                                   exports, extra_host_symbols)
         symbol_file = scratch / "system-symbols.txt"
         symbol_file.write_text("\n".join(sorted(symbols)), encoding="utf-8")
         stubs = scratch / "interfaces"
@@ -214,13 +216,14 @@ def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root)
     library = scratch / "analysis.dylib"
     experiment.command("link", "link", [
         linker, "-dylib", "-arch", "arm64", "-platform_version", "ios", "17.0", version,
-        "-install_name", INSTALL_NAME, "-exported_symbol", "_rt_unit", "-undefined", "error",
+        "-install_name", install_name, *(arg for symbol in exports for arg in ("-exported_symbol", symbol.decode())),
+        "-undefined", "error",
         "-no_adhoc_codesign", "-o", library, *objects, *flags,
     ])
     experiment.passed("link", sdkSource=sdk_source, libraryBytes=library.stat().st_size)
     experiment.report["stages"]["inspect"]["status"] = "failed"
-    metadata = ios.inspect_macho(ios.read_library(library), expected_install_name=INSTALL_NAME,
-                                 required_exports=(b"_rt_unit",))
+    metadata = ios.inspect_macho(ios.read_library(library), expected_install_name=install_name,
+                                 required_exports=exports)
     experiment.command("inspect", "macho", [objdump, "--macho", "--private-headers", "--exports-trie", library])
     library.replace(experiment.output / library.name)
     experiment.passed("inspect", **metadata)

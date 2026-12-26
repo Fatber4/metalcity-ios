@@ -6,6 +6,17 @@ On launcher builds, open **Diagnostics → CPU and System APIs** for the AOT tes
 
 The local title experiment reuses this compiler pin, the Windows toolchain lookup and the Mach-O inspector. Its `RT_MULTI` host and `rt_unit` export follow upstream's runtime contract. The experimental dylib stays outside the ABI v1–v3 fixture packagers. [Bounded CPU AOT](REAL_TITLE_COMPATIBILITY.md#bounded-cpu-aot-on-windows)
 
+## Upstream runtime diagnostic
+
+Run **BareMetalVI AOT Subsystem CI** on `feature/upstream-runtime-integration` after pushing it. The Windows job generates the ABI v3 synthetic EXE and DLL, checks native Windows outputs of 167 and 177, and links a separate ARM64 framework using the pinned `rt_host.c`. The `upstream-runtime-windows-evidence` artifact contains the framework, manifest and logs. A dependent packaging job pairs it with the generic app from the same run and publishes `upstream-runtime-unsigned-ipa`.
+
+1. Download `MetalCity-upstream-runtime-unsigned.ipa` and sign the nested framework and app using the existing sideload procedure. [Build and installation guide](BUILDING.md)
+2. Open **Diagnostics → CPU and System APIs → Run upstream runtime test** on the iPhone. The test runs off the UI thread and executes two complete sessions.
+3. Expect framework load, ABI 1, two registered images at separate ranges, two DIR64 fixups, two bindings, native-matching guest outputs 167 and 177, status 0 on both runs, and zero remaining allocations or guest handles.
+4. Return the framework-load line, both run summaries, all check lines, output and cleanup lines, elapsed time, memory footprint and process headroom. Include the iPhone model, OS version and signing method.
+
+The probe projects PE RVAs into two non-executable backing buffers as required by the pinned host's direct-load model. Its synthetic callback checks a Win64 integer and pointer signature through upstream's raw Cpu callback API. It tests two guest contexts on one host thread and a nested guest callback. Separate host threads, PE TLS callbacks, indirect tail jumps, general exception unwinding and title initialization are pending. The diagnostic serializes its sessions and clears its private upstream tables when each session returns.
+
 The guest SSD fixture uses the same pinned recompiler and checked import dispatch to run a separate PE with a typed file import. It preserves ABI v1, v2 and v3 and ships as a separate unsigned framework for local packaging. [Guest file I/O ABI and acceptance test](GUEST_FILE_IO.md)
 
 ## Status
