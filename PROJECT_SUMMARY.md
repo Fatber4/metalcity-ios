@@ -65,7 +65,7 @@ The loader research branch now traces bounded local forwarder chains and feeds t
 
 Local main includes the verified launcher, AOT fixtures, on-device shader compiler and cache, and prepared SSD runtime through `1bc3b2e`. Prepared streaming passed 512/512 checksums in Quick and 16,791/16,791 in Sustained on iPhone 17. Cancellation released resources. The user confirmed physical disconnect and the recovery retry passed. The disconnect error and reauthorization details remain undocumented.
 
-The paired DLL diagnostic passed twice on iPhone 17 with 6/22 primary bindings, 17/17 relocations and zero live allocations or handles. The next build adds independent dependency results and bounded CRT heap and string providers. Guest initialization and commercial title execution remain pending. [Method and measurements](docs/REAL_TITLE_COMPATIBILITY.md#dependency-and-crt-verification)
+The paired DLL diagnostic passed on iPhone 17 with 6/22 primary and 3/41 dependency bindings, 209/209 combined relocations and zero live allocations or handles. The next build adds detailed guest address reporting and bounded CRT heap and string providers. Guest initialization and commercial title execution remain pending. [Method and measurements](docs/REAL_TITLE_COMPATIBILITY.md#dependency-and-crt-verification)
 
 ## Launcher and diagnostics
 
