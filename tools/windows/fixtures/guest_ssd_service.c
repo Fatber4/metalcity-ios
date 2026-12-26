@@ -4,6 +4,43 @@
 #define FILE_TYPE 2u
 #define ERROR_BIT (UINT64_C(1) << 63)
 
+/* The window straddles both 2 GiB and 4 GiB; the second zero-offset read hits the cache. */
+static uint64_t plan(McSSD *s) {
+    MetalCityStreamReport *r = s->stream;
+    const uint64_t boundary = UINT64_C(1) << 32;
+    uint64_t size = r->io.size;
+    uint32_t status = s->host->validate(s->host->context);
+    if (status) { r->io.terminalStatus = status; return ERROR_BIT | status; }
+    if (size < MC_STREAM_MIN_FILE || size > INT64_MAX - MC_STREAM_MAX_READ - 4 || size % 4) {
+        r->io.terminalStatus = MC_INVALID_ARGUMENT;
+        return ERROR_BIT | MC_INVALID_ARGUMENT;
+    }
+    uint32_t length = s->config->readBytes;
+    if (length > s->config->maxBytes - r->requested) { r->stop = 1; return 0; }
+    if (s->host->now(s->host->context) - s->start >= s->config->durationNs) { r->stop = 2; return 0; }
+    const uint64_t probes[] = {0, 0, (boundary >> 1) - length, (boundary >> 1) - 4,
+        boundary - length, boundary - 4, boundary, size - 4, size, size + 4};
+    if (s->planned < sizeof probes / sizeof *probes) {
+        s->offset = probes[s->planned];
+    } else if (s->planned % 8 != 0) {
+        s->random = s->random * UINT64_C(6364136223846793005) + 1;
+        s->offset = ((s->random >> 16) % ((size - length) / 4)) * 4;
+    }
+    ++s->planned;
+    s->length = length;
+    return s->offset + 1;
+}
+
+static uint32_t expected_word_sum(uint64_t offset, uint32_t length) {
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < length; ++i) {
+        uint64_t pos = offset + i;
+        uint32_t byte = (uint32_t)(pos * 13 + (pos >> 12) * 29 + (pos >> 32) * 71 + 7) & 255;
+        sum += byte << ((i & 3) * 8);
+    }
+    return sum;
+}
+
 static void invalidate(McSSD *s) {
     memset(s->cache, 0, sizeof s->cache);
     s->next = 0;
@@ -13,7 +50,7 @@ static void invalidate(McSSD *s) {
 static uint32_t read_range(McSSD *s, uint64_t handle, uint64_t offset, uint64_t packed, uint32_t *actual) {
     uint32_t dst = (uint32_t)(packed >> 32), size = (uint32_t)packed;
     if (handle != s->handle || mc_lookup(&s->memory, (uint32_t)handle, FILE_TYPE)) return MC_INVALID_HANDLE;
-    if (size > MC_SSD_READ_BYTES) return MC_BOUNDS;
+    if (size > (s->stream ? MC_STREAM_MAX_READ : MC_SSD_READ_BYTES)) return MC_BOUNDS;
     if (offset > INT64_MAX || size > INT64_MAX - offset) return MC_OVERFLOW;
     uint32_t status = mc_range(&s->memory, dst, size);
     if (status) return status;
@@ -23,15 +60,17 @@ static uint32_t read_range(McSSD *s, uint64_t handle, uint64_t offset, uint64_t 
 
     uint64_t remaining = s->report->size - offset;
     uint32_t wanted = remaining < size ? (uint32_t)remaining : size;
-    uint8_t staging[MC_SSD_READ_BYTES];
+    uint8_t staging[MC_STREAM_MAX_READ];
     uint32_t copied = 0, cached = 0;
     while (copied < wanted) {
         uint64_t position = offset + copied;
         uint64_t base = position & ~((uint64_t)MC_SSD_BLOCK_BYTES - 1);
+        uint64_t tick = s->stream ? s->host->now(s->host->context) : 0;
         unsigned slot = 0;
         while (slot < s->blocks &&
                (s->cache[slot].handle != handle || s->cache[slot].offset != base)) ++slot;
         int hit = slot != s->blocks;
+        if (s->stream) s->stream->lookupNs += s->host->now(s->host->context) - tick;
         if (hit) {
             ++s->report->hits;
         } else {
@@ -49,7 +88,9 @@ static uint32_t read_range(McSSD *s, uint64_t handle, uint64_t offset, uint64_t 
             uint32_t length = 0;
             uint64_t available = s->report->size - base;
             uint32_t block = available < MC_SSD_BLOCK_BYTES ? (uint32_t)available : MC_SSD_BLOCK_BYTES;
+            tick = s->stream ? s->host->now(s->host->context) : 0;
             status = s->host->read(s->host->context, base, s->cache[slot].bytes, block, &length);
+            if (s->stream) s->stream->providerNs += s->host->now(s->host->context) - tick;
             if (length > block) { status = MC_IO; goto failed; }
             s->report->diskBytes += length;
             if (status) goto failed;
@@ -119,9 +160,26 @@ uint64_t mc_ssd_call(McSSD *s, uint64_t op, uint64_t a, uint64_t b, uint64_t c) 
     case 5: {
         uint64_t start = s->host->now(s->host->context);
         status = read_range(s, a, b, c, &value);
-        if (r->readCount < MC_SSD_TRACE_COUNT) {
+        uint64_t elapsed = s->host->now(s->host->context) - start;
+        if ((!s->stream || s->planned) && r->readCount < MC_SSD_TRACE_COUNT) {
             MetalCitySSDRead *read = &r->reads[r->readCount++];
-            *read = (MetalCitySSDRead){b, s->host->now(s->host->context) - start, (uint32_t)c, value, status, 0};
+            *read = (MetalCitySSDRead){b, elapsed, (uint32_t)c, value, status, 0};
+        }
+        if (s->stream && s->planned) {
+            MetalCityStreamReport *stream = s->stream;
+            stream->requested += (uint32_t)c;
+            stream->returned += value;
+            stream->failedOffset = b;
+            stream->readNsTotal += elapsed;
+            if (!stream->completed || elapsed < stream->readNsMin) stream->readNsMin = elapsed;
+            if (elapsed > stream->readNsMax) stream->readNsMax = elapsed;
+            ++stream->completed;
+            s->expected = expected_word_sum(b, value);
+            const uint64_t boundary = UINT64_C(1) << 32;
+            if (value && b + value > boundary) {
+                stream->above4GiB += b >= boundary ? value : b + value - boundary;
+                if (b < boundary) ++stream->crossings;
+            }
         }
         break;
     }
@@ -132,10 +190,29 @@ uint64_t mc_ssd_call(McSSD *s, uint64_t op, uint64_t a, uint64_t b, uint64_t c) 
         break;
     case 8:
         if (!r->readCount || a > UINT32_MAX) return ERROR_BIT | MC_INVALID_ARGUMENT;
+        if (s->stream) {
+            MetalCityStreamReport *stream = s->stream;
+            stream->expected = s->expected;
+            stream->actual = (uint32_t)a;
+            if (stream->completed <= MC_SSD_TRACE_COUNT) {
+                stream->expectedTrace[r->readCount - 1] = s->expected;
+                r->reads[r->readCount - 1].checksum = (uint32_t)a;
+            }
+            if (a != s->expected) return ERROR_BIT | MC_CHANGED;
+            ++stream->verified;
+            return 0;
+        }
         r->reads[r->readCount - 1].checksum = (uint32_t)a;
         ++r->checksumCount;
         status = MC_OK;
         break;
+    case 10: return s->stream ? plan(s) : ERROR_BIT | MC_UNSUPPORTED;
+    case 11: return s->stream ? s->length : ERROR_BIT | MC_UNSUPPORTED;
+    case 12:
+        if (!s->stream || a > UINT32_MAX || (status = mc_range(&s->memory, (uint32_t)a, 4)))
+            return ERROR_BIT | MC_INVALID_ADDRESS;
+        for (unsigned i = 0; i < 4; ++i) value |= (uint32_t)s->memory.bytes[(uint32_t)a + i] << (8 * i);
+        return value;
     default: status = MC_UNSUPPORTED; break;
     }
     return status ? ERROR_BIT | status : value;

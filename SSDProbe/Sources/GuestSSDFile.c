@@ -12,6 +12,10 @@ static uint32_t failed(MetalCitySSDFile *file) {
     return IO;
 }
 
+static const char *selected_name(const MetalCitySSDFile *file) {
+    return file->largeStream ? "metalcity-large-stream.bin" : MC_SSD_FILENAME;
+}
+
 uint32_t metalcity_ssd_directory_open(MetalCitySSDFile *file, const char *path) {
     *file = (MetalCitySSDFile){.directory = -1, .file = -1};
     file->directory = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -25,7 +29,7 @@ void metalcity_ssd_directory_close(MetalCitySSDFile *file) {
 }
 
 uint32_t metalcity_ssd_file_open(MetalCitySSDFile *file, uint64_t *size) {
-    int fd = openat(file->directory, MC_SSD_FILENAME, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fd = openat(file->directory, selected_name(file), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return failed(file);
     uint32_t status = 0;
     if (fstat(fd, &file->identity) < 0) status = failed(file);
@@ -43,7 +47,7 @@ uint32_t metalcity_ssd_file_open(MetalCitySSDFile *file, uint64_t *size) {
 
 uint32_t metalcity_ssd_file_validate(MetalCitySSDFile *file) {
     struct stat named;
-    if (fstatat(file->directory, MC_SSD_FILENAME, &named, AT_SYMLINK_NOFOLLOW) < 0) return failed(file);
+    if (fstatat(file->directory, selected_name(file), &named, AT_SYMLINK_NOFOLLOW) < 0) return failed(file);
     const struct stat *original = &file->identity;
     if (!S_ISREG(named.st_mode) || named.st_dev != original->st_dev || named.st_ino != original->st_ino ||
         named.st_size != original->st_size || named.st_mtimespec.tv_sec != original->st_mtimespec.tv_sec ||

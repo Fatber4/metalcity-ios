@@ -36,6 +36,14 @@ struct ContentView: View {
     @State private var pickingGuestSSD = false
     @State private var guestSSDTask: Task<[String], Never>?
     @State private var guestSSDReport = "Not run yet"
+    @State private var pendingStream: MetalCityStreamConfig?
+    @State private var lastGuestWasStream = false
+    @State private var streamSeed: UInt32 = 17
+    @State private var streamBlock: UInt32 = 2048
+    @State private var streamCache: UInt32 = 2
+    @State private var streamDuration: UInt64 = 30
+    @State private var streamMiB: UInt64 = 128
+    @State private var streamExternalConfirmed = false
     @State private var metalShaderSummary = "Not run yet"
     @State private var isRunningMetalShaderProbe = false
     @State private var shaderLabSummary = "Not run yet"
@@ -96,20 +104,57 @@ struct ContentView: View {
                 Section("Guest SSD I/O") {
                     Button("Run guest SSD I/O test") {
                         guestSSDReport = "Select the external SSD folder containing metalcity-ssd-test.bin."
+                        lastGuestWasStream = false
                         pickingGuestSSD = true
                         showingFolderPicker = true
                         log("Guest SSD test requested")
                     }
                     .disabled(isReading || guestSSDTask != nil || showingFolderPicker)
-                    if let guestSSDTask {
+                    if let guestSSDTask, !lastGuestWasStream {
                         Button("Cancel guest SSD I/O test") {
                             guestSSDTask.cancel()
                             guestSSDReport = "Cancellation requested. Waiting for the current I/O operation to return."
                         }
                     }
-                    Text(guestSSDReport)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
+                    if !lastGuestWasStream {
+                        Text(guestSSDReport)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+
+                Section("Large-file guest streaming") {
+                    Toggle("Test folder is on the external SSD", isOn: $streamExternalConfirmed)
+                    DisclosureGroup("Streaming settings") {
+                        Stepper("Duration cap \(streamDuration) s", value: $streamDuration, in: 1...60)
+                        Stepper("Read cap \(streamMiB) MiB", value: $streamMiB, in: 1...256)
+                        Picker("Request size", selection: $streamBlock) {
+                            Text("256 B").tag(UInt32(256))
+                            Text("1 KiB").tag(UInt32(1024))
+                            Text("2 KiB").tag(UInt32(2048))
+                        }
+                        Picker("Cache limit", selection: $streamCache) {
+                            Text("4 KiB").tag(UInt32(1))
+                            Text("8 KiB").tag(UInt32(2))
+                        }
+                        TextField("Random seed", value: $streamSeed, format: .number)
+                            .keyboardType(.numberPad)
+                    }
+                    Button("Run large-file guest streaming test") { selectStreamFolder(quick: true) }
+                        .disabled(isReading || guestSSDTask != nil || showingFolderPicker)
+                    Button("Run sustained guest streaming test") { selectStreamFolder(quick: false) }
+                        .disabled(isReading || guestSSDTask != nil || showingFolderPicker)
+                    if let guestSSDTask, lastGuestWasStream {
+                        Button("Cancel streaming") {
+                            guestSSDTask.cancel()
+                            guestSSDReport = "Cancellation requested. Waiting for the current I/O operation to return."
+                        }
+                    }
+                    if lastGuestWasStream {
+                        Text(guestSSDReport)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
                 }
 
                 Section("ARM64 AOT execution probe") {
@@ -341,7 +386,9 @@ struct ContentView: View {
                         selectedName = folderURL.lastPathComponent
                         if pickingGuestSSD {
                             pickingGuestSSD = false
-                            runGuestSSD(folderURL)
+                            let config = pendingStream
+                            pendingStream = nil
+                            runGuestSSD(folderURL, stream: config)
                             return
                         }
                         status = "Folder selected. Finding a readable file…"
@@ -355,6 +402,7 @@ struct ContentView: View {
                         showingFolderPicker = false
                         if pickingGuestSSD {
                             pickingGuestSSD = false
+                            pendingStream = nil
                             guestSSDReport = "Guest SSD I/O: NOT RUN, folder selection cancelled."
                         }
                         status = "Folder selection cancelled."
@@ -383,9 +431,27 @@ struct ContentView: View {
         UserDefaults.standard.set(debugLines, forKey: "SSDProbe.debugLines")
     }
 
-    private func runGuestSSD(_ folder: URL) {
+    private func selectStreamFolder(quick: Bool) {
+        guard !isReading, guestSSDTask == nil, !showingFolderPicker else { return }
+        var config = MetalCityStreamConfig()
+        config.maxBytes = (quick ? 1 : streamMiB) * 1_048_576
+        config.durationNs = (quick ? 5 : streamDuration) * 1_000_000_000
+        config.readBytes = streamBlock
+        config.seed = streamSeed
+        config.cacheBlocks = streamCache
+        pendingStream = config
+        lastGuestWasStream = true
+        guestSSDReport = "Select the folder containing metalcity-large-stream.bin."
+        pickingGuestSSD = true
+        showingFolderPicker = true
+    }
+
+    private func runGuestSSD(_ folder: URL, stream: MetalCityStreamConfig? = nil) {
         guestSSDReport = "Running guest SSD I/O…"
-        let worker = Task.detached(priority: .userInitiated) { GuestSSDDiagnostic.run(folder: folder) }
+        let externalConfirmed = streamExternalConfirmed
+        let worker = Task.detached(priority: .userInitiated) {
+            GuestSSDDiagnostic.run(folder: folder, stream: stream, externalConfirmed: externalConfirmed)
+        }
         guestSSDTask = worker
         Task {
             let report = await worker.value

@@ -9,7 +9,8 @@ param(
     [switch]$RuntimeFixture,
     [switch]$MultiModuleFixture,
     [switch]$SystemApiFixture,
-    [switch]$GuestSSDFixture
+    [switch]$GuestSSDFixture,
+    [switch]$LargeStreamFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,7 +69,7 @@ function Initialize-MetalCityMsvcLibraries {
 
 Initialize-MetalCityMsvcLibraries
 $pythonCommand = Get-Command -Name $Python -CommandType Application | Select-Object -First 1
-$scriptName = if ($GuestSSDFixture) {
+$scriptName = if ($GuestSSDFixture -or $LargeStreamFixture) {
     'aot_guest_ssd.py'
 } elseif ($SystemApiFixture) {
     'aot_system.py'
@@ -80,6 +81,7 @@ $scriptName = if ($GuestSSDFixture) {
     'aot_fixture.py'
 }
 $arguments = @((Join-Path $PSScriptRoot $scriptName), 'build', '--output-dir', $OutputDir)
+if ($LargeStreamFixture) { $arguments += '--large' }
 if ($LlvmBin) { $arguments += @('--llvm-bin', $LlvmBin) }
 if ($SdkRoot) { $arguments += @('--sdk-root', $SdkRoot) }
 if ($Upstream) { $arguments += @('--upstream', $Upstream) }

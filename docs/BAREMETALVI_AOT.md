@@ -121,3 +121,6 @@ ABI v3 exports `metalcity_aot_multimodule_version` and `metalcity_aot_multimodul
 3. Import `build/windows-aot-multimodule/MetalCity-aot-multimodule-unsigned.ipa` in **SideStore → My Apps → +**, then launch it from its Home Screen icon. To test multiple ABI versions in one install, add their frameworks to successive unsigned copies of the same generic IPA before signing.
 4. Tap **CPU Toolchain → Run multi-module AOT test**. For seed 7 expect two registered images and one nonzero-delta fixup each. Expect `engine.dll!engine_transform` at guest VA `0x20001000`, two calls and returns, two engine data reads, intermediate values 38 and 131, and final output 167. The nine rejection modes should pass, ending in `Multi-module validation: PASS, 10/10`.
 5. Send the Actions run link, `aot-multimodule-build.log`, `aot-multimodule-build-manifest.json`, `aot-multimodule-macho.txt`, the packager's JSON, and the complete iPhone **Copy log** output. Include the phone model, iOS version, and any signing or loading error.
+
+
+The large-file streaming diagnostic extends the selected-folder guest path with real reads across 4 GiB, seeded requests and separate quick and sustained runs. [Large-file guest streaming](GUEST_LARGE_FILE_STREAMING.md)

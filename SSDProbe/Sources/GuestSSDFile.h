@@ -6,7 +6,7 @@
 #define MC_SSD_FILENAME "metalcity-ssd-test.bin"
 
 typedef struct {
-    int directory, file, lastError;
+    int directory, file, lastError, largeStream;
     struct stat identity;
 } MetalCitySSDFile;
 

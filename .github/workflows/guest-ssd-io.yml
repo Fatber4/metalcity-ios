@@ -2,7 +2,7 @@ name: Guest SSD I/O CI
 
 on:
   push:
-    branches: [feature/guest-ssd-io]
+    branches: [feature/guest-ssd-io, feature/large-file-guest-streaming]
   workflow_dispatch:
 
 permissions:
@@ -57,6 +57,9 @@ jobs:
       - name: Compare guests, inject file failures and inspect the iOS ARM64 framework
         run: |
           .\tools\windows\build-aot-fixture.ps1 -GuestSSDFixture -OutputDir build/windows-guest-ssd 2>&1 | Tee-Object -FilePath guest-ssd-ci.log -Append
+      - name: Test lifted large-file guest and inspect the iOS ARM64 framework
+        run: |
+          .\tools\windows\build-aot-fixture.ps1 -LargeStreamFixture -OutputDir build/windows-large-stream 2>&1 | Tee-Object -FilePath guest-ssd-ci.log -Append
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -67,4 +70,8 @@ jobs:
             build/windows-guest-ssd/guest-ssd-build-manifest.json
             build/windows-guest-ssd/guest-ssd-pe.txt
             build/windows-guest-ssd/guest-ssd-macho.txt
+            build/windows-large-stream/guest-ssd-build.log
+            build/windows-large-stream/guest-ssd-build-manifest.json
+            build/windows-large-stream/guest-ssd-pe.txt
+            build/windows-large-stream/guest-ssd-macho.txt
           if-no-files-found: warn

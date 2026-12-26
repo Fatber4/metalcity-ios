@@ -59,6 +59,28 @@ final class GuestSSDFileTests: XCTestCase {
         }
     }
 
+    func testLargeStreamFileReadsAcrossFourGiB() throws {
+        try withDirectory { directory, backend in
+            backend.largeStream = 1
+            let path = directory.appendingPathComponent("metalcity-large-stream.bin")
+            try Data().write(to: path)
+            let writer = try FileHandle(forWritingTo: path)
+            defer { try? writer.close() }
+            let offset = (UInt64(1) << 32) - 4
+            try writer.seek(toOffset: offset)
+            let expected: [UInt8] = [17, 91, 24, 6, 82, 16, 5, 23]
+            try writer.write(contentsOf: Data(expected))
+            var size: UInt64 = 0
+            XCTAssertEqual(metalcity_ssd_file_open(&backend, &size), 0)
+            XCTAssertEqual(size, offset + 8)
+            var actual: UInt32 = 0
+            var bytes = [UInt8](repeating: 0, count: 8)
+            XCTAssertEqual(metalcity_ssd_file_read(&backend, offset, &bytes, 8, &actual), 0)
+            XCTAssertEqual(actual, 8)
+            XCTAssertEqual(bytes, expected)
+        }
+    }
+
     private func withDirectory(_ body: (URL, inout MetalCitySSDFile) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

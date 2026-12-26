@@ -88,3 +88,6 @@ The gitignored checkout of BareMetalVI-iOS is pinned to `e704259a1e9da89fb20d0da
 `crates/baremetal-rt/src/lib.rs::attach_unit` expects a mapped and relocated PE image, opens the signed unit and checks `rt_image_id` before registering it. `crates/baremetal-loader/src/native/image.rs::NativeImage::relocate` applies PE base relocations separately from normal Mach-O dyld fixups. `apps/baremetal-ios/src/lift.rs::open` uses normal `dlopen` for bundled libraries. Keep the two relocation domains distinct. Inspect generated imports explicitly and fail on unresolved guest targets in MetalCity's no-JIT design. The upstream fork declares GPL-3.0-or-later. Review exact reused files and third-party notices before reuse. [Pinned loader](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-loader/src/native/image.rs) · [BareMetalVI-iOS audit](BAREMETALVI_IOS_AUDIT.md)
 
 Once the signed synthetic C library passes on iPhone, start with a synthetic x86-64 PE program and exercise generated C, guest register state, PE relocations, a fixed import and one indirect call on the same standalone path.
+
+
+The large-file streaming diagnostic extends the selected-folder guest path with real reads across 4 GiB, seeded requests and separate quick and sustained runs. [Large-file guest streaming](GUEST_LARGE_FILE_STREAMING.md)

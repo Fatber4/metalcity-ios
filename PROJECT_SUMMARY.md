@@ -125,3 +125,6 @@ The base iPhone 17 translated the bundled synthetic GFX10 fixture to DXIL and Me
 - [Apple Metal Shader Converter](https://developer.apple.com/metal/shader-converter/)
 - [Apple: External storage devices on iPhone](https://support.apple.com/en-euro/guide/iphone/iph95baac91f/ios)
 - [GitHub-hosted macOS runners](https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners)
+
+
+The large-file streaming diagnostic extends the selected-folder guest path with real reads across 4 GiB, seeded requests and separate quick and sustained runs. [Large-file guest streaming](docs/GUEST_LARGE_FILE_STREAMING.md)

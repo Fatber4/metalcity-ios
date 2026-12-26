@@ -6,15 +6,24 @@ enum GuestSSDDiagnostic {
     private typealias Run = @convention(c) (
         UnsafePointer<MetalCitySSDHost>?, UInt32, UnsafeMutablePointer<MetalCitySSDReport>?
     ) -> Int32
+    private typealias Stream = @convention(c) (
+        UnsafePointer<MetalCitySSDHost>?, UnsafePointer<MetalCityStreamConfig>?, UnsafeMutablePointer<MetalCityStreamReport>?
+    ) -> Int32
 
-    static func run(folder: URL) -> [String] {
-        EmbeddedARM64Library.measure { lines in
+    static func run(folder: URL, stream: MetalCityStreamConfig? = nil, externalConfirmed: Bool = false) -> [String] {
+        let large = stream != nil
+        let name = large ? "Large-file guest streaming" : "Guest SSD I/O"
+        let frameworkPath = large ? "Frameworks/MetalCityLargeStream.framework/MetalCityLargeStream" :
+            "Frameworks/MetalCityGuestSSD.framework/MetalCityGuestSSD"
+        let fixture = large ? "metalcity-large-stream-v1" : "metalcity-guest-ssd-v1"
+        let filename = large ? "metalcity-large-stream.bin" : "metalcity-ssd-test.bin"
+        return EmbeddedARM64Library.measure { lines in
             var guestRan = false
             defer {
-                if !guestRan { lines.append("Guest SSD I/O: NOT RUN") }
+                if !guestRan { lines.append("\(name): NOT RUN") }
             }
             EmbeddedARM64Library.withLibrary(
-                path: "Frameworks/MetalCityGuestSSD.framework/MetalCityGuestSSD",
+                path: frameworkPath,
                 missing: "Package the guest SSD framework into the IPA before signing.",
                 lines: &lines,
                 validate: { library, log in
@@ -24,7 +33,7 @@ enum GuestSSDDiagnostic {
                     let data = try file.read(upToCount: 32769) ?? Data()
                     guard data.count <= 32768,
                           let manifest = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          manifest["fixture"] as? String == "metalcity-guest-ssd-v1",
+                          manifest["fixture"] as? String == fixture,
                           manifest["abiVersion"] as? Int == 1,
                           manifest["host"] as? String == "win32",
                           manifest["upstreamRevision"] as? String == "e704259a1e9da89fb20d0daf8e182c8268bab8b3"
@@ -32,8 +41,9 @@ enum GuestSSDDiagnostic {
                     log.append("Guest SSD framework provenance: PASS")
                 }
             ) { library, log in
+                let entryName = large ? "metalcity_guest_ssd_stream" : "metalcity_guest_ssd_run"
                 guard let version = EmbeddedARM64Library.symbol("metalcity_guest_ssd_version", in: library, lines: &log),
-                      let entry = EmbeddedARM64Library.symbol("metalcity_guest_ssd_run", in: library, lines: &log)
+                      let entry = EmbeddedARM64Library.symbol(entryName, in: library, lines: &log)
                 else { return }
                 let abi = unsafeBitCast(version, to: Version.self)()
                 log.append("Guest SSD ABI: \(abi == 1 ? "PASS" : "FAIL"), version \(abi)")
@@ -49,7 +59,10 @@ enum GuestSSDDiagnostic {
                     log.append("Security scope released")
                 }
                 log.append("The app opens the selected file in place. Verify that the selected location is the external SSD. File providers may materialize their own data.")
-                let file = folder.appendingPathComponent("metalcity-ssd-test.bin", isDirectory: false)
+                if large {
+                    log.append("External SSD selection reported by user: \(externalConfirmed ? "yes" : "unconfirmed")")
+                }
+                let file = folder.appendingPathComponent(filename, isDirectory: false)
                 var coordinationError: NSError?
                 var fileLog: [String] = []
                 var didCallGuest = false
@@ -68,13 +81,23 @@ enum GuestSSDDiagnostic {
                         return
                     }
                     defer { metalcity_ssd_directory_close(&backend.file) }
+                    backend.file.largeStream = large ? 1 : 0
                     fileLog.append("Directory open: PASS, read-only")
                     let blocks: UInt32 = MemorySnapshot.current().availableBytes >= 32 * 1024 * 1024 ? 2 : 1
                     var host = backend.callbacks()
-                    var report = MetalCitySSDReport()
                     didCallGuest = true
-                    let status = unsafeBitCast(entry, to: Run.self)(&host, blocks, &report)
-                    appendReport(&report, status: status, blocks: blocks, to: &fileLog)
+                    if var config = stream {
+                        config.cacheBlocks = min(config.cacheBlocks, blocks)
+                        var report = MetalCityStreamReport()
+                        let before = ProcessInfo.processInfo.thermalState
+                        let status = unsafeBitCast(entry, to: Stream.self)(&host, &config, &report)
+                        fileLog.append("Thermal state before/after \(before.rawValue)/\(ProcessInfo.processInfo.thermalState.rawValue) (0 nominal, 1 fair, 2 serious, 3 critical)")
+                        appendStream(&report, config: config, status: status, to: &fileLog)
+                    } else {
+                        var report = MetalCitySSDReport()
+                        let status = unsafeBitCast(entry, to: Run.self)(&host, blocks, &report)
+                        appendReport(&report, status: status, blocks: blocks, to: &fileLog)
+                    }
                     backend.sample()
                     fileLog.append("Sampled peak footprint \(RDNA2CompilerDiagnostic.format(backend.peakFootprint)), minimum process headroom \(RDNA2CompilerDiagnostic.format(backend.minimumHeadroom)), \(backend.samples) samples")
                     if backend.file.lastError != 0 {
@@ -89,6 +112,46 @@ enum GuestSSDDiagnostic {
                 }
             }
         }
+    }
+
+    private static func appendStream(_ report: inout MetalCityStreamReport, config: MetalCityStreamConfig,
+                                     status: Int32, to log: inout [String]) {
+        let io = report.io
+        log.append("Stream seed \(config.seed), request \(config.readBytes) bytes, byte cap \(config.maxBytes), time cap \(config.durationNs / 1_000_000_000) s")
+        log.append("Guest open: \(io.opened == 1 ? "PASS" : "FAIL"), size \(io.size) bytes")
+        for index in 0..<min(io.readCount, UInt32(MC_SSD_TRACE_COUNT)) {
+            let read = metalcity_ssd_read_at(&report.io, index)
+            let expected = metalcity_stream_expected_at(&report, index)
+            let matched = index < report.verified && read.checksum == expected
+            log.append("Read \(index + 1): \(matched ? "PASS" : "FAIL"), offset \(read.offset), requested \(read.requested), returned \(read.actual), checksum \(read.checksum)/\(expected), \(statusName(read.status))")
+        }
+        let crossed = report.crossings > 0 && report.verified > 5
+        let checksums = report.verified > 0 && report.completed == report.verified
+        let cleanup = io.opened == io.closed && io.liveHandles == 0 && io.liveAllocations == 0 &&
+            io.residentCacheBytes == 0 && io.cleanupStatus == 0
+        let cacheOK = io.peakCacheBytes <= config.cacheBlocks * 4096
+        log.append("4 GiB crossing: \(crossed ? "PASS" : "NOT RUN"), \(report.above4GiB) bytes at or above 4 GiB")
+        let checksumResult = report.completed == 0 ? "NOT RUN" : (checksums ? "PASS" : "FAIL")
+        log.append("Guest checksums: \(checksumResult), \(report.verified)/\(report.completed), last \(report.actual)/\(report.expected)")
+        log.append("Guest rejection checks: \(status == 0 ? "PASS" : "NOT RUN"), invalid address, overflow, oversized read, invalid handle and double close")
+        log.append("Bytes requested \(report.requested), returned \(report.returned), provider \(io.diskBytes), cache hits served \(io.cacheBytes)")
+        log.append("Cache: \(cacheOK ? "PASS" : "FAIL"), \(io.hits) hits, \(io.misses) misses, \(io.evictions) evictions, \(io.peakCacheBytes) bytes peak")
+        log.append("Staging \(io.temporaryBytes) bytes, guest allocation \(io.guestAllocBytes) bytes")
+        let guestSeconds = Double(io.elapsedNs) / 1e9
+        let rate = guestSeconds > 0 ? Double(report.returned) / guestSeconds / 1_048_576 : 0
+        let providerSeconds = Double(report.providerNs) / 1e9
+        let providerRate = providerSeconds > 0 ? Double(io.diskBytes) / providerSeconds / 1_048_576 : 0
+        log.append(String(format: "Guest %.3f s, provider reads %.3f s, lookup %.3f s",
+                          guestSeconds, providerSeconds, Double(report.lookupNs) / 1e9))
+        log.append(String(format: "Logical rate %.3f MiB/s, provider rate %.3f MiB/s", rate, providerRate))
+        let mean = report.completed == 0 ? 0 : Double(report.readNsTotal) / Double(report.completed)
+        log.append(String(format: "Read latency min/mean/max %.3f/%.3f/%.3f ms",
+                          Double(report.readNsMin) / 1e6, mean / 1e6, Double(report.readNsMax) / 1e6))
+        log.append("Cleanup: \(cleanup ? "PASS" : "FAIL"), \(io.opened) opened, \(io.closed) closed, \(io.liveHandles) live handles")
+        let passed = status == 0 && crossed && report.verified >= 12 && checksums && cacheOK && cleanup && io.evictions > 0
+        let outcome = io.terminalStatus == 11 ? "CANCELLED" : (passed ? "PASS" : "FAIL")
+        let stop = report.stop == 1 ? "byte cap" : (report.stop == 2 ? "time cap" : "early exit")
+        log.append("Large-file guest streaming: \(outcome), runtime \(status), guest \(io.guestResult), service \(statusName(io.terminalStatus)), \(stop), last offset \(report.failedOffset), \(io.calls) imports")
     }
 
     private static let offsets: [UInt64] = [0, 4094, 0, 8192, 12292, 4294967313, 0, .max, 0, 0, 0]
@@ -161,12 +224,14 @@ enum GuestSSDDiagnostic {
         var peakFootprint: UInt64?
         var minimumHeadroom = UInt64.max
         var samples = 0
+        var lastSample: UInt64 = 0
 
         func sample() {
             let memory = MemorySnapshot.current()
             if let footprint = memory.footprintBytes { peakFootprint = max(peakFootprint ?? 0, footprint) }
             minimumHeadroom = min(minimumHeadroom, memory.availableBytes)
             samples += 1
+            lastSample = DispatchTime.now().uptimeNanoseconds
         }
 
         func callbacks() -> MetalCitySSDHost {
@@ -176,7 +241,7 @@ enum GuestSSDDiagnostic {
                 guard let context, let size else { return 1 }
                 if Task.isCancelled { return 11 }
                 let owner = Unmanaged<Backend>.fromOpaque(context).takeUnretainedValue()
-                owner.sample()
+                if DispatchTime.now().uptimeNanoseconds - owner.lastSample >= 250_000_000 { owner.sample() }
                 return metalcity_ssd_file_open(&owner.file, size)
             }
             host.validate = { context in
@@ -190,7 +255,7 @@ enum GuestSSDDiagnostic {
                 if Task.isCancelled { return 11 }
                 let owner = Unmanaged<Backend>.fromOpaque(context).takeUnretainedValue()
                 let result = metalcity_ssd_file_read(&owner.file, offset, buffer, length, actual)
-                owner.sample()
+                if DispatchTime.now().uptimeNanoseconds - owner.lastSample >= 250_000_000 { owner.sample() }
                 return result
             }
             host.close = { context in

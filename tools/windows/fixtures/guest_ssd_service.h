@@ -14,6 +14,10 @@ typedef struct {
         uint8_t bytes[MC_SSD_BLOCK_BYTES];
     } cache[MC_SSD_MAX_BLOCKS];
     uint32_t next;
+    const MetalCityStreamConfig *config;
+    MetalCityStreamReport *stream;
+    uint64_t start, offset, random;
+    uint32_t length, expected, planned;
 } McSSD;
 
 uint64_t mc_ssd_call(McSSD *, uint64_t op, uint64_t a, uint64_t b, uint64_t c);

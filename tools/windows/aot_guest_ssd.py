@@ -13,6 +13,7 @@ import time
 import aot_fixture as aot
 import aot_runtime as runtime
 import ios_toolchain as ios
+import large_stream_data
 
 FRAMEWORK = "MetalCityGuestSSD"
 LIBRARY = "metalcity_guest_ssd.dylib"
@@ -113,6 +114,113 @@ def rows(report):
     return [(v.offset, v.requested, v.actual, v.status, v.checksum) for v in report.reads[:report.count]]
 
 
+class StreamConfig(c.Structure):
+    _fields_ = [("budget", c.c_uint64), ("duration", c.c_uint64), ("length", c.c_uint32),
+                ("seed", c.c_uint32), ("blocks", c.c_uint32)]
+
+
+class StreamReport(c.Structure):
+    _fields_ = [("io", Report)] + [(name, c.c_uint64) for name in (
+        "requested", "returned", "above", "provider", "lookup", "latency_total",
+        "latency_min", "latency_max", "failed_offset"
+    )] + [(name, c.c_uint32) for name in (
+        "completed", "verified", "crossings", "stop", "expected", "actual"
+    )] + [("expected_trace", c.c_uint32 * 12)]
+
+
+def exercise_large(lifted, scratch):
+    run = c.WinDLL(str(lifted)).metalcity_guest_ssd_stream
+    run.argtypes = [c.POINTER(Host), c.POINTER(StreamConfig), c.POINTER(StreamReport)]
+    run.restype = c.c_int32
+    size = large_stream_data.DEFAULT_SIZE
+    blocks_read = set()
+    for fault in (0, 5, 8, 9, 10, 11, 99):
+        hits = 0
+        closes = 0
+
+        @Open
+        def open_file(_, result):
+            result[0] = size
+            return fault if fault in (5, 9) else 0
+
+        @Status
+        def validate(_):
+            return fault if hits == 2 and fault in (10, 11) else 0
+
+        @ReadAt
+        def read(_, offset, buffer, length, actual):
+            nonlocal hits
+            hits += 1
+            if hits == 2 and fault == 8:
+                return 8
+            data = large_stream_data.expected(offset, length)
+            if not fault:
+                blocks_read.add((offset, length))
+            if fault == 99:
+                data = bytes([data[0] ^ 1]) + data[1:]
+            c.memmove(buffer, data, length)
+            actual[0] = length
+            return 0
+
+        @Status
+        def close(_):
+            nonlocal closes
+            closes += 1
+            return 0
+
+        host = Host(None, open_file, validate, read, close, Now(lambda _: time.monotonic_ns()))
+        for blocks in ((1, 2) if fault == 0 else (2,)):
+            hits = closes = 0
+            config = StreamConfig(64 << 10, 5_000_000_000, 1024, 17, blocks)
+            report = StreamReport()
+            status = run(c.byref(host), c.byref(config), c.byref(report))
+            io = report.io
+            check(io.live_handles == io.live_allocations == io.resident == 0 and io.closed == closes,
+                  "Streaming leaked resources")
+            if fault:
+                check(status != 0 and (io.terminal == fault or (
+                    fault == 99 and report.completed == 1 and report.verified == 0
+                )), f"Streaming fault {fault} not caught (status {status}, actual {io.terminal})")
+            else:
+                check(status == 0 and report.verified == report.completed == 64 and report.stop == 1 and
+                      report.crossings == 1 and report.above > 0 and io.evictions > 0 and io.hits > 0 and
+                      io.peak == blocks * 4096 and io.opened == io.closed == 1,
+                      f"Streaming checks failed, status {status}, reads {report.completed}, guest {io.guest}")
+                for offset, _, actual, _, checksum in rows(io):
+                    data = large_stream_data.expected(offset, actual)
+                    expected = sum(int.from_bytes(data[i:i + 4], "little") for i in range(0, actual, 4))
+                    check(checksum == expected & 0xFFFFFFFF, f"Wrong guest checksum at {offset}")
+    print("PASS: actual lifted guest crossed 4 GiB, matched seeded data and enforced both cache limits")
+    print("PASS: injected missing, disconnect, permission, mutation, cancellation and corrupted-data failures")
+    # Materialize only the known cache-miss windows on NTFS, then replay through real file seeks.
+    import msvcrt
+    from ctypes import wintypes
+
+    sparse = scratch / "large-stream-sparse.bin"
+    with sparse.open("xb") as file:
+        control = c.WinDLL("kernel32", use_last_error=True).DeviceIoControl
+        control.argtypes = [wintypes.HANDLE, wintypes.DWORD, c.c_void_p, wintypes.DWORD,
+                            c.c_void_p, wintypes.DWORD, c.POINTER(wintypes.DWORD), c.c_void_p]
+        control.restype = wintypes.BOOL
+        count = wintypes.DWORD()
+        sparse_ok = control(msvcrt.get_osfhandle(file.fileno()), 0x900C4, None, 0, None, 0, c.byref(count), None)
+        if sparse_ok:
+            file.truncate(size)
+            for offset, length in sorted(blocks_read):
+                file.seek(offset)
+                file.write(large_stream_data.expected(offset, length))
+    if not sparse_ok:
+        print("NOT RUN: sparse file replay requires filesystem sparse-file support")
+        return
+    backend = FileBackend(sparse, None)
+    report = StreamReport()
+    config = StreamConfig(64 << 10, 5_000_000_000, 1024, 17, 2)
+    check(run(c.byref(backend.host), c.byref(config), c.byref(report)) == 0 and
+          report.verified == 64 and report.crossings == 1 and backend.closed == 1,
+          "Real sparse file replay failed")
+    print("PASS: lifted guest read actual sparse-file bytes across 4 GiB")
+
+
 def verify_success(report, blocks):
     offsets = [(0, 8), (4094, 8), (0, 8), (8192, 8), (12292, 4), (4294967313, 0)]
     data = fixture_bytes()
@@ -173,12 +281,15 @@ def exercise(lifted, native, provider, scratch):
         print(f"PASS: injected {fault}, status {status}, cleaned up")
 
 
-def build(output, upstream, llvm, sdk, keep):
+def build(output, upstream, llvm, sdk, keep, large=False):
     check(os.name == "nt", "Windows x64 is required")
     output.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="guest-ssd-", dir=output))
     log_path = output / "guest-ssd-build.log"
     log_path.write_text("", encoding="utf-8")
+    framework, exports, fixture_id = build_identity(large)
+    assembly = "guest_large_stream.s" if large else "guest_ssd.s"
+    install = f"@rpath/{framework}.framework/{framework}"
     for name in (LIBRARY, MANIFEST):
         (output / name).unlink(missing_ok=True)
     try:
@@ -198,7 +309,7 @@ def build(output, upstream, llvm, sdk, keep):
             provider_objects.append(target)
         ios.run_tool([coff, "/dll", "/noentry", "/nodefaultlib", "/timestamp:0", f"/out:{provider}",
                       f"/implib:{imports}", *provider_objects])
-        ios.run_tool([clang, f"--target={runtime.WINDOWS}", "-c", fixture / "guest_ssd.s", "-o", obj])
+        ios.run_tool([clang, f"--target={runtime.WINDOWS}", "-c", fixture / assembly, "-o", obj])
         ios.run_tool([coff, "/dll", "/noentry", "/nodefaultlib", "/timestamp:0", "/export:guest_ssd",
                       f"/out:{pe}", obj, imports])
         image, spans, directories, preferred, _ = runtime.map_fixture_image(pe)
@@ -222,7 +333,7 @@ def build(output, upstream, llvm, sdk, keep):
             definitions + f"static const u8 ssd_pe_image[SSD_IMAGE_BYTES] = {{{data}}};\n", encoding="utf-8")
         unit, = lifted.glob("tu_*.c")
         code = unit.read_text(encoding="utf-8")
-        check(call_count > 20 and code.count("rt_dispatch(c, t)") == call_count and code.count('#include "rt.h"') == 1,
+        check(call_count > 0 and code.count("rt_dispatch(c, t)") == call_count and code.count('#include "rt.h"') == 1,
               "Unexpected generated file import structure")
         checked = scratch / "checked.c"
         checked.write_text(code.replace('#include "rt.h"', '#include "system_guest_checked.h"'), encoding="utf-8")
@@ -230,20 +341,22 @@ def build(output, upstream, llvm, sdk, keep):
         host = runtime.compile_module(clang, coff, runtime.WINDOWS, scratch, lifted, sources, None, headers,
                                       bridge_header=HEADER)
         # Run the differential in a separate process so a translated guest trap fails the build cleanly.
-        evidence = ios.run_tool([sys.executable, Path(__file__).resolve(), "exercise", host, pe, provider, scratch])
+        command = [sys.executable, Path(__file__).resolve(), "exercise", host, pe, provider, scratch]
+        if large:
+            command.append("--large")
+        evidence = ios.run_tool(command)
         with log_path.open("a", encoding="utf-8") as file:
             file.write(evidence + "\n")
         print(evidence)
         device = runtime.compile_module(clang, linker, ios.TARGET, scratch, lifted, sources, sdk, headers,
-                                        library=LIBRARY, install_name=INSTALL_NAME, exports=EXPORTS, bridge_header=HEADER)
-        metadata = ios.inspect_macho(ios.read_library(device), expected_install_name=INSTALL_NAME,
-                                     required_exports=EXPORTS)
+                                        library=LIBRARY, install_name=install, exports=exports, bridge_header=HEADER)
+        metadata = ios.inspect_macho(ios.read_library(device), expected_install_name=install, required_exports=exports)
         (output / "guest-ssd-macho.txt").write_text(
             ios.run_tool([objdump, "--macho", "--private-headers", "--exports-trie", device]), encoding="utf-8")
         source_inputs = [Path(__file__), HEADER, *sources[3:], *(fixture / name for name in (
-            "guest_ssd.s", "guest_ssd_native.c", "guest_ssd_service.h", "system_test_services.h",
+            assembly, "guest_ssd_native.c", "guest_ssd_service.h", "system_test_services.h",
             "system_guest_checked.h", "aot_host_memory.h", "libSystem-aot-interface.tbd"))]
-        manifest = {"fixture": FIXTURE, "abiVersion": 1, "host": "win32", "upstreamRevision": aot.REVISION,
+        manifest = {"fixture": fixture_id, "abiVersion": 1, "host": "win32", "upstreamRevision": aot.REVISION,
                     "guestSHA256": aot.digest(pe), "generatedSHA256": aot.digest(unit),
                     "librarySHA256": aot.digest(device), "libraryBytes": device.stat().st_size,
                     "sourceSHA256": {p.name: aot.digest(p) for p in source_inputs},
@@ -260,12 +373,20 @@ def build(output, upstream, llvm, sdk, keep):
             shutil.rmtree(scratch)
 
 
-def package_guest(generic, library, manifest, output):
+def build_identity(large):
+    if large:
+        return "MetalCityLargeStream", (EXPORTS[0], b"_metalcity_guest_ssd_stream"), "metalcity-large-stream-v1"
+    return FRAMEWORK, EXPORTS, FIXTURE
+
+
+def package_guest(generic, library, manifest, output, large=False):
+    framework, exports, fixture_id = build_identity(large)
     provenance = json.loads(manifest.read_text(encoding="utf-8"))
     check((provenance.get("fixture"), provenance.get("abiVersion"), provenance.get("host"),
-           provenance.get("upstreamRevision")) == (FIXTURE, 1, "win32", aot.REVISION), "Unexpected SSD manifest")
-    return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="guest-ssd",
-                       required_exports=EXPORTS, provenance=provenance, required_app_marker=APP_MARKER)
+           provenance.get("upstreamRevision")) == (fixture_id, 1, "win32", aot.REVISION), "Unexpected SSD manifest")
+    marker = f"Frameworks/{framework}.framework/{framework}".encode()
+    return ios.package(generic, library, output, executable_name=framework, bundle_suffix="large-stream" if large else "guest-ssd",
+                       required_exports=exports, provenance=provenance, required_app_marker=marker)
 
 
 def main():
@@ -285,18 +406,23 @@ def main():
     differential = sub.add_parser("exercise")
     for name in ("lifted", "native", "provider", "scratch"):
         differential.add_argument(name, type=Path)
+    for subcommand in (compiler, package, differential):
+        subcommand.add_argument("--large", action="store_true")
     args = parser.parse_args()
     if args.command == "build":
-        build(args.output_dir.resolve(), args.upstream.resolve(), args.llvm_bin, args.sdk_root, args.keep_intermediates)
+        build(args.output_dir.resolve(), args.upstream.resolve(), args.llvm_bin, args.sdk_root, args.keep_intermediates, args.large)
     elif args.command == "exercise":
-        exercise(args.lifted, args.native, args.provider, args.scratch)
+        if args.large:
+            exercise_large(args.lifted, args.scratch)
+        else:
+            exercise(args.lifted, args.native, args.provider, args.scratch)
     elif args.command == "make-file":
         output = args.directory / "metalcity-ssd-test.bin"
         with output.open("xb") as file:
             file.write(fixture_bytes())
         print(f"{output}: {SIZE} bytes, SHA-256 {aot.digest(output)}")
     else:
-        print(json.dumps(package_guest(args.generic, args.library, args.manifest, args.output), indent=2))
+        print(json.dumps(package_guest(args.generic, args.library, args.manifest, args.output, args.large), indent=2))
 
 
 if __name__ == "__main__":

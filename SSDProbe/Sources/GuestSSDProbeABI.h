@@ -30,6 +30,26 @@ typedef struct {
     MetalCitySSDRead reads[MC_SSD_TRACE_COUNT];
 } MetalCitySSDReport;
 
+#define MC_STREAM_MIN_FILE (UINT64_C(4294967296) + 4096)
+#define MC_STREAM_MAX_READ 2048u
+
+typedef struct {
+    uint64_t maxBytes, durationNs;
+    uint32_t readBytes, seed, cacheBlocks;
+} MetalCityStreamConfig;
+
+typedef struct {
+    MetalCitySSDReport io;
+    uint64_t requested, returned, above4GiB, providerNs, lookupNs;
+    uint64_t readNsTotal, readNsMin, readNsMax, failedOffset;
+    uint32_t completed, verified, crossings, stop, expected, actual;
+    uint32_t expectedTrace[MC_SSD_TRACE_COUNT];
+} MetalCityStreamReport;
+
+static inline uint32_t metalcity_stream_expected_at(const MetalCityStreamReport *report, unsigned index) {
+    return report->expectedTrace[index];
+}
+
 static inline MetalCitySSDRead metalcity_ssd_read_at(const MetalCitySSDReport *report, unsigned index) {
     return report->reads[index];
 }

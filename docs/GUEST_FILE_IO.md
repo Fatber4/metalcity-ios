@@ -86,3 +86,6 @@ The codes and signatures belong to this MetalCity diagnostic. Win32 overlapped o
 | Documentation | `docs/GUEST_FILE_IO.md` | `README.md`, `PROJECT_SUMMARY.md`, `docs/XBOX_SYSTEM_API_BRIDGE.md`, `docs/BAREMETALVI_AOT.md`, `docs/WINDOWS_AOT_TOOLCHAIN.md` |
 
 The working tree also contains the existing MSVC bootstrap fix in `tools/windows/build-system-api-test.ps1` and `tools/windows/build-aot-fixture.ps1`. The latter now also routes the guest SSD build through that bootstrap.
+
+
+The large-file streaming diagnostic extends the selected-folder guest path with real reads across 4 GiB, seeded requests and separate quick and sustained runs. [Large-file guest streaming](GUEST_LARGE_FILE_STREAMING.md)

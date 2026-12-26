@@ -50,7 +50,8 @@ void rt_dispatch(Cpu *cpu, u64 address) {
     uintptr_t slot = (uintptr_t)stack + IMPORT_SP;
     u64 text = (uintptr_t)image + SSD_TEXT_RVA;
     u64 resume = ld64((u8 *)slot);
-    if (address != (uintptr_t)&token || cpu->r[4] != slot || services.report->calls >= 128 ||
+    uint32_t call_limit = services.stream ? 100000000 : 128;
+    if (address != (uintptr_t)&token || cpu->r[4] != slot || services.report->calls >= call_limit ||
         resume < text || resume - text >= SSD_TEXT_BYTES) rt_trap("invalid guest file import");
     cpu->r[0] = mc_ssd_call(&services, cpu->r[1], cpu->r[2], cpu->r[8], cpu->r[9]);
     cpu->r[4] += 8;
@@ -58,7 +59,8 @@ void rt_dispatch(Cpu *cpu, u64 address) {
 
 EXPORT u32 metalcity_guest_ssd_version(void) { return 1; }
 
-EXPORT int32_t metalcity_guest_ssd_run(const MetalCitySSDHost *host, u32 blocks, MetalCitySSDReport *report) {
+static int32_t run(const MetalCitySSDHost *host, u32 blocks, MetalCitySSDReport *report,
+                   const MetalCityStreamConfig *config, MetalCityStreamReport *stream) {
     if (!report || !host || !host->open || !host->validate || !host->read || !host->close ||
         !host->now || !blocks || blocks > MC_SSD_MAX_BLOCKS) return 1;
     if (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) return 2;
@@ -69,9 +71,13 @@ EXPORT int32_t metalcity_guest_ssd_run(const MetalCitySSDHost *host, u32 blocks,
     services.host = host;
     services.report = report;
     services.blocks = blocks;
-    report->temporaryBytes = MC_SSD_READ_BYTES;
+    services.config = config;
+    services.stream = stream;
+    services.random = config ? config->seed : 0;
+    report->temporaryBytes = MC_STREAM_MAX_READ;
     report->guestResult = UINT32_MAX;
     const uint64_t start = host->now(host->context);
+    services.start = start;
     if (rt_image_id.size_of_image != sizeof image || rt_table_n != 1 ||
         rt_table[0].rva != SSD_ENTRY_RVA || rt_table[0].pad) goto cleanup;
     IMG = image;
@@ -90,4 +96,18 @@ cleanup:
     IMG = NULL;
     __atomic_clear(&busy, __ATOMIC_RELEASE);
     return report->guestResult || report->terminalStatus || report->cleanupStatus ? 3 : 0;
+}
+
+EXPORT int32_t metalcity_guest_ssd_run(const MetalCitySSDHost *host, u32 blocks, MetalCitySSDReport *report) {
+    return run(host, blocks, report, NULL, NULL);
+}
+
+EXPORT int32_t metalcity_guest_ssd_stream(const MetalCitySSDHost *host, const MetalCityStreamConfig *config,
+                                         MetalCityStreamReport *report) {
+    if (!report || !config || config->maxBytes > (UINT64_C(256) << 20) ||
+        config->readBytes < 256 || config->readBytes > MC_STREAM_MAX_READ ||
+        config->readBytes % 4 || config->maxBytes < config->readBytes * 12 ||
+        !config->durationNs || config->durationNs > UINT64_C(60000000000)) return 1;
+    memset(report, 0, sizeof *report);
+    return run(host, config->cacheBlocks, &report->io, config, report);
 }
