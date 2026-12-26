@@ -1,6 +1,6 @@
 # SSD Probe
 
-Open **Diagnostics ? SSD Probe** from MetalCity Home. CPU checks are under **Diagnostics ? CPU and System APIs**, and graphics checks are in **Shader Lab**. [Launcher guide](../docs/LAUNCHER.md)
+Open **Diagnostics ? SSD Probe** from MetalCity iOS Home. CPU checks are under **Diagnostics ? CPU and System APIs**, and graphics checks are in **Shader Lab**. [Launcher guide](../docs/LAUNCHER.md)
 
 SSD Probe is an iOS prototype for measuring reads from a user-selected folder on an external SSD. Direct, in-place external-SSD access is the current storage goal. Reading game data already stored on iPhone internal storage may be considered as a later option; this probe does not implement that path.
 

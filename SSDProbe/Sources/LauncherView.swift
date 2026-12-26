@@ -1,7 +1,21 @@
 import SwiftUI
 import UIKit
+import Darwin
 
 struct LauncherView: View {
+    private var deviceModel: String {
+        var size = 0
+        guard sysctlbyname("hw.machine", nil, &size, nil, 0) == 0, size > 0 else {
+            return UIDevice.current.model
+        }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.machine", &buffer, &size, nil, 0) == 0 else {
+            return UIDevice.current.model
+        }
+        let identifier = String(cString: buffer)
+        return ["iPhone18,3": "iPhone 17"][identifier] ?? identifier
+    }
+
     private var buildIdentifier: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
@@ -17,9 +31,12 @@ struct LauncherView: View {
         NavigationStack {
             List {
                 Section {
-                    Label("Game launch unavailable", systemImage: "hammer")
+                    Label("Generic build - game launch unavailable", systemImage: "hammer")
+                    Text("This app has no prepared game modules. See the project guide for local IPA repacking with your game executables.")
+                        .font(.footnote)
+                    Link("Repacking guide", destination: URL(string: "https://github.com/Fatber4/metalcity-ios/blob/feature/metalcity-launcher/docs/WINDOWS_AOT_TOOLCHAIN.md")!)
                     LabeledContent("Build", value: buildIdentifier)
-                    LabeledContent("Device", value: "\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion)")
+                    LabeledContent("Device", value: "\(deviceModel) · iOS \(UIDevice.current.systemVersion)")
                 } header: {
                     Text("Runtime")
                 }
@@ -35,14 +52,9 @@ struct LauncherView: View {
                     } label: {
                         Label("Diagnostics", systemImage: "stethoscope")
                     }
-                    NavigationLink {
-                        DiagnosticsView(area: .shaders)
-                    } label: {
-                        Label("Shader Lab", systemImage: "cube.transparent")
-                    }
                 }
             }
-            .navigationTitle("MetalCity")
+            .navigationTitle("MetalCity iOS")
         }
     }
 

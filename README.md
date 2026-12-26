@@ -4,7 +4,7 @@ MetalCity iOS source is licensed under GPL-3.0-only; see [`LICENSE`](LICENSE) an
 
 The synthetic system API bridge passed on the base iPhone 17 with checksum 394, ten imports and zero live allocations or handles. The guest SSD diagnostic now uses a Windows-recompiled PE to request bounded reads from a test file selected on the external SSD. The iPhone 17 passed the large-file streaming, cancellation, disconnect cleanup and reconnect recovery tests. [System API bridge](docs/XBOX_SYSTEM_API_BRIDGE.md) · [Guest SSD test instructions](docs/GUEST_FILE_IO.md)
 
-MetalCity aims to become a reusable Xbox Series X|S compatibility runtime. It initially targets newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary development and testing device. Future development may extend support to additional iPhones and Apple Silicon Macs through a shared Metal-based runtime.
+MetalCity iOS aims to become a reusable Xbox Series X|S compatibility runtime. It initially targets newer iPhones with at least 8 GB of physical RAM. The base iPhone 17 is the primary development and testing device. Future development may extend support to additional iPhones and Apple Silicon Macs through a shared Metal-based runtime.
 
 iOS determines available process memory dynamically. The base iPhone 17 showed approximately 6 GB of process headroom under tested conditions. Runtime budgets should adapt to measured headroom and Metal capabilities, allowing larger caches, texture residency and streaming budgets where appropriate. Platform compatibility requires device and OS testing.
 
@@ -14,7 +14,7 @@ The current storage goal is to read large game data directly from an external SS
 
 ## Launcher and diagnostics
 
-MetalCity opens to the Game Library, Diagnostics and Shader Lab. The library remembers selected asset folders and shows preparation requirements. Open **Diagnostics ? SSD Probe** for storage and memory tests, or **Diagnostics ? CPU and System APIs** for the AOT and system probes. [Launcher guide](docs/LAUNCHER.md)
+MetalCity iOS opens to the Game Library, Diagnostics and Shader Lab. The library remembers selected asset folders and shows preparation requirements. Open **Diagnostics ? SSD Probe** for storage and memory tests, or **Diagnostics ? CPU and System APIs** for the AOT and system probes. [Launcher guide](docs/LAUNCHER.md)
 
 [SSD Probe](SSDProbe/README.md) measures in-place external SSD reads and mixed CPU and Metal workloads. On the base iPhone 17, the Windows-built ARM64 control passed 5/5 and the first BareMetalVI-recompiled x86-64 fixture passed 6/6. The second signed iPhone fixture passed 8/8 with PE DIR64 relocations, bounded indirect calls and a typed import. Windows also validated the second fixture against 24 native x86-64 executions. [Windows-to-iOS toolchain](docs/WINDOWS_AOT_TOOLCHAIN.md) · [BareMetalVI AOT runtime](docs/BAREMETALVI_AOT.md)
 

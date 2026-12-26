@@ -10,7 +10,7 @@ The proposed Windows pipeline identifies executable modules, recompiles x86-64 c
 
 GitHub will host source, synthetic fixtures, toolkit releases, generic iOS builds and tests. Game files, proprietary assets, game-specific compiled code and IPAs remain local. The installed runtime is intended to include the launcher, Xbox APIs, signed CPU modules, CPU support, RDNA2 compiler, Metal converter, graphics backend and cache management.
 
-MetalCity remains the development name. A neutral public name may be selected before release. Preserve repository and bundle identifiers until a migration plan covers saves, caches and app identity.
+MetalCity iOS remains the development name. A neutral public name may be selected before release. Preserve repository and bundle identifiers until a migration plan covers saves, caches and app identity.
 
 
 The runtime has not yet booted an Xbox game.
@@ -45,7 +45,7 @@ Research checked on 2026-12-25. These projects serve different roles; none is a 
 
 [Americas Launcher](https://github.com/isaac-btw/AmericasLauncher) is the strongest GTA VI desktop-launcher reference found for runner setup: it installs, updates, builds, and launches multiple Xbox Series compatibility runners and exposes runner-specific settings and logs. The primary project targets Windows; its README points to separate community Linux and macOS versions. It is a frontend, not a translation layer, and none of these desktop paths provides an iPhone runtime. Use it to inform a future MetalCity iOS launcherâ€™s runner setup and diagnostics, not as a runtime dependency.
 
-[BareMetalVI-iOS](https://github.com/Zapre/BareMetalVI-iOS) is the closest iPhone runtime reference. Its fork reports open-world rendering on one iPhone 17 Pro Max using Windows AOT lifting, PC-converted shader libraries and locally packed assets. The base iPhone, external SSD reads and on-device shader conversion are distinct MetalCity targets. See the [source audit](docs/BAREMETALVI_IOS_AUDIT.md).
+[BareMetalVI-iOS](https://github.com/Zapre/BareMetalVI-iOS) is the closest iPhone runtime reference. Its fork reports open-world rendering on one iPhone 17 Pro Max using Windows AOT lifting, PC-converted shader libraries and locally packed assets. The base iPhone, external SSD reads and on-device shader conversion are distinct MetalCity iOS targets. See the [source audit](docs/BAREMETALVI_IOS_AUDIT.md).
 
 ## Technical shape and main blockers
 
@@ -61,7 +61,7 @@ VIvid makes the AOT ARM64 route worth studying, but it does not settle whether g
 
 ## Launcher and diagnostics
 
-The [MetalCity launcher](docs/LAUNCHER.md) registers game folders and reports preparation requirements. [SSD Probe](SSDProbe/README.md) is available under Diagnostics. It selects a folder through Files, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
+The [MetalCity iOS launcher](docs/LAUNCHER.md) registers game folders and reports preparation requirements. [SSD Probe](SSDProbe/README.md) is available under Diagnostics. It selects a folder through Files, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
 
 It also has a 30-second SSD test and a five-minute mixed CPU and Metal memory test. The mixed test targets up to 5 GiB across an SSD-read CPU cache and staged shared Metal buffers, with a small compute shader running on one buffer. Diagnostics include compute pass count and time, sampled minimum headroom, and current and peak iOS thermal state. The target uses app-limit headroom at test start with a 128 MiB planning margin above the 1 GiB reserve. It stops after two consecutive one-second samples below 1 GiB and checks the reserve again at completion. LiveContainer reports host-process memory, and termination can still happen between samples. This synthetic test measures storage and memory behavior; it does not emulate game assets, Xbox APIs, or a console renderer. The diagnostic changes need a successful GitHub build and device run before they are considered verified.
 

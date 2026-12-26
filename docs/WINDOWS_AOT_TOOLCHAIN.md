@@ -1,5 +1,7 @@
 # Windows-to-iOS ARM64 toolchain proof
 
+The generic IPA opens the launcher and diagnostics. Game launch requires a future game preparation pipeline with a versioned runtime manifest and signed game modules. The current Windows packaging tools support the synthetic diagnostic fixtures documented below.
+
 On launcher builds, open **Diagnostics ? CPU and System APIs** for the CPU Toolchain tests. The generic IPA and local packaging paths are unchanged. [Launcher guide](LAUNCHER.md)
 
 The guest SSD milestone uses the shared Windows build script with `-GuestSSDFixture` and embeds its ARM64 framework in the matching generic IPA. The package check requires the guest SSD diagnostic in the app binary. [Guest SSD Windows commands and SideStore steps](GUEST_FILE_IO.md#build-on-windows-and-test-on-iphone)
