@@ -14,7 +14,12 @@ static u64 title_monotonic_ns(void) { return test_counter; }
 static u64 title_realtime_ns(void) { return test_realtime; }
 static u32 title_process_id(void) { return test_pid; }
 static u8 *test_teb;
+static _Alignas(16) u8 critical_tebs[2][0x70];
+static _Alignas(16) u8 critical_memory[40];
+static u32 critical_counter;
 static u8 *title_active_teb(const Cpu *cpu) {
+    if (cpu->gs_base == (u64)critical_tebs[0]) return critical_tebs[0];
+    if (cpu->gs_base == (u64)critical_tebs[1]) return critical_tebs[1];
     return cpu->gs_base == (u64)test_teb ? test_teb : NULL;
 }
 static u64 title_registered_pc_base(u64 pc) {
@@ -36,6 +41,8 @@ static void title_host_release(void *pointer) {
 void rt_trap(const char *reason) { (void)reason; __builtin_trap(); }
 
 static int title_guest_range(u64 address, u32 width, u32 required, u32 forbidden) {
+    if (address == (u64)critical_memory && width <= sizeof critical_memory)
+        return !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u);
     if (!*rt_unit.img || address < (u64)*rt_unit.img) return 0;
     u64 rva = address - (u64)*rt_unit.img;
     /* [0,32) is writable, [32,64) is executable, [64,96) is read-only. */
@@ -47,11 +54,66 @@ static int title_guest_range(u64 address, u32 width, u32 required, u32 forbidden
 #define TITLE_MODULE_SERVICES
 #include "title_system_imports.h"
 
+/* Windows harness exercises the production ownership and recursion logic
+ * with a portable lock backend and two concurrent ctypes callers. */
+static u8 critical_host_lock[TITLE_CS_LIMIT];
+static int title_critical_host_init(unsigned index) { critical_host_lock[index] = 0; return 1; }
+static int title_critical_host_enter(unsigned index) {
+    while (__atomic_test_and_set(&critical_host_lock[index], __ATOMIC_ACQUIRE)) {}
+    return 1;
+}
+static void title_critical_host_leave(unsigned index) { __atomic_clear(&critical_host_lock[index], __ATOMIC_RELEASE); }
+static void title_critical_host_destroy(unsigned index) { (void)index; }
+
+__declspec(dllexport) unsigned title_critical_test_init(void) {
+    Cpu cpu = {0};
+    title_teb_initialize(critical_tebs[0], 1, 101);
+    title_teb_initialize(critical_tebs[1], 1, 102);
+    critical_counter = 0;
+    cpu.gs_base = (u64)critical_tebs[0];
+    cpu.r[1] = (u64)critical_memory;
+    title_critical_init_import(&cpu);
+    return (unsigned)cpu.r[0];
+}
+
+__declspec(dllexport) void title_critical_test_worker(unsigned owner) {
+    if (owner >= 2) __builtin_trap();
+    Cpu cpu = {0};
+    cpu.gs_base = (u64)critical_tebs[owner];
+    cpu.r[1] = (u64)critical_memory;
+    for (unsigned i = 0; i < 8192; ++i) {
+        title_critical_enter_import(&cpu);
+        title_critical_enter_import(&cpu);
+        ++critical_counter;
+        title_critical_leave_import(&cpu);
+        title_critical_leave_import(&cpu);
+    }
+}
+
+__declspec(dllexport) unsigned title_critical_test_finish(void) {
+    Cpu cpu = {0};
+    cpu.gs_base = (u64)critical_tebs[0];
+    cpu.r[1] = (u64)critical_memory;
+    if (ld64(critical_memory + 8) || ld64(critical_memory + 16)) return 0;
+    title_critical_delete_import(&cpu);
+    if (title_critical_find(critical_memory) != TITLE_CS_LIMIT) return 0;
+    title_critical_reset();
+    return critical_counter;
+}
+
 static const TitleNamedExport test_exports[] = {{"Ab", 7, 32}, {NULL, 8, 64}};
 
 static int title_module_at(unsigned index, TitleModule *module) {
     if (index || !test_image) return 0;
     *module = (TitleModule){"Test.dll", test_exports, 2, (u64)test_image, 64, 1};
+    return 1;
+}
+
+static unsigned test_module_references;
+
+static int title_module_retain(unsigned index, u64 base) {
+    if (index || !test_image || base != (u64)test_image || test_module_references == UINT32_MAX) return 0;
+    ++test_module_references;
     return 1;
 }
 
@@ -72,6 +134,12 @@ static u32 title_call_initializer(u64 address) {
     ++test_initializer_calls;
     test_initializer_trace = test_initializer_trace * 10 + item;
     return item == 2 ? 19 : 0;
+}
+
+static u64 test_fls_callback_total;
+
+static void title_call_fls_callback(u64 target, u64 value) {
+    if (target == (u64)test_image + 32) test_fls_callback_total += value;
 }
 
 __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u32 native_pid) {
@@ -332,6 +400,76 @@ __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u3
     cpu.r[2] = cpu.r[1] - 8;
     title_initterm_e_import(&cpu);
     if (cpu.r[0] != UINT32_MAX || test_initializer_calls) return 63;
+    test_module_references = 0;
+    cpu.r[1] = base + 64;
+    memcpy(title_image + 64, "tEsT", 5);
+    title_load_library_a_import(&cpu);
+    if (cpu.r[0] != base || test_module_references != 1) return 64;
+    memcpy(title_image + 64, wide, sizeof wide);
+    cpu.r[2] = 0;
+    cpu.r[8] = 0;
+    title_load_library_ex_w_import(&cpu);
+    if (cpu.r[0] != base || test_module_references != 2) return 65;
+    cpu.r[8] = 2;
+    title_load_library_ex_w_import(&cpu);
+    if (cpu.r[0] || test_module_references != 2 || ld32(first + TITLE_TEB_ERROR) != 50) return 66;
+    test_module_references = UINT32_MAX;
+    cpu.r[8] = 0;
+    title_load_library_ex_w_import(&cpu);
+    if (cpu.r[0] || test_module_references != UINT32_MAX || ld32(first + TITLE_TEB_ERROR) != 8) return 67;
+
+    title_fls_reset();
+    test_fls_callback_total = 0;
+    cpu.r[1] = base + 32;
+    title_fls_alloc_import(&cpu);
+    if (cpu.r[0]) return 68;
+    cpu.r[1] = 0;
+    cpu.r[2] = 17;
+    title_fls_set_import(&cpu);
+    if (cpu.r[0] != 1) return 69;
+    test_teb = second;
+    cpu.gs_base = (u64)second;
+    title_fls_get_import(&cpu);
+    if (cpu.r[0] || ld32(second + TITLE_TEB_ERROR)) return 70;
+    cpu.r[2] = 24;
+    title_fls_set_import(&cpu);
+    if (cpu.r[0] != 1) return 71;
+    title_fls_get_import(&cpu);
+    if (cpu.r[0] != 24) return 72;
+    title_fls_free_import(&cpu);
+    if (cpu.r[0] != 1 || test_fls_callback_total != 41) return 73;
+    title_fls_get_import(&cpu);
+    if (cpu.r[0] || ld32(second + TITLE_TEB_ERROR) != 87) return 74;
+    for (unsigned i = 0; i < TITLE_FLS_SLOTS; ++i) {
+        title_fls_alloc_import(&cpu);
+        if (cpu.r[0] != i) return 75;
+    }
+    title_fls_alloc_import(&cpu);
+    if (cpu.r[0] != UINT32_MAX) return 76;
+    test_teb = first;
+    cpu.gs_base = (u64)first;
+    title_fls_get_import(&cpu);
+    if (cpu.r[0] || ld32(first + TITLE_TEB_ERROR)) return 77;
+    title_fls_reset();
+    u64 callbacks = title_heap_allocate(24, 1);
+    if (!callbacks) return 78;
+    st64((u8 *)callbacks, base + 32);
+    st64((u8 *)callbacks + 16, base + 48);
+    st64(title_image, callbacks);
+    st64(title_image + 8, callbacks + 24);
+    st64(title_image + 16, callbacks + 24);
+    cpu.r[1] = base;
+    test_initializer_calls = test_initializer_trace = 0;
+    title_execute_onexit_import(&cpu);
+    if (cpu.r[0] || test_initializer_trace != 31 || test_initializer_calls != 2 ||
+        ld64(title_image) || ld64(title_image + 8) || ld64(title_image + 16) || title_heap_bytes) return 79;
+    title_execute_onexit_import(&cpu);
+    if (cpu.r[0] || test_initializer_calls != 2) return 80;
+    st64(title_image, base + 64);
+    st64(title_image + 8, base + 72);
+    st64(title_image + 16, base + 72);
+    title_execute_onexit_import(&cpu);
+    if (cpu.r[0] != UINT32_MAX || test_initializer_calls != 2 || ld64(title_image) != base + 64) return 81;
     test_image = NULL;
     cpu.r[1] = base;
     cpu.r[2] = 7;

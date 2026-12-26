@@ -226,6 +226,20 @@ class PinnedToolchainTests(unittest.TestCase):
             test.argtypes, test.restype = [ctypes.c_uint64, ctypes.c_uint32], ctypes.c_uint32
             try:
                 self.assertEqual(test(filetime.value, process()), 0)
+                from concurrent.futures import ThreadPoolExecutor
+                from threading import Barrier
+                self.assertEqual(compiled.title_critical_test_init(), 1)
+                worker = compiled.title_critical_test_worker
+                worker.argtypes, worker.restype = [ctypes.c_uint32], None
+                barrier = Barrier(2)
+
+                def run_guest_context(index):
+                    barrier.wait()
+                    worker(index)
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    list(pool.map(run_guest_context, range(2)))
+                self.assertEqual(compiled.title_critical_test_finish(), 16384)
             finally:
                 # Windows holds the DLL file open until the module is released.
                 import _ctypes

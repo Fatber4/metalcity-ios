@@ -65,7 +65,12 @@ BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strncmp"] = (
     CRT_API + "strncmp-wcsncmp-mbsncmp-mbsncmp-l", "checked unsigned-byte reads to NUL, count or diagnostic limit",
     f"{POSIX}/ucrt/string.rs::strncmp",
 )
-CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S", "ONEXIT_INIT", "INITTERM", "INITTERM_E"}
+CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S", "ONEXIT_INIT", "INITTERM", "INITTERM_E", "EXECUTE_ONEXIT"}
+BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", "_execute_onexit_table"] = (
+    "EXECUTE_ONEXIT", "title_execute_onexit_import", "int (_onexit_table_t *)",
+    "https://learn.microsoft.com/en-us/cpp/c-runtime-library/execute-onexit-table-initialize-onexit-table-register-onexit-function",
+    "owned guest CRT callback allocation and validated lifted targets", f"{POSIX}/ucrt/runtime.rs::_execute_onexit_table",
+)
 for symbol, kind, signature in (
     ("_initterm", "INITTERM", "void (_PVFV *, _PVFV *)"),
     ("_initterm_e", "INITTERM_E", "int (_PIFV *, _PIFV *)"),
@@ -96,6 +101,32 @@ for symbol, kind, handler, signature in (
         "16-byte aligned guest list header and entries, shared lock", f"{POSIX}/system.rs::{symbol}",
     )
 MODULE_KINDS = {"MODULE_HANDLE_A", "MODULE_HANDLE_W", "MODULE_FILENAME", "PROC_ADDRESS"}
+LIFETIME_KINDS = {"LOAD_LIBRARY_A", "LOAD_LIBRARY_EX_W", "FLS_ALLOC", "FLS_FREE", "FLS_GET", "FLS_SET"}
+CRITICAL_KINDS = {"CRITICAL_INIT", "CRITICAL_ENTER", "CRITICAL_LEAVE", "CRITICAL_DELETE"}
+for symbol, kind, handler, signature in (
+    ("InitializeCriticalSectionEx", "CRITICAL_INIT", "init", "BOOL (LPCRITICAL_SECTION, DWORD, DWORD)"),
+    ("EnterCriticalSection", "CRITICAL_ENTER", "enter", "void (LPCRITICAL_SECTION)"),
+    ("LeaveCriticalSection", "CRITICAL_LEAVE", "leave", "void (LPCRITICAL_SECTION)"),
+    ("DeleteCriticalSection", "CRITICAL_DELETE", "delete", "void (LPCRITICAL_SECTION)"),
+):
+    BINDINGS["api-ms-win-core-synch-l1-1-0.dll", symbol] = (
+        kind, f"title_critical_{handler}_import", signature, MS_API + f"synchapi/nf-synchapi-{symbol.lower()}",
+        "writable 40-byte critical section and registered guest owner", f"{POSIX}/sync.rs::{symbol}",
+    )
+for contract, symbol, kind, handler, signature, api in (
+    ("libraryloader-l1-2-1", "LoadLibraryA", "LOAD_LIBRARY_A", "load_library_a", "HMODULE (LPCSTR)", "libloaderapi"),
+    ("libraryloader-l1-2-0", "LoadLibraryExW", "LOAD_LIBRARY_EX_W", "load_library_ex_w", "HMODULE (LPCWSTR, HANDLE, DWORD)", "libloaderapi"),
+    ("fibers-l1-1-0", "FlsAlloc", "FLS_ALLOC", "fls_alloc", "DWORD (PFLS_CALLBACK_FUNCTION)", "fibersapi"),
+    ("fibers-l1-1-0", "FlsFree", "FLS_FREE", "fls_free", "BOOL (DWORD)", "fibersapi"),
+    ("fibers-l1-1-0", "FlsGetValue", "FLS_GET", "fls_get", "PVOID (DWORD)", "fibersapi"),
+    ("fibers-l1-1-0", "FlsSetValue", "FLS_SET", "fls_set", "BOOL (DWORD, PVOID)", "fibersapi"),
+):
+    source = "crates/baremetal-hle/src/modules/kernel.rs" if api == "libloaderapi" else f"{POSIX}/system.rs"
+    memory = "live prepared guest DLL registry" if api == "libloaderapi" else "registered guest TEB and bounded FLS table"
+    BINDINGS[f"api-ms-win-core-{contract}.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, MS_API + f"{api}/nf-{api}-{symbol.lower()}",
+        memory, f"{source}::{symbol}",
+    )
 for symbol, kind, handler, signature in (
     ("GetModuleHandleA", "MODULE_HANDLE_A", "module_handle_a", "HMODULE (LPCSTR)"),
     ("GetModuleHandleW", "MODULE_HANDLE_W", "module_handle_w", "HMODULE (LPCWSTR)"),
@@ -108,7 +139,7 @@ for symbol, kind, handler, signature in (
         f"crates/baremetal-hle/src/modules/kernel.rs::{symbol}",
     )
 HLE_KINDS = ({"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER",
-              "LOOKUP_FUNCTION", "PROCESSOR_FEATURE"} | SLIST_KINDS | MODULE_KINDS)
+              "LOOKUP_FUNCTION", "PROCESSOR_FEATURE"} | SLIST_KINDS | MODULE_KINDS | LIFETIME_KINDS | CRITICAL_KINDS)
 BINDINGS["api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlLookupFunctionEntry"] = (
     "LOOKUP_FUNCTION", "title_lookup_function_import", "PRUNTIME_FUNCTION (DWORD64, DWORD64 *, PUNWIND_HISTORY_TABLE)",
     MS_API + "winnt/nf-winnt-rtllookupfunctionentry", "immutable AMD64 exception table of a registered guest image",
@@ -179,8 +210,14 @@ def audit_import(row):
             result.update(executionLimit="guest CRT errno and invalid-parameter callbacks pending")
         if kind in MODULE_KINDS:
             result.update(executionLimit="prepared ASCII DLL names and direct exports, no guest EXE or host loading")
+        if kind in LIFETIME_KINDS:
+            result.update(executionLimit=("already mapped guest DLLs, normal load options, session-owned references"
+                                          if kind.startswith("LOAD_") else
+                                          "per-TEB FLS; explicit free callbacks only, no guest thread or fiber exit hook"))
         if kind in ("INITTERM", "INITTERM_E"):
             result.update(executionLimit="bounded callback table and live registered lifted targets only; disabled by the real inspection entry point")
+        if kind == "EXECUTE_ONEXIT":
+            result.update(executionLimit="session-owned callback storage and reverse dispatch; callback mutations of the table are rejected")
     else:
         module, symbol = row["module"].lower(), row["function"]
         if module.startswith("api-ms-win-core-libraryloader-"):
@@ -517,6 +554,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                         systemImportsSHA256=aot.digest(ios.FIXTURES / "title_system_imports.h"),
                         moduleImportsSHA256=aot.digest(ios.FIXTURES / "title_module_imports.h"),
                         initializerImportsSHA256=aot.digest(ios.FIXTURES / "title_initializer_imports.h"),
+                        flsImportsSHA256=aot.digest(ios.FIXTURES / "title_fls_imports.h"),
+                        criticalImportsSHA256=aot.digest(ios.FIXTURES / "title_critical_imports.h"),
                         liftedSourceSHA256={path.name: aot.digest(path) for path in sorted(scratch.glob("*.c"))})
         identity = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         manifest["identity"] = identity
@@ -564,6 +603,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         shutil.copyfile(ios.FIXTURES / "title_system_imports.h", scratch / "title_system_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_module_imports.h", scratch / "title_module_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_initializer_imports.h", scratch / "title_initializer_imports.h")
+        shutil.copyfile(ios.FIXTURES / "title_fls_imports.h", scratch / "title_fls_imports.h")
+        shutil.copyfile(ios.FIXTURES / "title_critical_imports.h", scratch / "title_critical_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_dispatch_validation.h", scratch / "title_dispatch_validation.h")
         with (scratch / "rt_host.c").open("ab") as stream:
             stream.write(b"\n" + (ios.FIXTURES / "title_inspection.c").read_bytes())
@@ -571,7 +612,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             experiment.passed("lift", dependencyFunctionCount=len(dep_functions), dependencyStubCount=0)
         return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT, PAIR_DETAILS_EXPORT) if dependency else EXPORTS,
                     additional_sources=sources,
-                    extra_host_symbols=("_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp"))
+                    extra_host_symbols=("_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp",
+                                        "_pthread_mutex_init", "_pthread_mutex_destroy"))
 
     if not title_aot.run(experiment, pe_path, dict(path=pe_path.name, sha256=prior["inputSHA256"]),
                          compiler, upstream, llvm, None, inspection_adapter=adapt):

@@ -128,3 +128,5 @@ For private title diagnostics, build both PEs against their original AOT reports
 The [HLE integration](REAL_TITLE_COMPATIBILITY.md#hle-integration) adds an ignored inventory from the previous private report and can also use the existing 0.4.9 app with the detailed pair interface.
 
 For the [consolidated runtime binding report](REAL_TITLE_COMPATIBILITY.md#runtime-binding-report), use `title_inspection.py package --require-runtime-report` with the matching generic IPA. The package check rejects older generic builds before writing an output archive.
+
+The [latest paired preparation](REAL_TITLE_COMPATIBILITY.md#final-system-import-integration) uses the same packager and keeps the original generic app unchanged. When the rebuilt recompiler digest differs from the prior report, regenerate both private AOT reports with that compiler before preparing the pair.

@@ -281,3 +281,35 @@ References: [BareMetalVI-iOS](https://github.com/Zapre/BareMetalVI-iOS/tree/e704
 Start with `crates/baremetal-rt/src/lib.rs::{attach_unit, import_thunk, thread_init}` and `crates/baremetal-recomp/src/rt_host.c::{rt_image_add, rt_import_bind, rt_dispatch}` against a synthetic guest. Reuse MetalCity's ABI v3 relocation, registration and typed rejection cases, and keep storage behind its existing file and handle services. Evaluate `NativeImage::{map_file, export_symbol, tls, write_slots}` from `crates/baremetal-loader/src/native/image.rs` alongside the existing guest mapping and static resolver. Review `native/run.rs` for attach ordering, `native/teb.rs::register_tls` for per-thread initialization and `native/seh/unwind.rs::virtual_unwind` for later exception tests. `apps/baremetal-ios/src/boot.rs::run` shows how the fork wires these pieces together. Upstream `baremetal-hle/src/host_posix/ucrt/runtime.rs::_initterm` and `modules/xgameruntime.rs` provide targeted API sources. Bind and validate only the services a synthetic initialization case needs before considering a signed title diagnostic.
 
 The experiment runs upstream tooling and compiles its emitted runtime from the GPL-3.0-or-later checkout without vendoring source. Preserve existing GPL notices and review any additional code and dependencies before distribution. The new synthetic test runs in the existing **BareMetalVI AOT Subsystem CI** Windows job. It validates a complete lift and structural link and verifies that an unsupported synthetic instruction prevents compilation.
+
+## Final system import integration
+
+**DEVICE VERIFIED** — The previous framework passed both iPhone 17 runs with 15/22 primary and 19/41 dependency imports bound. Both runs reported 2/2 cross-module bindings, 209/209 relocations, 364/364 function mappings, zero invalid bindings and zero live allocations or handles. The highest reported footprint was 34.7 MB, the minimum headroom was 3.26 GB and initialization remained blocked.
+
+**LOCALLY VALIDATED** — The latest framework plans 17/22 primary and 28/41 dependency bindings, for 45/63 combined. The 29 previously unresolved identities are now 18. The regenerated private PE reports confirm 209 DIR64 relocations, 364 function mappings and two direct cross-module targets. The ARM64 iOS framework has no linked initializers. Runtime validation of these bindings awaits the device test.
+
+| Group | Reused BareMetalVI-iOS implementation | Scope |
+|---|---|---|
+| `LoadLibraryA`, `LoadLibraryExW` | `crates/baremetal-hle/src/modules/kernel.rs` | Retains a prepared guest module by its name in the live RT_MULTI registry. References last for the inspection session. New image loading and nonzero flags remain unsupported. |
+| `FlsAlloc`, `FlsFree`, `FlsGetValue`, `FlsSetValue` | `crates/baremetal-hle/src/host_posix/system.rs` | Shared slots and values isolated by registered guest TEB. Explicit free clears values before dispatching checked lifted callbacks. Automatic thread or fiber exit callbacks still need a lifecycle hook. |
+| Four critical-section imports | `crates/baremetal-hle/src/host_posix/sync.rs::Cs` and its critical-section handlers | Reuses the guest layout and recursive ownership model. The iOS backend blocks on a host pthread mutex. The Windows test exercises ownership and contention with two host threads using a test lock backend. |
+| `_execute_onexit_table` | `crates/baremetal-hle/src/host_posix/ucrt/runtime.rs::_execute_onexit_table` | Validates the session-owned callback allocation, calls lifted callbacks in reverse order and releases the allocation. Reentrant mutations of the exit table are rejected. |
+
+The upstream source is pinned at `e704259a1e9da89fb20d0daf8e182c8268bab8b3`. Attribution and source comparisons are recorded in the upstream audit. [BareMetalVI-iOS audit](BAREMETALVI_IOS_AUDIT.md) · [Microsoft FLS cleanup](https://learn.microsoft.com/en-us/windows/win32/api/fibersapi/nf-fibersapi-flsfree) · [Microsoft critical sections](https://learn.microsoft.com/en-us/windows/win32/sync/critical-section-objects)
+
+The 18 remaining identities require coordinated runtime work. `DisableThreadLibraryCalls` needs guest attach and detach notifications to suppress. The exception filters, context capture and unwind APIs need a Win64 exception dispatcher with caller state and continuations. Termination and abort paths need an isolated guest-process exit boundary. The remaining CRT calls need environment and argv ownership, process exit handlers, per-thread error storage and Win64 variadic formatting. `EncodePointer` needs a coherent guest process pointer policy. The per-slot inventory stays under the ignored build directory.
+
+All 49 Python and Windows fixture tests passed, including synthetic FLS isolation and callbacks, reverse exit callback order and release, and concurrent critical-section recursion. ABI v1/v2/v3 native regression builds passed. PowerShell syntax, workflow lint and static framework checks passed. The iOS simulator and physical device checks are pending.
+
+The new device diagnostic requires a generic IPA containing the consolidated runtime binding report. After publishing `feature/final-system-imports`, dispatch **BareMetalVI AOT Subsystem CI** with default inputs. Extract the `windows-ios-toolchain` artifact to `build/generic-runtime-report`.
+
+```powershell
+$Prepared = '.\build\title-inspection\final-paired-device'
+$Generic = '.\build\generic-runtime-report\MetalCity-generic-unsigned.ipa'
+$TestIpa = Join-Path $Prepared 'MetalCity-final-runtime-bindings-unsigned.ipa'
+python .\tools\windows\title_inspection.py package $Generic $Prepared $TestIpa --require-runtime-report
+if ($LASTEXITCODE -ne 0) { throw 'Final runtime IPA packaging failed' }
+python -m zipfile -t $TestIpa
+```
+
+Install through SideStore. Run **Diagnostics → CPU and System APIs → Verify runtime bindings** twice in the same app session. Expect 17/22 and 28/41 bound, 18 unresolved, zero invalid bindings, 2/2 cross-module targets, 209/209 relocations, 364/364 function mappings, and zero live allocations and handles. Initialization must remain blocked. Return both complete reports, including ABI, build and framework identity, timing, footprint and headroom, plus the device model, iOS version and signer.

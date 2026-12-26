@@ -97,6 +97,8 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
     return in_registered_image(&primary_image, ptr, width, required, forbidden);
 }
 
+static u32 title_module_references[2];
+
 static const TitleImage *title_image_at(unsigned index) {
     if (index >= images_n()) return NULL;
     if (index == 0) return &primary_image;
@@ -104,6 +106,18 @@ static const TitleImage *title_image_at(unsigned index) {
     if (index == 1) return &dependency_image;
 #endif
     return NULL;
+}
+
+static int title_module_retain(unsigned index, u64 base) {
+    TitleModule module;
+    if (index >= sizeof title_module_references / sizeof *title_module_references ||
+        !title_module_at(index, &module) || module.base != base) return 0;
+    u32 count = __atomic_load_n(&title_module_references[index], __ATOMIC_RELAXED);
+    do {
+        if (count == UINT32_MAX) return 0;
+    } while (!__atomic_compare_exchange_n(&title_module_references[index], &count,
+                                          count + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return 1;
 }
 
 static int title_module_at(unsigned index, TitleModule *module) {
@@ -150,6 +164,17 @@ static int title_callback_available(const Cpu *cpu, u64 address) {
 static u32 title_call_initializer(u64 address) {
     return (u32)rt_call_guest(address, NULL, 0, 0, NULL);
 }
+
+static void title_call_fls_callback(u64 target, u64 value) {
+    (void)rt_call_guest(target, &value, 1, 0, NULL);
+}
+
+static pthread_mutex_t title_critical_mutexes[TITLE_CS_LIMIT];
+
+static int title_critical_host_init(unsigned index) { return !pthread_mutex_init(&title_critical_mutexes[index], NULL); }
+static int title_critical_host_enter(unsigned index) { return !pthread_mutex_lock(&title_critical_mutexes[index]); }
+static void title_critical_host_leave(unsigned index) { pthread_mutex_unlock(&title_critical_mutexes[index]); }
+static void title_critical_host_destroy(unsigned index) { pthread_mutex_destroy(&title_critical_mutexes[index]); }
 
 #include "title_dispatch_validation.h"
 
@@ -290,6 +315,9 @@ static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
 }
 
 static void clear_registry(void) {
+    memset(title_module_references, 0, sizeof title_module_references);
+    title_fls_reset();
+    title_critical_reset();
     title_heap_clear();
     for (unsigned i = 0; i < n_imps; ++i) {
         free((void *)imps[i].name);

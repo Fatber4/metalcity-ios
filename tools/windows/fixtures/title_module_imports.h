@@ -17,6 +17,7 @@ typedef struct {
 
 static int title_module_at(unsigned index, TitleModule *module);
 static u64 title_export_address(const TitleModule *module, u32 rva);
+static int title_module_retain(unsigned index, u64 base);
 
 static void title_error(Cpu *cpu, u32 error) {
     u8 *teb = title_active_teb(cpu);
@@ -63,7 +64,7 @@ static int title_module_by_handle(u64 handle, TitleModule *module) {
     return 0;
 }
 
-static void title_module_handle(Cpu *cpu, unsigned width) {
+static void title_module_handle(Cpu *cpu, unsigned width, int retain) {
     char name[TITLE_NAME_CAP];
     cpu->r[0] = 0;
     if (title_read_name(cpu->r[1], width, name)) {
@@ -75,6 +76,10 @@ static void title_module_handle(Cpu *cpu, unsigned width) {
         TitleModule module;
         for (unsigned i = 0; title_module_at(i, &module); ++i) {
             if (!title_module_name_equal(name, module.name)) continue;
+            if (retain && !title_module_retain(i, module.base)) {
+                title_error(cpu, 8); /* ERROR_NOT_ENOUGH_MEMORY */
+                return;
+            }
             cpu->r[0] = module.base;
             return;
         }
@@ -82,8 +87,21 @@ static void title_module_handle(Cpu *cpu, unsigned width) {
     title_error(cpu, 126); /* ERROR_MOD_NOT_FOUND */
 }
 
-static void title_module_handle_a_import(Cpu *cpu) { title_module_handle(cpu, 1); }
-static void title_module_handle_w_import(Cpu *cpu) { title_module_handle(cpu, 2); }
+static void title_module_handle_a_import(Cpu *cpu) { title_module_handle(cpu, 1, 0); }
+static void title_module_handle_w_import(Cpu *cpu) { title_module_handle(cpu, 2, 0); }
+
+/* Adapt the pinned modules/kernel.rs lookup-first loader branch.
+ * The diagnostic can retain a prepared image but has no load or attach phase. */
+static void title_load_library_a_import(Cpu *cpu) { title_module_handle(cpu, 1, 1); }
+
+static void title_load_library_ex_w_import(Cpu *cpu) {
+    if (cpu->r[2] || (u32)cpu->r[8]) {
+        cpu->r[0] = 0;
+        title_error(cpu, cpu->r[2] ? 87 : 50); /* INVALID_PARAMETER or NOT_SUPPORTED */
+        return;
+    }
+    title_module_handle(cpu, 2, 1);
+}
 
 static void title_proc_address_import(Cpu *cpu) {
     cpu->r[0] = 0;

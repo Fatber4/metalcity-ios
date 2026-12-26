@@ -28,6 +28,17 @@ enum TitleImportKind {
     TITLE_IMPORT_PROCESSOR_FEATURE,
     TITLE_IMPORT_INITTERM,
     TITLE_IMPORT_INITTERM_E,
+    TITLE_IMPORT_LOAD_LIBRARY_A,
+    TITLE_IMPORT_LOAD_LIBRARY_EX_W,
+    TITLE_IMPORT_FLS_ALLOC,
+    TITLE_IMPORT_FLS_FREE,
+    TITLE_IMPORT_FLS_GET,
+    TITLE_IMPORT_FLS_SET,
+    TITLE_IMPORT_EXECUTE_ONEXIT,
+    TITLE_IMPORT_CRITICAL_INIT,
+    TITLE_IMPORT_CRITICAL_ENTER,
+    TITLE_IMPORT_CRITICAL_LEAVE,
+    TITLE_IMPORT_CRITICAL_DELETE,
     TITLE_IMPORT_LIMIT
 };
 
@@ -266,6 +277,8 @@ static void title_processor_feature_import(Cpu *cpu) {
 #ifdef TITLE_MODULE_SERVICES
 #include "title_module_imports.h"
 #include "title_initializer_imports.h"
+#include "title_fls_imports.h"
+#include "title_critical_imports.h"
 #endif
 
 /* Same lookup and output contract as native/seh/dispatch.rs, limited to
@@ -350,5 +363,16 @@ static const struct {
     [TITLE_IMPORT_LOOKUP_FUNCTION] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlLookupFunctionEntry", title_lookup_function_import},
     [TITLE_IMPORT_INITTERM] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initterm", title_initterm_import},
     [TITLE_IMPORT_INITTERM_E] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initterm_e", title_initterm_e_import},
+    [TITLE_IMPORT_LOAD_LIBRARY_A] = {"api-ms-win-core-libraryloader-l1-2-1.dll!LoadLibraryA", title_load_library_a_import},
+    [TITLE_IMPORT_LOAD_LIBRARY_EX_W] = {"api-ms-win-core-libraryloader-l1-2-0.dll!LoadLibraryExW", title_load_library_ex_w_import},
+    [TITLE_IMPORT_FLS_ALLOC] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsAlloc", title_fls_alloc_import},
+    [TITLE_IMPORT_FLS_FREE] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsFree", title_fls_free_import},
+    [TITLE_IMPORT_FLS_GET] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsGetValue", title_fls_get_import},
+    [TITLE_IMPORT_FLS_SET] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsSetValue", title_fls_set_import},
+    [TITLE_IMPORT_EXECUTE_ONEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_execute_onexit_table", title_execute_onexit_import},
+    [TITLE_IMPORT_CRITICAL_INIT] = {"api-ms-win-core-synch-l1-1-0.dll!InitializeCriticalSectionEx", title_critical_init_import},
+    [TITLE_IMPORT_CRITICAL_ENTER] = {"api-ms-win-core-synch-l1-1-0.dll!EnterCriticalSection", title_critical_enter_import},
+    [TITLE_IMPORT_CRITICAL_LEAVE] = {"api-ms-win-core-synch-l1-1-0.dll!LeaveCriticalSection", title_critical_leave_import},
+    [TITLE_IMPORT_CRITICAL_DELETE] = {"api-ms-win-core-synch-l1-1-0.dll!DeleteCriticalSection", title_critical_delete_import},
 #endif
 };
