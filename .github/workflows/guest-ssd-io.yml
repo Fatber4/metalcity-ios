@@ -2,7 +2,7 @@ name: Guest SSD I/O CI
 
 on:
   push:
-    branches: [feature/guest-ssd-io, feature/large-file-guest-streaming, feature/xbox-system-libraries]
+    branches: [feature/guest-ssd-io, feature/large-file-guest-streaming, feature/xbox-system-libraries, feature/prepared-game-runtime]
   workflow_dispatch:
 
 permissions:
@@ -13,6 +13,7 @@ jobs:
     uses: ./.github/workflows/windows-ios-toolchain.yml
     with:
       guest_ssd_only: true
+      prepared_game_tests: ${{ github.ref == 'refs/heads/feature/prepared-game-runtime' }}
 
   windows-guest-ssd:
     runs-on: windows-2022
@@ -58,9 +59,11 @@ jobs:
         run: |
           .\tools\windows\build-aot-fixture.ps1 -GuestSSDFixture -OutputDir build/windows-guest-ssd 2>&1 | Tee-Object -FilePath guest-ssd-ci.log -Append
       - name: Test lifted large-file guest and inspect the iOS ARM64 framework
+        if: github.ref != 'refs/heads/feature/prepared-game-runtime'
         run: |
           .\tools\windows\build-aot-fixture.ps1 -LargeStreamFixture -OutputDir build/windows-large-stream 2>&1 | Tee-Object -FilePath guest-ssd-ci.log -Append
       - name: Test real named clock imports and inspect the iOS ARM64 framework
+        if: github.ref != 'refs/heads/feature/prepared-game-runtime'
         run: |
           .\tools\windows\build-aot-fixture.ps1 -XboxClockFixture -OutputDir build/windows-xbox-clock 2>&1 | Tee-Object -FilePath guest-ssd-ci.log -Append
       - uses: actions/upload-artifact@v4

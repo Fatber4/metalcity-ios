@@ -2,6 +2,11 @@ import Dispatch
 import Foundation
 
 enum GuestSSDDiagnostic {
+    struct Result: Sendable {
+        let passed: Bool
+        let lines: [String]
+    }
+
     private typealias Version = @convention(c) () -> UInt32
     private typealias Run = @convention(c) (
         UnsafePointer<MetalCitySSDHost>?, UInt32, UnsafeMutablePointer<MetalCitySSDReport>?
@@ -11,13 +16,19 @@ enum GuestSSDDiagnostic {
     ) -> Int32
 
     static func run(folder: URL, stream: MetalCityStreamConfig? = nil, externalConfirmed: Bool = false) -> [String] {
+        execute(folder: folder, stream: stream, externalConfirmed: externalConfirmed).lines
+    }
+
+    static func execute(folder: URL, stream: MetalCityStreamConfig? = nil, externalConfirmed: Bool = false,
+                        expectedSize: UInt64? = nil) -> Result {
         let large = stream != nil
         let name = large ? "Large-file guest streaming" : "Guest SSD I/O"
         let frameworkPath = large ? "Frameworks/MetalCityLargeStream.framework/MetalCityLargeStream" :
             "Frameworks/MetalCityGuestSSD.framework/MetalCityGuestSSD"
         let fixture = large ? "metalcity-large-stream-v1" : "metalcity-guest-ssd-v1"
         let filename = large ? "metalcity-large-stream.bin" : "metalcity-ssd-test.bin"
-        return EmbeddedARM64Library.measure { lines in
+        var passed = false
+        let lines = EmbeddedARM64Library.measure { lines in
             var guestRan = false
             defer {
                 if !guestRan { lines.append("\(name): NOT RUN") }
@@ -96,7 +107,11 @@ enum GuestSSDDiagnostic {
                     } else {
                         var report = MetalCitySSDReport()
                         let status = unsafeBitCast(entry, to: Run.self)(&host, blocks, &report)
-                        appendReport(&report, status: status, blocks: blocks, to: &fileLog)
+                        passed = appendReport(&report, status: status, blocks: blocks, to: &fileLog)
+                        if let expectedSize, report.size != expectedSize {
+                            passed = false
+                            fileLog.append("Prepared asset size: FAIL, expected \(expectedSize), actual \(report.size)")
+                        }
                     }
                     backend.sample()
                     fileLog.append("Sampled peak footprint \(RDNA2CompilerDiagnostic.format(backend.peakFootprint)), minimum process headroom \(RDNA2CompilerDiagnostic.format(backend.minimumHeadroom)), \(backend.samples) samples")
@@ -108,10 +123,12 @@ enum GuestSSDDiagnostic {
                 guestRan = didCallGuest
                 log.append(contentsOf: fileLog)
                 if let coordinationError {
+                    passed = false
                     log.append("File coordination: FAIL, \(coordinationError.domain) \(coordinationError.code), \(coordinationError.localizedDescription)")
                 }
             }
         }
+        return Result(passed: passed, lines: lines)
     }
 
     private static func appendStream(_ report: inout MetalCityStreamReport, config: MetalCityStreamConfig,
@@ -170,7 +187,7 @@ enum GuestSSDDiagnostic {
     }
 
     private static func appendReport(_ report: inout MetalCitySSDReport, status: Int32,
-                                     blocks: UInt32, to log: inout [String]) {
+                                     blocks: UInt32, to log: inout [String]) -> Bool {
         log.append("Guest open: \(report.opened == 1 ? "PASS" : "FAIL"), size \(report.size) bytes, service status \(statusName(report.terminalStatus))")
         var matches = 0
         var negatives = 0
@@ -210,6 +227,7 @@ enum GuestSSDDiagnostic {
         let passed = status == 0 && report.guestResult == 0 && report.reportedFixtureComplete &&
             matches == 6 && negatives == 5 && cacheOK && closed
         log.append("Guest SSD I/O: \(passed ? "PASS" : "FAIL"), runtime \(status), guest \(report.guestResult), \(report.calls) imports")
+        return passed
     }
 
     private static func statusName(_ status: UInt32) -> String {

@@ -1,6 +1,6 @@
 # Windows-to-iOS ARM64 toolchain proof
 
-The generic IPA opens the launcher and diagnostics. Game launch requires a future game preparation pipeline with a versioned runtime manifest and signed game modules. The current Windows packaging tools support the synthetic diagnostic fixtures documented below.
+The generic IPA opens the launcher and diagnostics. For the Game Library launch test, use the [prepared synthetic runtime guide](PREPARED_GAME_RUNTIME.md), which embeds the short Guest SSD fixture and schema 2 runtime manifest. The standalone C diagnostic route below uses schema 1.
 
 ## Show game metadata on Home
 

@@ -25,6 +25,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Build linked shader compiler
         uses: ./.github/actions/build-ios-shader-compiler
       - name: Record Xcode and SDK versions
@@ -40,7 +42,7 @@ jobs:
         working-directory: SSDProbe
         run: |
           set -o pipefail
-          xcodebuild -project SSDProbe.xcodeproj \
+          xcodebuild CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" -project SSDProbe.xcodeproj \
             -scheme SSDProbe \
             -configuration Release \
             -sdk iphoneos \

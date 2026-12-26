@@ -463,13 +463,7 @@ struct DiagnosticsView: View {
     }
 
     private func log(_ message: String) {
-        let timestamp = Date.now.formatted(date: .omitted, time: .standard)
-        let line = "[\(timestamp)] \(message)"
-        print("[SSDProbe] \(line)")
-        debugLines = UserDefaults.standard.stringArray(forKey: "SSDProbe.debugLines") ?? []
-        debugLines.append(line)
-        if debugLines.count > 80 { debugLines.removeFirst(debugLines.count - 80) }
-        UserDefaults.standard.set(debugLines, forKey: "SSDProbe.debugLines")
+        debugLines = DiagnosticLog.append([message])
     }
 
     private func selectStreamFolder(quick: Bool) {

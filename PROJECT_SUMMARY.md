@@ -61,6 +61,8 @@ VIvid makes the AOT ARM64 route worth studying, but it does not settle whether g
 
 ## Launcher and diagnostics
 
+The prepared-runtime milestone puts the verified Guest SSD fixture behind Game Library validation and a synthetic launch action. It checks the bundled preparation manifest and the selected folder, then reuses the AOT loader, live ABI checks and bounded file service. Windows verified the lifted fixture and failure cleanup. The new launcher path awaits simulator and iPhone results. [Prepared runtime contract](docs/PREPARED_GAME_RUNTIME.md)
+
 The [MetalCity iOS launcher](docs/LAUNCHER.md) registers game folders and reports preparation requirements. [SSD Probe](SSDProbe/README.md) is available under Diagnostics. It selects a folder through Files, reads the largest non-empty file directly from the selected location, and reports sequential and scattered-read performance.
 
 It also has a 30-second SSD test and a five-minute mixed CPU and Metal memory test. The mixed test targets up to 5 GiB across an SSD-read CPU cache and staged shared Metal buffers, with a small compute shader running on one buffer. Diagnostics include compute pass count and time, sampled minimum headroom, and current and peak iOS thermal state. The target uses app-limit headroom at test start with a 128 MiB planning margin above the 1 GiB reserve. It stops after two consecutive one-second samples below 1 GiB and checks the reserve again at completion. LiveContainer reports host-process memory, and termination can still happen between samples. This synthetic test measures storage and memory behavior; it does not emulate game assets, Xbox APIs, or a console renderer. The diagnostic changes need a successful GitHub build and device run before they are considered verified.

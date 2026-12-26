@@ -22,6 +22,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Build linked shader compiler
         uses: ./.github/actions/build-ios-shader-compiler
       - name: Install XcodeGen
@@ -31,7 +33,7 @@ jobs:
         run: xcodegen generate
       - name: Build unsigned device app
         working-directory: SSDProbe
-        run: xcodebuild -project SSDProbe.xcodeproj -scheme SSDProbe -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+        run: xcodebuild CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" -project SSDProbe.xcodeproj -scheme SSDProbe -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
       - name: Package unsigned IPA
         run: |
           mkdir -p ipa/Payload

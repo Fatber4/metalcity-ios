@@ -63,15 +63,27 @@ struct LauncherView: View {
     }
 
     var body: some View {
+        let preparation = PreparedGameRuntime.validate()
+        let gameInfo = preparation.title.map { PackagedGame(name: $0.name, version: $0.version, platform: $0.platform) }
+            ?? packagedGame
         NavigationStack {
             List {
                 Section("Game Info") {
-                    if let game = packagedGame {
+                    if let game = gameInfo {
                         LabeledContent("Packaged for", value: game.name)
                         LabeledContent("Game version", value: game.version)
                         LabeledContent("Original platform", value: game.platform)
-                        LabeledContent("Preparation", value: preparationStatus)
-                        Label("Game launch unavailable", systemImage: "hammer")
+                        if preparation.manifest != nil {
+                            LabeledContent("Preparation", value: preparation.ready ? "Synthetic launch test" : "Blocked")
+                            if preparation.ready {
+                                Text("Associate the external folder in Game Library to run the test.")
+                            } else {
+                                ForEach(preparation.blockers, id: \.self) { Text($0) }
+                            }
+                        } else {
+                            LabeledContent("Preparation", value: preparationStatus)
+                            Label("Game launch unavailable", systemImage: "hammer")
+                        }
                     } else {
                         Label("Generic build - game launch unavailable", systemImage: "hammer")
                         Text("This app has no prepared game modules. See the project guide for local IPA repacking with your game executables.")

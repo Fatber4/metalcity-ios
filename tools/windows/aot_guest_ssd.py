@@ -379,14 +379,27 @@ def build_identity(large):
     return FRAMEWORK, EXPORTS, FIXTURE
 
 
-def package_guest(generic, library, manifest, output, large=False):
+def package_guest(generic, library, manifest, output, large=False, game_folder=None):
     framework, exports, fixture_id = build_identity(large)
     provenance = json.loads(manifest.read_text(encoding="utf-8"))
     check((provenance.get("fixture"), provenance.get("abiVersion"), provenance.get("host"),
            provenance.get("upstreamRevision")) == (fixture_id, 1, "win32", aot.REVISION), "Unexpected SSD manifest")
     marker = f"Frameworks/{framework}.framework/{framework}".encode()
+    runtime = None
+    if game_folder is not None:
+        check(not large, "Prepared launch requires the short synthetic Guest SSD fixture")
+        runtime = {
+            "kind": "synthetic-guest-ssd",
+            "gameID": "MetalCity.SyntheticXboxGame",
+            "runtimeABI": 1,
+            "entryPoint": "metalcity_guest_ssd_run",
+            "requiredCapabilities": ["embedded-arm64", "bounded-guest-memory", "guest-ssd-file-v1"],
+            "assetFile": "metalcity-ssd-test.bin",
+        }
+        marker = runtime["kind"].encode()
     return ios.package(generic, library, output, executable_name=framework, bundle_suffix="large-stream" if large else "guest-ssd",
-                       required_exports=exports, provenance=provenance, required_app_marker=marker)
+                       required_exports=exports, provenance=provenance, required_app_marker=marker,
+                       game_folder=game_folder, prepared_runtime=runtime)
 
 
 def main():
@@ -403,6 +416,7 @@ def main():
     package = sub.add_parser("package")
     for name in ("generic", "library", "manifest", "output"):
         package.add_argument(name, type=Path)
+    package.add_argument("--game-folder", type=Path, help="Synthetic AppX folder for a prepared launcher IPA")
     differential = sub.add_parser("exercise")
     for name in ("lifted", "native", "provider", "scratch"):
         differential.add_argument(name, type=Path)
@@ -422,7 +436,7 @@ def main():
             file.write(fixture_bytes())
         print(f"{output}: {SIZE} bytes, SHA-256 {aot.digest(output)}")
     else:
-        print(json.dumps(package_guest(args.generic, args.library, args.manifest, args.output, args.large), indent=2))
+        print(json.dumps(package_guest(args.generic, args.library, args.manifest, args.output, args.large, args.game_folder), indent=2))
 
 
 if __name__ == "__main__":

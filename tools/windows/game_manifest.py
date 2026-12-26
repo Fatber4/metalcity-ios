@@ -13,7 +13,7 @@ class ManifestTreeBuilder(ET.TreeBuilder):
         raise ValueError("AppXManifest.xml must not contain a DOCTYPE")
 
 
-def read_game_metadata(folder):
+def read_game_metadata(folder, *, include_identity=False):
     matches = [path for path in folder.iterdir() if path.name.casefold() == "appxmanifest.xml"]
     if len(matches) != 1 or not matches[0].is_file():
         raise ValueError("Expected one AppXManifest.xml file at the game folder root")
@@ -41,5 +41,8 @@ def read_game_metadata(folder):
     for candidate in names:
         name = " ".join(candidate.split())
         if name and not name.lower().startswith("ms-resource:") and len(name) <= 256:
-            return {"name": name, "version": version, "platform": PLATFORM}
+            result = {"name": name, "version": version, "platform": PLATFORM}
+            if include_identity:
+                result["id"] = identity.get("Name", "")
+            return result
     raise ValueError("AppXManifest.xml has no usable literal DisplayName")

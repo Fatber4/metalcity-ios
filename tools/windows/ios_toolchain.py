@@ -27,6 +27,7 @@ FRAMEWORK_APP_PATH = f"{APP}/Frameworks/{FRAMEWORK}"
 EMBEDDED_LIBRARY = f"{FRAMEWORK_APP_PATH}/MetalCityTest"
 FRAMEWORK_PLIST = f"{FRAMEWORK_APP_PATH}/Info.plist"
 GAME_METADATA = f"{APP}/MetalCityGameMetadata.json"
+PREPARATION = f"{APP}/MetalCityPreparation.json"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}/MetalCityTest"
 SYSTEM_LIBRARY = "/usr/lib/libSystem.B.dylib"
 EXPORT = b"_metalcity_test_add"
@@ -306,12 +307,15 @@ def validate_app(archive, entries):
 
 
 def package(generic, library, output, *, executable_name="MetalCityTest", bundle_suffix="toolchain",
-            required_exports=(EXPORT,), provenance=None, required_app_marker=None, game_folder=None):
+            required_exports=(EXPORT,), provenance=None, required_app_marker=None, game_folder=None,
+            prepared_runtime=None):
     if output.resolve() in (generic.resolve(), library.resolve()) or output.exists():
         raise ValueError("Select a new output path. Input files and existing output are preserved")
     if not output.parent.is_dir():
         raise ValueError("Create the output directory before packaging")
-    game = read_game_metadata(game_folder) if game_folder is not None else None
+    game = read_game_metadata(game_folder, include_identity=prepared_runtime is not None) if game_folder is not None else None
+    if prepared_runtime is not None and (game is None or game["id"] != prepared_runtime["gameID"]):
+        raise ValueError("Prepared launch accepts only the project synthetic Xbox fixture identity")
     data = read_library(library)
     framework_path = f"{APP}/Frameworks/{executable_name}.framework"
     embedded_library = f"{framework_path}/{executable_name}"
@@ -334,7 +338,13 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
             "framework": executable_name,
             "sha256": digest,
         }
-        additions[f"{APP}/MetalCityPreparation.json"] = json.dumps(preparation).encode() + b"\n"
+        if prepared_runtime is not None:
+            preparation = {
+                **prepared_runtime, "schemaVersion": 2, "game": game,
+                "modules": [{"name": executable_name, "bundleIdentifier": f"dev.metalcity.ssdprobe.{bundle_suffix}",
+                             "unsignedSHA256": digest}],
+            }
+        additions[PREPARATION] = json.dumps(preparation, ensure_ascii=False).encode("utf-8") + b"\n"
     if provenance is not None:
         if provenance.get("librarySHA256") != digest or provenance.get("libraryBytes") != len(data):
             raise ValueError("AOT manifest does not describe the supplied unsigned framework")
@@ -401,6 +411,7 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
         "output": str(output), "embedded": embedded_library, "replacedExistingLibrary": replaced,
         "librarySHA256": digest, "signingRequired": True, **metadata,
         **({"game": game} if game is not None else {}),
+        **({"preparation": preparation} if prepared_runtime is not None else {}),
     }
 
 
