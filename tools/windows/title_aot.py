@@ -278,6 +278,7 @@ def run(experiment, image, inventory, recompiler, upstream, llvm_bin, sdk_root, 
             raise ValueError("Generated source exceeds the AOT budget")
         experiment.passed("lift", functionCount=count, stubCount=0, generatedBytes=generated)
         link_options = inspection_adapter(scratch, data, current) if inspection_adapter else {}
+        sources.extend(link_options.pop("additional_sources", ()))
         compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root, **link_options)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         experiment.report["error"] = str(error)

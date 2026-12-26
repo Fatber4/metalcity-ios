@@ -2,6 +2,25 @@ import Foundation
 
 enum TitleInspectionDiagnostic {
     private typealias Inspect = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>) -> Int32
+    private typealias InspectPair = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>) -> Int32
+
+    private struct Dependency: Decodable {
+        let imageBytes: UInt64
+        let relocationCount, importCount, importsSupported, functionCount, codeExportCount: UInt32
+
+        var isValid: Bool {
+            (1...8_388_608).contains(imageBytes) && importsSupported <= importCount
+        }
+
+        func matches(_ report: MetalCityTitleInspection) -> Bool {
+            report.registered == 1 && report.imageBytes == imageBytes &&
+                report.relocations == relocationCount && report.imports == importCount &&
+                report.functions == functionCount && report.exportsMapped == codeExportCount &&
+                report.supported == importsSupported && report.bound == importsSupported &&
+                report.unresolved == importCount - importsSupported && report.invalidBindings == 0 &&
+                report.liveAllocations == 0 && report.liveHandles == 0
+        }
+    }
 
     private struct Manifest: Decodable {
         let schemaVersion, abiVersion: UInt32
@@ -12,6 +31,7 @@ enum TitleInspectionDiagnostic {
         let importsSupported: UInt32?
         let importStatuses: [String: UInt32]
         let bindingStatuses: [String: UInt32]?
+        let dependency: Dependency?
     }
 
     private enum ManifestError: Error { case invalid }
@@ -39,19 +59,32 @@ enum TitleInspectionDiagnostic {
                           value.importStatuses.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(value.importCount),
                           value.bindingStatuses.map({ counts in
                               counts.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(value.importCount)
-                          }) ?? true
+                          }) ?? true,
+                          value.dependency.map({ value.abiVersion == 2 && $0.isValid }) ?? true
                     else { throw ManifestError.invalid }
                     manifest = value
                     log.append("Inspection manifest ABI \(value.abiVersion) PASS")
                 }
             ) { handle, log in
                 guard let manifest else { return }
-                let symbol = manifest.abiVersion == 2 ? "metalcity_verify_title_imports_v2" : "metalcity_inspect_title"
+                let symbol: String
+                if manifest.dependency != nil {
+                    symbol = "metalcity_verify_title_dependency_v1"
+                } else {
+                    symbol = manifest.abiVersion == 2 ? "metalcity_verify_title_imports_v2" : "metalcity_inspect_title"
+                }
                 guard let entry = EmbeddedARM64Library.symbol(symbol, in: handle, lines: &log) else { return }
-                let inspect = unsafeBitCast(entry, to: Inspect.self)
                 var report = MetalCityTitleInspection()
+                var dependencyReport = MetalCityTitleInspection()
                 let before = MemorySnapshot.current()
-                let status = manifest.identity.withCString { inspect($0, &report) }
+                let status = manifest.identity.withCString { identity in
+                    if manifest.dependency != nil {
+                        let inspect = unsafeBitCast(entry, to: InspectPair.self)
+                        return inspect(identity, &report, &dependencyReport)
+                    }
+                    let inspect = unsafeBitCast(entry, to: Inspect.self)
+                    return inspect(identity, &report)
+                }
                 let after = MemorySnapshot.current()
                 log.append("Inspection status \(status)")
                 log.append("Image registration \(report.registered)/1, \(report.imageBytes)/\(manifest.imageBytes) backing bytes, \(report.registrationNs) ns")
@@ -74,6 +107,11 @@ enum TitleInspectionDiagnostic {
                     log.append("Import classification \(category) \(count)")
                 }
                 log.append("Function mapping \(report.functions)/\(manifest.functionCount), code exports \(report.exportsMapped)/\(manifest.codeExportCount), \(report.mappingNs) ns")
+                if let dependency = manifest.dependency {
+                    let valid = status == 0 && dependency.matches(dependencyReport)
+                    log.append("Dependency verification \(valid ? "PASS" : "FAIL"): image \(dependencyReport.registered)/1, DIR64 \(dependencyReport.relocations)/\(dependency.relocationCount), functions \(dependencyReport.functions)/\(dependency.functionCount), exports \(dependencyReport.exportsMapped)/\(dependency.codeExportCount)")
+                    log.append("Dependency imports: inspected \(dependencyReport.imports)/\(dependency.importCount), supported \(dependencyReport.supported), bound \(dependencyReport.bound), unresolved \(dependencyReport.unresolved), invalid \(dependencyReport.invalidBindings), \(dependencyReport.bindingNs) ns")
+                }
                 log.append("Initialization disabled. TLS directory \(manifest.tls), exception metadata \(manifest.exceptionBytes) bytes")
                 log.append("Cleanup \(report.liveAllocations) live runtime allocations, \(report.liveHandles) live guest handles")
                 let footprint = [before.footprintBytes, after.footprintBytes].compactMap { $0 }.max()

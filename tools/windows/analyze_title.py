@@ -23,7 +23,7 @@ class PE:
         header = self.unpack("<I", 0x3c)[0]
         if self.read(header, 4) != b"PE\0\0":
             raise ValueError("Missing PE signature")
-        self.machine, count, _, _, _, opt_size, _ = self.unpack("<HHIIIHH", header + 4)
+        self.machine, count, _, _, _, opt_size, self.characteristics = self.unpack("<HHIIIHH", header + 4)
         opt = header + 24
         magic = self.unpack("<H", opt)[0]
         if magic != 0x20b or opt_size < 112 or count > 96:

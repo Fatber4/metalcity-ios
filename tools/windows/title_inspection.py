@@ -7,6 +7,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import time
@@ -15,10 +16,12 @@ import aot_fixture as aot
 import ios_toolchain as ios
 from analyze_title import PE
 import title_aot
+from title_import_resolver import ImportResolver
 
 FRAMEWORK = "MetalCityTitleInspection"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
 EXPORTS = (b"_metalcity_verify_title_imports_v2",)
+MULTI_EXPORT = b"_metalcity_verify_title_dependency_v1"
 
 MS_API = "https://learn.microsoft.com/en-us/windows/win32/api/"
 POSIX = "crates/baremetal-hle/src/host_posix"
@@ -163,7 +166,7 @@ def image_plan(data, inventory, bindings):
     return pe.base, image, sections, sorted(fixups.items()), slots
 
 
-def prepare(pe_path, previous, output, upstream, llvm):
+def previous_build(previous):
     prior = json.loads((previous / "report.json").read_text(encoding="utf-8"))
     if prior["schemaVersion"] != 1 or prior["upstreamRevision"] != aot.REVISION or any(
         prior["stages"][stage]["status"] != "passed" for stage in title_aot.STAGES
@@ -171,6 +174,79 @@ def prepare(pe_path, previous, output, upstream, llvm):
         raise ValueError("Expected a complete local AOT report from the pinned compiler")
     original_arm = ios.read_library(previous / "analysis.dylib")
     ios.inspect_macho(original_arm, expected_install_name=title_aot.INSTALL_NAME, required_exports=(b"_rt_unit",))
+    return prior, sha256(original_arm).hexdigest()
+
+
+def plan_metadata(data, current, prior, functions):
+    bindings = prior["imports"]
+    preferred, image, sections, fixups, slots = image_plan(data, current, bindings)
+    if current["relocations"] != prior["selected"]["relocations"] or len(slots) != prior["selected"]["importSlots"]:
+        raise ValueError("Relocation or import count differs from the prior report")
+    exports = sorted({row["rva"] for row in current["exports"] if not row["forwarded"] and
+                      any(start <= row["rva"] < start + size and flags & 0x20000000
+                          for start, size, flags in sections)})
+    if not set(exports).issubset(functions):
+        raise ValueError("An executable export has no lifted function")
+    return preferred, image, sections, fixups, slots, exports
+
+
+def image_header(label, plan, functions, bindings, targets):
+    preferred, image, sections, fixups, slots, exports = plan
+
+    def array(ctype, name, rows):
+        return f"static const {ctype} {label}_{name}[] = {{ {', '.join(rows) or '0'} }};\n"
+
+    kinds = ["TITLE_IMPORT_" + (binding[0] if binding else "UNSUPPORTED") for binding in bindings]
+    return (
+        f"extern const RtUnit {label}_rt_unit;\n"
+        f"static const u8 {label}_bytes[{len(image)}] = {{\n" +
+        ",\n".join(f"[{i}]={byte}" for i, byte in enumerate(image) if byte) + "\n};\n" +
+        array("TitleSection", "sections", ["{" + ",".join(map(str, row)) + "}" for row in sections]) +
+        array("TitleFixup", "fixups", [f"{{{slot},{target}}}" for slot, target in fixups]) +
+        array("TitleImport", "imports", [f"{{{slot},{kind},{target}}}"
+                                       for slot, kind, target in zip(slots, kinds, targets)]) +
+        array("u32", "functions", list(map(str, functions))) +
+        array("u32", "exports", list(map(str, exports))) +
+        f"static const TitleImage {label}_image = {{\n"
+        f"    &{label}_rt_unit, {label}_bytes, sizeof {label}_bytes, {preferred}ull,\n"
+        f"    {label}_sections, {len(sections)}, {label}_fixups, {len(fixups)},\n"
+        f"    {label}_imports, {len(slots)}, {label}_functions, {len(functions)}, "
+        f"{label}_exports, {len(exports)}\n}};\n"
+    )
+
+
+def lift_dependency(experiment, scratch, compiler, pe_path, previous, prior):
+    data, meta = title_aot.check_input(pe_path, {"sha256": prior["inputSHA256"]})
+    folder = scratch / "dependency"
+    folder.mkdir()
+    pe_copy = folder / "input.pe"
+    pe_copy.write_bytes(data)
+    functions_log = experiment.command("lift", "dependency-funcs", [compiler, "funcs", pe_copy])
+    functions = functions_log.read_text(encoding="utf-8").splitlines()
+    if functions != (previous / "funcs.log").read_text(encoding="utf-8").splitlines() or not (
+        0 < len(functions) <= title_aot.MAX_FUNCTIONS and all(re.fullmatch(r"0x[0-9a-f]+", f) for f in functions)
+    ):
+        raise ValueError("Dependency function discovery differs from its prior report")
+    log = experiment.command("lift", "dependency-lift", [compiler, "lift-split", pe_copy, folder, "64"])
+    units = sorted(folder.glob("tu_*.c"))
+    match = re.search(r"(\d+) functions, (\d+) lifted, (\d+) stubbed, (\d+) units", log.read_text(encoding="utf-8"))
+    if not match or tuple(map(int, match.groups())) != (len(functions), len(functions), 0, len(units)) or not units:
+        raise ValueError("Dependency does not have a complete stub-free lift")
+    names = ["IMG", "rt_table", "rt_table_n", "rt_unit", "rt_image_id", *(f"f_{f[2:]}" for f in functions)]
+    prefix = "".join(f"#define {name} dependency_{name}\n" for name in names)
+    generated = [*units, folder / "table.c", folder / "rt_unit.c"]
+    if sum(path.stat().st_size for path in generated) > title_aot.MAX_GENERATED:
+        raise ValueError("Dependency generated source exceeds the AOT budget")
+    sources = []
+    for path in generated:
+        output = scratch / f"dependency_{path.name}"
+        output.write_bytes(prefix.encode("ascii") + path.read_bytes())
+        sources.append(output)
+    return data, meta, [int(f, 16) for f in functions], sources
+
+
+def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
+    prior, original_digest = previous_build(previous)
     bindings = prior["imports"]
     _, meta = title_aot.check_input(pe_path, {"sha256": prior["inputSHA256"]})
     if meta["tls"] != prior["selected"]["tls"] or meta["exceptionDirectoryBytes"] != prior["selected"]["exceptionBytes"]:
@@ -186,25 +262,58 @@ def prepare(pe_path, previous, output, upstream, llvm):
         raise ValueError("Compiler binary differs from the AOT report. Regenerate the local AOT report with this compiler.")
     experiment.deadline = time.monotonic() + 120
     manifest = dict(schemaVersion=1, abiVersion=2, upstreamRevision=aot.REVISION, peSHA256=prior["inputSHA256"],
-                    priorArmSHA256=sha256(original_arm).hexdigest(), compilerSHA256=compiler_hash,
+                    priorArmSHA256=original_digest, compilerSHA256=compiler_hash,
                     initializationEnabled=False, importsBound=0, tls=meta["tls"],
                     exceptionBytes=meta["exceptionDirectoryBytes"])
 
     def adapt(scratch, data, current):
-        preferred, image, sections, fixups, slots = image_plan(data, current, bindings)
-        counts = {str(kind): count for kind, count in current["relocations"].items()}
-        if counts != prior["selected"]["relocations"] or len(slots) != prior["selected"]["importSlots"]:
-            raise ValueError("Relocation or import count differs from the prior report")
         function_list = (output / "funcs.log").read_text(encoding="utf-8").splitlines()
         if function_list != (previous / "funcs.log").read_text(encoding="utf-8").splitlines():
             raise ValueError("Function discovery differs from the original AOT run")
         functions = [int(value, 16) for value in function_list]
-        exports = sorted({row["rva"] for row in current["exports"] if not row["forwarded"] and
-                          any(start <= row["rva"] < start + size and flags & 0x20000000
-                              for start, size, flags in sections)})
+        plan = plan_metadata(data, current, prior, functions)
+        preferred, image, sections, fixups, slots, exports = plan
         planned = [binding_for(row) for row in bindings]
-        supported = sum(binding is not None for binding in planned)
         audit = [audit_import(row) for row in bindings]
+        targets = [0] * len(bindings)
+        sources = []
+        dependency_header = ""
+        dependency_audit = None
+        if dependency:
+            dep_pe, dep_previous = dependency
+            dep_prior, _ = previous_build(dep_previous)
+            if dep_prior["compilerSHA256"] != compiler_hash or dep_prior["inputSHA256"] == prior["inputSHA256"]:
+                raise ValueError("Dependency must be a distinct PE lifted by the same pinned compiler")
+            dep_data, dep_meta, dep_functions, sources = lift_dependency(
+                experiment, scratch, compiler, dep_pe, dep_previous, dep_prior)
+            if not PE(BytesIO(dep_data), len(dep_data)).characteristics & 0x2000 or (dep_prior["selected"].get("path") and
+               dep_pe.name.lower() != Path(dep_prior["selected"]["path"]).name.lower()):
+                raise ValueError("A matching DLL is required for the dependency")
+            if (scratch / "rt.h").read_bytes() != (scratch / "dependency/rt.h").read_bytes():
+                raise ValueError("Dependency uses a different runtime ABI")
+            dep_plan = plan_metadata(dep_data, dep_meta, dep_prior, dep_functions)
+            dep_bindings = dep_prior["imports"]
+            dep_providers = [binding_for(row) for row in dep_bindings]
+            dependency_audit = [audit_import(row) for row in dep_bindings]
+            resolver = ImportResolver([dict(dep_meta, path=dep_pe.name)])
+            for index, row in enumerate(bindings):
+                if planned[index] or row["module"].lower() != dep_pe.name.lower():
+                    continue
+                resolved = resolver.resolve(row["module"], row["function"])
+                if (resolved["status"] == "local export candidate" and len(resolved["chain"]) == 1 and
+                   resolved["rva"] in dep_plan[-1]):
+                    targets[index] = resolved["rva"]
+                    audit[index].update(bindingStatus="lifted dependency export", importKind="function",
+                                        callingConvention="Win64 guest-to-guest", provider=resolved["target"],
+                                        providerRVA=resolved["rva"], remainingBlocker=None)
+            manifest["dependency"] = dict(peSHA256=dep_prior["inputSHA256"], imageBytes=len(dep_plan[1]),
+                                          relocationCount=len(dep_plan[3]), importCount=len(dep_plan[4]),
+                                          importsSupported=sum(item is not None for item in dep_providers),
+                                          functionCount=len(dep_functions), codeExportCount=len(dep_plan[-1]),
+                                          liftedSourceSHA256={path.name: aot.digest(path) for path in sources})
+            dependency_header = image_header("dependency", dep_plan, dep_functions, dep_providers,
+                                             [0] * len(dep_bindings))
+        supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
         manifest["importsSupported"] = supported
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
                         functionCount=len(functions), codeExportCount=len(exports),
@@ -233,44 +342,33 @@ def prepare(pe_path, previous, output, upstream, llvm):
                 "bindingFailures": None,
             },
             "imports": audit,
+            "dependencyImports": dependency_audit,
             "sections": current["sections"], "exports": current["exports"],
             "preferredBase": preferred, "referenceBase": reference_base,
             "relocations": [dict(slotRVA=slot, original=preferred + target, referenceRelocated=reference_base + target)
                             for slot, target in fixups],
         }, indent=2), encoding="utf-8")
 
-        def table(ctype, name, count_name, rows):
-            return (f"static const {ctype} title_{name}[] = {{ {', '.join(rows) or '0'} }};\n"
-                    f"static const unsigned title_{count_name}_count = {len(rows)};\n")
-
-        header = (
-            f'static const char title_identity[] = "{identity}";\n'
-            f"static const u64 title_preferred = {preferred}ull;\n"
-            "typedef struct { u32 rva, size, flags; } TitleSection;\n"
-            "typedef struct { u32 slot, target; } TitleFixup;\n"
-            f"static const u8 title_image[{len(image)}] = {{\n" +
-            ",\n".join(f"[{i}]={byte}" for i, byte in enumerate(image) if byte) + "\n};\n"
-        )
-        header += table("TitleSection", "sections", "section", ["{" + ",".join(map(str, row)) + "}" for row in sections])
-        header += table("TitleFixup", "fixups", "fixup", [f"{{{slot},{target}}}" for slot, target in fixups])
-        header += table("u32", "import_slots", "import", list(map(str, slots)))
-        kinds = ["TITLE_IMPORT_" + (binding[0] if binding else "UNSUPPORTED") for binding in planned]
-        header += "#define TITLE_IMPORT_KINDS {" + (", ".join(kinds) or "TITLE_IMPORT_UNSUPPORTED") + "}\n"
-        header += table("u32", "functions", "function", list(map(str, functions)))
-        header += table("u32", "exports", "export", list(map(str, exports)))
+        header = f'static const char title_identity[] = "{identity}";\n'
+        header += image_header("primary", plan, functions, planned, targets)
+        header += f"#define TITLE_HAS_DEPENDENCY {int(bool(dependency))}\n" + dependency_header
+        # Upstream emits primary names unprefixed.
+        header = "#define primary_rt_unit rt_unit\n" + header
         (scratch / "title_image.h").write_text(header, encoding="utf-8")
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleInspectionABI.h", scratch / "TitleInspectionABI.h")
         shutil.copyfile(ios.FIXTURES / "title_system_imports.h", scratch / "title_system_imports.h")
         with (scratch / "rt_host.c").open("ab") as stream:
             stream.write(b"\n" + (ios.FIXTURES / "title_inspection.c").read_bytes())
-        return dict(install_name=INSTALL_NAME, exports=EXPORTS,
+        return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT,) if dependency else EXPORTS,
+                    additional_sources=sources,
                     extra_host_symbols=("_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp"))
 
     if not title_aot.run(experiment, pe_path, dict(path=pe_path.name, sha256=prior["inputSHA256"]),
                          compiler, upstream, llvm, None, inspection_adapter=adapt):
         raise ValueError(experiment.report["error"])
     library = ios.read_library(output / "analysis.dylib")
-    ios.inspect_macho(library, expected_install_name=INSTALL_NAME, required_exports=EXPORTS, forbid_initializers=True)
+    exports = EXPORTS + (MULTI_EXPORT,) if dependency else EXPORTS
+    ios.inspect_macho(library, expected_install_name=INSTALL_NAME, required_exports=exports, forbid_initializers=True)
     manifest.update(librarySHA256=sha256(library).hexdigest(), libraryBytes=len(library))
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -284,10 +382,11 @@ def package(generic, build, output):
     library = build / "analysis.dylib"
     if aot.digest(library) != manifest.get("librarySHA256"):
         raise ValueError("Unsigned framework digest differs from its manifest")
+    exports = EXPORTS + (MULTI_EXPORT,) if "dependency" in manifest else EXPORTS
     ios.inspect_macho(ios.read_library(library), expected_install_name=INSTALL_NAME,
-                      required_exports=EXPORTS, forbid_initializers=True)
+                      required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
-                       required_exports=EXPORTS, provenance=manifest,
+                       required_exports=exports, provenance=manifest,
                        required_app_marker=EXPORTS[0][1:])
 
 
@@ -299,13 +398,15 @@ def main():
         builder.add_argument(name, type=Path)
     builder.add_argument("--upstream", type=Path, default=aot.UPSTREAM)
     builder.add_argument("--llvm-bin", type=Path, default=os.environ.get("METALCITY_LLVM_BIN"))
+    builder.add_argument("--dependency", nargs=2, type=Path, metavar=("DLL", "PRIOR_AOT_DIRECTORY"))
     packager = sub.add_parser("package")
     for name in ("generic", "build", "output"):
         packager.add_argument(name, type=Path)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
-            prepare(args.pe.resolve(), args.previous.resolve(), args.output.resolve(), args.upstream.resolve(), args.llvm_bin)
+            prepare(args.pe.resolve(), args.previous.resolve(), args.output.resolve(), args.upstream.resolve(),
+                    args.llvm_bin, tuple(path.resolve() for path in args.dependency) if args.dependency else None)
         else:
             print(json.dumps(package(args.generic, args.build, args.output.resolve()), indent=2))
     except (OSError, ValueError, KeyError, TypeError, struct.error) as error:

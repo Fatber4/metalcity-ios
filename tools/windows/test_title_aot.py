@@ -255,6 +255,33 @@ class PinnedToolchainTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "PE changed"):
                 title_inspection.prepare(engine, prior, parent / "mismatched", upstream, llvm)
 
+            engine_prior = parent / "engine-prior"
+            engine_prior.mkdir()
+            engine_module = inspect_module(engine, engine.name)
+            engine_digest = aot.digest(engine)
+            engine_experiment = Experiment(engine_prior, 60)
+            engine_experiment.report.update(
+                inputSHA256=engine_digest, compilerSHA256=aot.digest(compiler),
+                selected=dict(path=engine.name, relocations=engine_module["relocations"], importSlots=0),
+                imports=[],
+            )
+            self.assertTrue(run(engine_experiment, engine, dict(path=engine.name, sha256=engine_digest),
+                                compiler, upstream, llvm, None), engine_experiment.report)
+            joint = parent / "paired"
+            title_inspection.prepare(game, prior, joint, upstream, llvm, (engine, engine_prior))
+            paired = json.loads((joint / "manifest.json").read_text())
+            self.assertEqual(paired["importsSupported"], 1)
+            self.assertEqual(paired["dependency"]["functionCount"], 1)
+            self.assertEqual(paired["dependency"]["peSHA256"], engine_digest)
+            audit = json.loads((joint / "private-inspection.json").read_text())
+            self.assertEqual(audit["imports"][0]["bindingStatus"], "lifted dependency export")
+            self.assertEqual(audit["imports"][0]["providerRVA"], engine_module["exports"][0]["rva"])
+            ios.inspect_macho(
+                (joint / "analysis.dylib").read_bytes(),
+                required_exports=title_inspection.EXPORTS + (title_inspection.MULTI_EXPORT,),
+                expected_install_name=title_inspection.INSTALL_NAME, forbid_initializers=True,
+            )
+
     def test_lifts_synthetic_fixture_and_rejects_unsupported_instruction(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"])
         target = Path(os.environ["CARGO_TARGET_DIR"])

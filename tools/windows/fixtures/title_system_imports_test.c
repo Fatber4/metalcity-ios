@@ -14,7 +14,9 @@ static u64 title_monotonic_ns(void) { return test_counter; }
 static u64 title_realtime_ns(void) { return test_realtime; }
 static u32 title_process_id(void) { return test_pid; }
 
-static int in_section(u64 rva, u32 width, u32 required, u32 forbidden) {
+static int title_guest_range(u64 address, u32 width, u32 required, u32 forbidden) {
+    if (!*rt_unit.img || address < (u64)*rt_unit.img) return 0;
+    u64 rva = address - (u64)*rt_unit.img;
     /* [0,32) is writable, [32,64) is executable, [64,96) is read-only. */
     if (rva >= sizeof title_image || width > 32 - rva % 32) return 0;
     u32 flags = rva < 32 ? 0xc0000000 : rva < 64 ? 0x60000000 : 0x40000000;

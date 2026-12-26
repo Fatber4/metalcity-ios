@@ -82,6 +82,14 @@ The pinned BareMetalVI-iOS HLE at `e704259a1e9da89fb20d0daf8e182c8268bab8b3` sup
 
 The local real DLL build classified all 22 slots. The manifest plans four bindings and leaves 18 unresolved. The unresolved slots need a guest module registry and last-error state, guest heap and CRT lifecycle, thread identity, a compatible interlocked-list layout, RTTI ownership, or Win64 exception and unwind support. The exact slot data and blockers stay in the local private report.
 
+### Two-image recompilation
+
+The optional second image uses the same pinned `lift-split` compiler as the primary. Windows checks both input hashes against their prior AOT reports and confirms both function inventories. It namespaces the dependency's generated symbols and links both units into one signed-framework payload with a single `RT_MULTI` host. The two backing images are registered separately. Same-module host adapters still use import tokens. A verified dependency export uses its guest address, following `baremetal_loader::native::dll::WithTitleDlls` and the target lookup in `rt_host.c`. Forwarded or missing exports remain unresolved.
+
+The paired private build plans six primary bindings and three dependency bindings. The Windows synthetic test covers matching the provider export, generating separate units and validating the ARM64 framework. Device verification must check both images, including their separate unresolved counts and cleanup. The probe never calls DLL entry points, TLS callbacks or guest exports.
+
+Use the existing `prepare` command with two more arguments after `--dependency`. Supply the second DLL and its prior local AOT report directory. Use a fresh output directory. Package as usual. The existing ABI 2 app can test the primary counts from the paired framework. The app built from this branch also logs dependency registration, relocation, function and export mapping, binding and unresolved imports.
+
 After the feature is published, manually dispatch **Windows iOS Toolchain Support** on the feature branch with default inputs. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. Save it as `build/MetalCity-generic-unsigned.ipa`. Use the same compiler cache as the prior AOT run and an x64 Visual Studio Developer PowerShell.
 
 ```powershell
