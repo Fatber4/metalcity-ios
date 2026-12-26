@@ -60,6 +60,8 @@ That result applies to the reported ABI 1 build from the controlled-loading mile
 
 ## Typed import verification
 
+**DEVICE VERIFIED** for the ABI 2 diagnostic at `f8ad3f1`. Two runs loaded the framework, registered one image, verified 17/17 relocations and inspected 22/22 imports. Both bound 1/22 imports with zero invalid bindings, mapped 60/60 functions and 5/5 code exports, and reported zero live allocations or handles. Initialization was blocked. The runs took 29.197 ms and 4.516 ms, with 3.27 GB sampled headroom. The log verifies binding and registry checks. The copy handler has yet to be verified through guest dispatch.
+
 ABI 2 uses the pinned BareMetalVI-iOS RT_MULTI registry in `rt_host.c`. Lifted indirect imports read an IAT value and call `rt_dispatch`. The diagnostic uses `rt_import_bind` to obtain a dispatch token, checks the token against `rt_import_name` and the registry entry, then drops the registry entries and disposable image at teardown. The IAT holds a token rather than an ARM64 callback address.
 
 The first adapter implements the named Windows CRT memory-copy signature for nonoverlapping ranges within the registered image. Its Win64 inputs are RCX, RDX and R8, and it returns the destination in RAX. The destination must be writable and nonexecutable, and the source must be readable. Out-of-policy ranges return zero. Guest stacks and heaps need separate validation before execution. [Microsoft CRT reference](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memcpy-wmemcpy) · [Win64 calling convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention) · [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)

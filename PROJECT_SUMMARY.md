@@ -69,7 +69,7 @@ The bounded Windows experiment lifted 60 discovered functions with the pinned Ba
 
 ## Launcher and diagnostics
 
-The pinned synthetic RT_MULTI diagnostic passed repeated iPhone sessions with native-matching results and zero reported live allocations or handles. The iPhone 17 verified registration, 17 relocations, 22 inspected imports and 60 function mappings for one locally prepared DLL. The follow-up diagnostic prepares one typed import and reports the remaining unresolved slots. [Controlled title inspection](docs/REAL_TITLE_COMPATIBILITY.md#controlled-title-inspection)
+The pinned synthetic RT_MULTI diagnostic passed repeated iPhone sessions with native-matching results and zero reported live allocations or handles. The iPhone 17 verified registration, 17 relocations, 22 inspected imports and 60 function mappings for one locally prepared DLL. ABI 2 bound one import in two device runs, with 21 unresolved and zero live allocations or handles. [Typed import verification](docs/REAL_TITLE_COMPATIBILITY.md#typed-import-verification)
 
 The upstream runtime diagnostic links two synthetic PE lifts with the pinned BareMetalVI-iOS RT_MULTI host. Windows checked the native reference and the ARM64 framework structure. The signed iPhone test will compare the lifted outputs and report registration, relocation, dispatch, context and cleanup results. [Runtime acceptance procedure](docs/BAREMETALVI_AOT.md#upstream-runtime-diagnostic)
 
