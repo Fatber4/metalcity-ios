@@ -37,13 +37,46 @@ enum TitleInspectionDiagnostic {
         let bindingStatuses: [String: UInt32]?
         let dependency: Dependency?
         let pairDetailsVersion, crossBindings: UInt32?
+        let initializationPlan: InitializationPlan?
+    }
+
+    private struct InitializationPlan: Decodable {
+        struct Module: Decodable {
+            let entryPointPresent, entryPointLifted, tls, delayImportsPresent: Bool
+            let exceptionBytes: UInt32
+        }
+
+        let order: [String]
+        let cycle: Bool
+        let modules: [String: Module]
+
+        var isValid: Bool {
+            let roles: Set<String> = ["primary", "dependency"]
+            return Set(modules.keys) == roles &&
+                (cycle ? order.isEmpty : order.count == roles.count && Set(order) == roles) &&
+                modules.values.allSatisfy { !$0.entryPointLifted || $0.entryPointPresent }
+        }
+
+        func appendReadiness(to log: inout [String]) {
+            log.append(cycle ? "Load order blocked by a dependency cycle" : "Planned attach order \(order.joined(separator: " → "))")
+            for role in ["primary", "dependency"] {
+                guard let module = modules[role] else { continue }
+                let entry = module.entryPointPresent ? (module.entryPointLifted ? "lifted" : "missing from lift") : "absent"
+                log.append("\(role) PE entry \(entry), TLS directory \(module.tls), delay imports \(module.delayImportsPresent), exception metadata \(module.exceptionBytes) bytes")
+                if module.tls { log.append("\(role) requires a verified TLS setup and callback path") }
+                if module.delayImportsPresent { log.append("\(role) requires delay-import support") }
+                if module.exceptionBytes > 0 { log.append("\(role) guest exception and unwind execution unverified") }
+                log.append("\(role) initializer NOT RUN")
+            }
+        }
     }
 
     private enum ManifestError: Error { case invalid }
 
-    static func run() -> [String] {
+    static func run(checkInitialization: Bool = false) -> [String] {
         EmbeddedARM64Library.measure { lines in
             lines.append("MetalCity runtime binding report v1")
+            if checkInitialization { lines.append("MetalCity DLL initialization readiness v1") }
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
             lines.append("App build \(version) (\(build))")
@@ -75,6 +108,18 @@ enum TitleInspectionDiagnostic {
                                   value.crossBindings.map { $0 <= (value.importsSupported ?? 0) } == true
                           }) ?? true
                     else { throw ManifestError.invalid }
+                    if checkInitialization {
+                        guard value.pairDetailsVersion == 2, let dependency = value.dependency,
+                              let plan = value.initializationPlan, plan.isValid,
+                              plan.modules["primary"]?.tls == value.tls,
+                              plan.modules["primary"]?.exceptionBytes == value.exceptionBytes,
+                              plan.modules["dependency"]?.tls == dependency.tls,
+                              plan.modules["dependency"]?.exceptionBytes == dependency.exceptionBytes
+                        else {
+                            log.append("Initialization readiness requires a freshly prepared paired framework")
+                            throw ManifestError.invalid
+                        }
+                    }
                     manifest = value
                     log.append("Inspection manifest ABI \(value.abiVersion) PASS")
                     log.append("Diagnostic build identity \(value.identity)")
@@ -164,6 +209,13 @@ enum TitleInspectionDiagnostic {
                         log.append("Cross-module binding \(crossOK ? "PASS" : "FAIL"): primary \(details.primaryCrossBindings)/\(manifest.crossBindings ?? 0), dependency \(details.dependencyCrossBindings)/\(dependency.crossBindings ?? 0)")
                     }
                     log.append("Combined initialization readiness: blocked")
+                    if checkInitialization, let plan = manifest.initializationPlan {
+                        plan.appendReadiness(to: &log)
+                        if !cleanupOK || invalid != 0 { log.append("Binding or cleanup verification failed") }
+                        if unresolved != 0 { log.append("Unresolved imports block attach: \(unresolved)") }
+                        log.append("Guest stack, CRT lifecycle and failure recovery are unverified for attach")
+                        log.append("Pinned runtime has no verified cooperative execution bound")
+                    }
                 }
                 let footprint = [before.footprintBytes, after.footprintBytes].compactMap { $0 }.max()
                 let headroom = min(before.availableBytes, after.availableBytes)

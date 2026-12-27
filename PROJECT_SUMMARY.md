@@ -67,7 +67,7 @@ Local main includes the verified launcher, AOT fixtures, on-device shader compil
 
 The 0.4.9 paired DLL diagnostic passed twice on iPhone 17 with 8/22 primary and 7/41 dependency bindings, 209/209 combined relocations and zero live allocations or handles. Two cross-module targets passed. Guest initialization and commercial title execution remain pending. [Method and measurements](docs/REAL_TITLE_COMPATIBILITY.md#dependency-and-crt-verification)
 
-The iPhone 17 verified 34/63 paired import bindings twice. The latest local plan adapts more upstream loader, FLS, critical-section and CRT behavior, bringing the planned total to 45/63 with 18 distinct imports remaining. [Final system import integration](docs/REAL_TITLE_COMPATIBILITY.md#final-system-import-integration)
+The iPhone 17 verified 45/63 paired import bindings twice. The initialization preflight reports the planned attach order and remaining runtime prerequisites. The 18 unresolved slots and lack of a verified execution bound block real initializer calls. [DLL initialization readiness](docs/REAL_TITLE_COMPATIBILITY.md#dll-initialization-readiness)
 
 ## Launcher and diagnostics
 

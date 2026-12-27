@@ -291,15 +291,11 @@ struct DiagnosticsView: View {
                     }
                     .disabled(isRunningCPUFramework)
                     Button("Verify runtime bindings") {
-                        isRunningAOTMultiModule = true
-                        Task {
-                            let report = await Task.detached(priority: .userInitiated) {
-                                TitleInspectionDiagnostic.run()
-                            }.value
-                            aotMultiModuleReport = report.joined(separator: "\n")
-                            for line in report { log("Title inspection \(line)") }
-                            isRunningAOTMultiModule = false
-                        }
+                        runTitleInspection(checkInitialization: false)
+                    }
+                    .disabled(isRunningCPUFramework)
+                    Button("Check DLL initialization readiness") {
+                        runTitleInspection(checkInitialization: true)
                     }
                     .disabled(isRunningCPUFramework)
                     Button(isRunningSystemAPI ? "Running…" : "Run system API bridge test") {
@@ -483,6 +479,18 @@ struct DiagnosticsView: View {
             Button("OK", role: .cancel) { errorText = nil }
         } message: {
             Text(errorText ?? "Unknown error")
+        }
+    }
+
+    private func runTitleInspection(checkInitialization: Bool) {
+        isRunningAOTMultiModule = true
+        Task {
+            let report = await Task.detached(priority: .userInitiated) {
+                TitleInspectionDiagnostic.run(checkInitialization: checkInitialization)
+            }.value
+            aotMultiModuleReport = report.joined(separator: "\n")
+            for line in report { log("Title inspection \(line)") }
+            isRunningAOTMultiModule = false
         }
     }
 

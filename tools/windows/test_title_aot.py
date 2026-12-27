@@ -30,6 +30,23 @@ def module(path, code=4096, image=32768, tls=False):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_initialization_plan_uses_lifted_entry_and_dependency_order(self):
+        primary = dict(selected=dict(path="primary.dll", entryRVA="0x1000", tls=False,
+                                     exceptionBytes=12, delayImportsPresent=False),
+                       imports=[dict(module="DEP.DLL")])
+        dependency = dict(selected=dict(path="dep.dll", entryRVA="0x2000", tls=True,
+                                        exceptionBytes=0, delayImportsPresent=True), imports=[])
+        plan = title_inspection.initialization_plan((primary, [0x1000]), (dependency, []))
+        self.assertEqual(plan["order"], ["dependency", "primary"])
+        self.assertTrue(plan["modules"]["primary"]["entryPointLifted"])
+        self.assertFalse(plan["modules"]["dependency"]["entryPointLifted"])
+        self.assertTrue(plan["modules"]["dependency"]["tls"])
+        self.assertTrue(plan["modules"]["dependency"]["delayImportsPresent"])
+        dependency["imports"] = [dict(module="primary.dll")]
+        cycle = title_inspection.initialization_plan((primary, [0x1000]), (dependency, [0x2000]))
+        self.assertTrue(cycle["cycle"])
+        self.assertEqual(cycle["order"], [])
+
     def test_inventory_deduplicates_names_within_exact_contract(self):
         symbol = "GetCurrentThreadId"
         contract = "api-ms-win-core-processthreads-l1-1-0.dll"
@@ -403,6 +420,9 @@ class PinnedToolchainTests(unittest.TestCase):
             self.assertEqual((paired["pairDetailsVersion"], paired["crossBindings"],
                               paired["dependency"]["crossBindings"]), (2, 1, 0))
             audit = json.loads((joint / "private-inspection.json").read_text())
+            self.assertEqual(paired["initializationPlan"]["order"], ["dependency", "primary"])
+            self.assertNotIn("entryRVA", paired["initializationPlan"]["modules"]["primary"])
+            self.assertIn("entryRVA", audit["initializationPlan"]["modules"]["primary"])
             self.assertEqual(audit["imports"][0]["bindingStatus"], "lifted dependency export")
             self.assertEqual(audit["imports"][0]["providerRVA"], engine_module["exports"][0]["rva"])
             ios.inspect_macho(
@@ -411,7 +431,7 @@ class PinnedToolchainTests(unittest.TestCase):
                                                               title_inspection.PAIR_DETAILS_EXPORT),
                 expected_install_name=title_inspection.INSTALL_NAME, forbid_initializers=True,
             )
-            for mode in ("original", "detailed", "runtime"):
+            for mode in ("original", "detailed", "runtime", "initialization"):
                 generic = parent / f"generic-{mode}.ipa"
                 with zipfile.ZipFile(generic, "w") as archive:
                     archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
@@ -422,14 +442,17 @@ class PinnedToolchainTests(unittest.TestCase):
                     app.external_attr = (stat.S_IFREG | 0o755) << 16
                     marker = title_inspection.PAIR_DETAILS_EXPORT if mode != "original" else title_inspection.EXPORTS[0]
                     app_bytes = sample_macho(library=False) + marker[1:] + b"\0"
-                    if mode == "runtime":
+                    if mode in ("runtime", "initialization"):
                         app_bytes += title_inspection.RUNTIME_REPORT_MARKER + b"\0"
+                    if mode == "initialization":
+                        app_bytes += title_inspection.INITIALIZATION_REPORT_MARKER + b"\0"
                     archive.writestr(app, app_bytes)
                 digest = aot.digest(generic)
                 ipa = parent / f"synthetic-pair-{mode}.ipa"
                 if mode != "original":
                     result = title_inspection.package(
                         generic, joint, ipa, require_pair_diagnostics=True, require_runtime_report=mode == "runtime",
+                        require_initialization_report=mode == "initialization",
                     )
                     with zipfile.ZipFile(ipa) as archive:
                         self.assertIsNone(archive.testzip())
@@ -437,10 +460,15 @@ class PinnedToolchainTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "ABI|entry point|diagnostic"):
                         title_inspection.package(generic, joint, ipa, require_pair_diagnostics=True)
-                if mode != "runtime":
+                if mode in ("original", "detailed"):
                     rejected = parent / f"rejected-runtime-{mode}.ipa"
                     with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
                         title_inspection.package(generic, joint, rejected, require_runtime_report=True)
+                    self.assertFalse(rejected.exists())
+                if mode == "runtime":
+                    rejected = parent / "rejected-initialization.ipa"
+                    with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
+                        title_inspection.package(generic, joint, rejected, require_initialization_report=True)
                     self.assertFalse(rejected.exists())
                 self.assertEqual(aot.digest(generic), digest)
 

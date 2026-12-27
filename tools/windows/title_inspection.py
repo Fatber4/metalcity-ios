@@ -24,6 +24,7 @@ EXPORTS = (b"_metalcity_verify_title_imports_v2",)
 MULTI_EXPORT = b"_metalcity_verify_title_dependency_v1"
 PAIR_DETAILS_EXPORT = b"_metalcity_verify_title_dependency_v2"
 RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
+INITIALIZATION_REPORT_MARKER = b"MetalCity DLL initialization readiness v1"
 
 MS_API = "https://learn.microsoft.com/en-us/windows/win32/api/"
 POSIX = "crates/baremetal-hle/src/host_posix"
@@ -471,6 +472,33 @@ def lift_dependency(experiment, scratch, compiler, pe_path, previous, prior):
     return data, meta, [int(f, 16) for f in functions], sources
 
 
+def initialization_plan(primary, dependency):
+    """Derive a pair-only attach plan from normal imports and lifted entry RVAs."""
+    modules = {}
+    edges = {}
+    names = {report["selected"]["path"].lower(): role
+             for role, (report, _) in (("primary", primary), ("dependency", dependency))}
+    for role, (report, functions) in (("primary", primary), ("dependency", dependency)):
+        selected = report["selected"]
+        entry = int(selected["entryRVA"], 16)
+        modules[role] = dict(entryRVA=entry, entryPointPresent=entry != 0,
+                             entryPointLifted=entry != 0 and entry in functions,
+                             tls=selected["tls"], exceptionBytes=selected["exceptionBytes"],
+                             delayImportsPresent=selected["delayImportsPresent"])
+        edges[role] = {names[row["module"].lower()] for row in report["imports"]
+                       if row["module"].lower() in names}
+    order = []
+    pending = dict(edges)
+    while pending:
+        ready = [role for role, dependencies in pending.items() if dependencies.issubset(order)]
+        if not ready:
+            break
+        order.extend(ready)
+        for role in ready:
+            del pending[role]
+    return dict(order=order if not pending else [], cycle=bool(pending), modules=modules)
+
+
 def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
     prior, original_digest = previous_build(previous)
     bindings = prior["imports"]
@@ -505,6 +533,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         sources = []
         dependency_header = ""
         dependency_audit = None
+        init_plan = None
         if dependency:
             dep_pe, dep_previous = dependency
             if dep_pe.name.lower() == pe_path.name.lower():
@@ -521,9 +550,18 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                 raise ValueError("Dependency uses a different runtime ABI")
             dep_plan = plan_metadata(dep_data, dep_meta, dep_prior, dep_functions)
             dep_bindings = dep_prior["imports"]
+            resolver = ImportResolver([dict(dep_meta, path=dep_pe.name)])
+            primary_facts, _ = title_aot.module_facts(dict(current, path=pe_path.name), resolver)
+            dependency_facts, _ = title_aot.module_facts(dict(dep_meta, path=dep_pe.name), resolver)
+            init_plan = initialization_plan((dict(selected=primary_facts, imports=bindings), functions),
+                                            (dict(selected=dependency_facts, imports=dep_bindings), dep_functions))
+            manifest["initializationPlan"] = {
+                **init_plan,
+                "modules": {role: {key: value for key, value in facts.items() if key != "entryRVA"}
+                            for role, facts in init_plan["modules"].items()},
+            }
             dep_providers = [binding_for(row) for row in dep_bindings]
             dependency_audit = [audit_import(row) for row in dep_bindings]
-            resolver = ImportResolver([dict(dep_meta, path=dep_pe.name)])
             for index, row in enumerate(bindings):
                 if planned[index] or row["module"].lower() != dep_pe.name.lower() or row["function"].startswith("#"):
                     continue
@@ -578,6 +616,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             },
             "imports": audit,
             "dependencyImports": dependency_audit,
+            "initializationPlan": init_plan,
             "dependencyImportCounts": None if dependency_audit is None else {
                 "discovered": len(dependency_audit),
                 "supported": manifest["dependency"]["importsSupported"],
@@ -625,7 +664,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
-def package(generic, build, output, *, require_pair_diagnostics=False, require_runtime_report=False):
+def package(generic, build, output, *, require_pair_diagnostics=False, require_runtime_report=False,
+            require_initialization_report=False):
     if not output.is_relative_to((aot.ROOT / "build/title-inspection").resolve()):
         raise ValueError("Keep the private IPA under build/title-inspection")
     manifest = json.loads((build / "manifest.json").read_text(encoding="utf-8"))
@@ -637,13 +677,16 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
     exports = EXPORTS + (MULTI_EXPORT,) if "dependency" in manifest else EXPORTS
     if manifest.get("pairDetailsVersion") == 2:
         exports += (PAIR_DETAILS_EXPORT,)
-    if (require_pair_diagnostics or require_runtime_report) and PAIR_DETAILS_EXPORT not in exports:
+    if (require_pair_diagnostics or require_runtime_report or require_initialization_report) and PAIR_DETAILS_EXPORT not in exports:
         raise ValueError("Prepare a paired framework with the detailed dependency interface")
+    if require_initialization_report and not manifest.get("initializationPlan"):
+        raise ValueError("Prepare a paired framework with initialization metadata")
     ios.inspect_macho(ios.read_library(library), expected_install_name=INSTALL_NAME,
                       required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
-                       required_app_marker=(RUNTIME_REPORT_MARKER if require_runtime_report else
+                       required_app_marker=(INITIALIZATION_REPORT_MARKER if require_initialization_report else
+                                            RUNTIME_REPORT_MARKER if require_runtime_report else
                                             (PAIR_DETAILS_EXPORT if require_pair_diagnostics else EXPORTS[0])[1:]))
 
 
@@ -663,6 +706,8 @@ def main():
                           help="require the newer generic app that reports both images")
     packager.add_argument("--require-runtime-report", action="store_true",
                           help="require the generic app with the consolidated runtime binding report")
+    packager.add_argument("--require-initialization-report", action="store_true",
+                          help="require a paired initialization plan and compatible generic app")
     inventory = sub.add_parser("inventory", help="classify missing imports from a private inspection report")
     inventory.add_argument("baseline", type=Path)
     inventory.add_argument("output", type=Path)
@@ -675,7 +720,8 @@ def main():
         elif args.command == "package":
             print(json.dumps(package(args.generic, args.build, args.output.resolve(),
                                      require_pair_diagnostics=args.require_pair_diagnostics,
-                                     require_runtime_report=args.require_runtime_report), indent=2))
+                                     require_runtime_report=args.require_runtime_report,
+                                     require_initialization_report=args.require_initialization_report), indent=2))
         else:
             root = (aot.ROOT / "build/title-inspection").resolve()
             output = args.output.resolve()
