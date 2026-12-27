@@ -1,0 +1,65 @@
+/* Only C frames inside an exclusive guest session may use this scope.
+ * The supervisor owns resources and performs cleanup after scope_run returns. */
+#include <setjmp.h>
+#include "TitleBoundaryABI.h"
+
+typedef struct {
+    jmp_buf continuation;
+    MetalCityBoundaryCase *result;
+    uint32_t limit;
+} TitleBoundaryScope;
+
+static _Thread_local TitleBoundaryScope *title_boundary_active;
+
+static void title_boundary_stop(uint32_t outcome, uint32_t status) {
+    TitleBoundaryScope *scope = title_boundary_active;
+    if (!scope) return;
+    scope->result->outcome = outcome;
+    scope->result->status = status;
+#ifdef _WIN32
+    longjmp(scope->continuation, 1);
+#else
+    _longjmp(scope->continuation, 1);
+#endif
+}
+
+/* Clang instruments only the compiler-generated guest units. The hook
+ * has no allocation, lock or callback into the app. */
+void __sanitizer_cov_trace_pc(void) {
+    TitleBoundaryScope *scope = title_boundary_active;
+    if (!scope) return;
+    if (scope->result->checks == scope->limit)
+        title_boundary_stop(METALCITY_BOUNDARY_BUDGET, 0);
+    ++scope->result->checks;
+}
+
+typedef uint32_t (*TitleBoundaryBody)(void *);
+
+static int title_boundary_run(TitleBoundaryBody body, void *input, uint32_t limit,
+                              MetalCityBoundaryCase *result) {
+    if (title_boundary_active || !body || !result || !limit) return 0;
+    TitleBoundaryScope scope;
+    scope.result = result;
+    scope.limit = limit;
+    *result = (MetalCityBoundaryCase){0};
+    title_boundary_active = &scope;
+#ifdef _WIN32
+    if (setjmp(scope.continuation) == 0) {
+#else
+    if (_setjmp(scope.continuation) == 0) {
+#endif
+        result->status = body(input);
+        result->outcome = METALCITY_BOUNDARY_RETURNED;
+    }
+    title_boundary_active = NULL;
+    return 1;
+}
+
+/* Guest process semantics borrowed from modules/kernel.rs and ucrt/runtime.rs.
+ * This session exposes only the current-process pseudo handle and the default
+ * CRT termination policy. An invalid handle returns FALSE, with guest error 6. */
+static int title_boundary_terminate_process(uint64_t handle, uint32_t status) {
+    if (handle != UINT64_MAX) return 0;
+    title_boundary_stop(METALCITY_BOUNDARY_TERMINATED, status);
+    return 0;
+}

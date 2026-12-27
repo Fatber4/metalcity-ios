@@ -1,0 +1,63 @@
+import json
+from pathlib import Path
+import plistlib
+import stat
+import tempfile
+import unittest
+import zipfile
+
+import aot_fixture as aot
+import ios_toolchain as ios
+from test_ios_toolchain import sample_macho
+import title_boundary as boundary
+import title_inspection as inspection
+
+
+class CombinedPackageTests(unittest.TestCase):
+    def test_requires_matching_app_and_embeds_both_verified_frameworks(self):
+        directory = aot.ROOT / "build/title-inspection"
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            root = Path(temporary)
+            pair_dir, boundary_dir = root / "pair", root / "boundary"
+            for path, install, exports, fields in (
+                (pair_dir, inspection.INSTALL_NAME,
+                 inspection.EXPORTS + (inspection.MULTI_EXPORT, inspection.PAIR_DETAILS_EXPORT),
+                 dict(schemaVersion=1, abiVersion=2, initializationEnabled=False,
+                      dependency={"crossBindings": 0}, pairDetailsVersion=2, initializationPlan={"cycle": False})),
+                (boundary_dir, boundary.INSTALL_NAME, boundary.EXPORTS,
+                 dict(fixture=boundary.FIXTURE, abiVersion=1, upstreamRevision=aot.REVISION, windowsPassed=8)),
+            ):
+                path.mkdir()
+                binary = path / "analysis.dylib"
+                binary.write_bytes(sample_macho(install_name=install, export=exports))
+                (path / "manifest.json").write_text(json.dumps(dict(
+                    fields, librarySHA256=aot.digest(binary), libraryBytes=binary.stat().st_size
+                )), encoding="utf-8")
+            for current in (False, True):
+                source, output = root / f"generic-{current}.ipa", root / f"result-{current}.ipa"
+                app_bytes = sample_macho(library=False) + b"\0" + inspection.INITIALIZATION_MEMORY_MARKER
+                if current:
+                    app_bytes += b"\0" + boundary.APP_MARKER
+                with zipfile.ZipFile(source, "w") as archive:
+                    archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
+                        "CFBundleIdentifier": "dev.metalcity.ssdprobe", "CFBundleExecutable": "SSDProbe",
+                    }))
+                    app = zipfile.ZipInfo(f"{ios.APP}/SSDProbe")
+                    app.create_system = 3
+                    app.external_attr = (stat.S_IFREG | 0o755) << 16
+                    archive.writestr(app, app_bytes)
+                digest = aot.digest(source)
+                if current:
+                    boundary.package(source, pair_dir, boundary_dir, output)
+                    with zipfile.ZipFile(output) as package:
+                        self.assertIsNone(package.testzip())
+                        self.assertEqual(package.read(f"{ios.APP}/SSDProbe"), app_bytes)
+                        for location, name in ((pair_dir, inspection.FRAMEWORK), (boundary_dir, boundary.FRAMEWORK)):
+                            self.assertEqual(package.read(f"{ios.APP}/Frameworks/{name}.framework/{name}"),
+                                             (location / "analysis.dylib").read_bytes())
+                else:
+                    with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
+                        boundary.package(source, pair_dir, boundary_dir, output)
+                    self.assertFalse(output.exists())
+                self.assertEqual(aot.digest(source), digest)

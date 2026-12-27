@@ -100,6 +100,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/windows/upstream_runtime.py build build/windows-upstream-runtime 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/windows/title_boundary.py build build/windows-title-boundary 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare ABI v2 with native x86-64 and inspect the unsigned ARM64 module
         run: |
           .\tools\windows\build-aot-runtime-fixture.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
@@ -113,6 +115,16 @@ jobs:
       - name: Build and verify synthetic system API probe
         run: |
           .\tools\windows\build-system-api-test.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: title-boundary-windows-evidence
+          path: |
+            aot-windows-ci.log
+            build/windows-title-boundary/*.log
+            build/windows-title-boundary/*.json
+            build/windows-title-boundary/analysis.dylib
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: always()
         with:

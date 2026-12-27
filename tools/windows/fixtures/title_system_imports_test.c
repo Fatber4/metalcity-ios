@@ -16,6 +16,7 @@ static u32 title_process_id(void) { return test_pid; }
 static u8 *test_teb;
 static _Alignas(16) u8 critical_tebs[2][0x70];
 static _Alignas(16) u8 critical_memory[40];
+static _Alignas(16) u8 exception_storage[0x580];
 static u32 critical_counter;
 static u8 *title_active_teb(const Cpu *cpu) {
     if (cpu->gs_base == (u64)critical_tebs[0]) return critical_tebs[0];
@@ -41,6 +42,10 @@ static void title_host_release(void *pointer) {
 void rt_trap(const char *reason) { (void)reason; __builtin_trap(); }
 
 static int title_guest_range(u64 address, u32 width, u32 required, u32 forbidden) {
+    u64 exception_base = (u64)exception_storage;
+    if (address >= exception_base && address - exception_base < sizeof exception_storage &&
+        width <= sizeof exception_storage - (address - exception_base))
+        return !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u);
     if (address == (u64)critical_memory && width <= sizeof critical_memory)
         return !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u);
     if (!*rt_unit.img || address < (u64)*rt_unit.img) return 0;
@@ -58,6 +63,37 @@ static TitleThreadContext test_crt;
 
 static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
     return cpu->gs_base == (u64)test_crt.teb ? &test_crt : NULL;
+}
+
+__declspec(dllexport) unsigned title_pointer_cookie_test(void) {
+    Cpu cpu = {0};
+    test_teb = test_crt.teb;
+    cpu.gs_base = (u64)test_teb;
+    const u64 inputs[] = {0, 1, (u64)test_teb, UINT64_MAX};
+    const u64 cookies[] = {0x172b33213a091680ull, 0x34fefade123bafffull, 0x6691abcd83da55b5ull};
+    u64 firstNull = 0;
+    for (unsigned session = 0; session < sizeof cookies / sizeof cookies[0]; ++session) {
+        title_pointer_cookie_set(cookies[session]);
+        for (unsigned i = 0; i < sizeof inputs / sizeof inputs[0]; ++i) {
+            cpu.r[1] = inputs[i];
+            title_encode_pointer_import(&cpu);
+            u64 encoded = cpu.r[0];
+            title_encode_pointer_import(&cpu);
+            if (encoded != cpu.r[0]) return 1;
+            cpu.r[1] = encoded;
+            title_decode_pointer_import(&cpu);
+            if (cpu.r[0] != inputs[i]) return 2;
+            if (!i && (!encoded || (session && encoded == firstNull))) return 3;
+            if (!i && !session) firstNull = encoded;
+        }
+    }
+    cpu.gs_base = 0;
+    title_encode_pointer_import(&cpu);
+    if (cpu.r[0]) return 4;
+    title_pointer_cookie_set(0);
+    cpu.gs_base = (u64)test_teb;
+    title_decode_pointer_import(&cpu);
+    return cpu.r[0] ? 5 : 0;
 }
 
 __declspec(dllexport) unsigned title_narrow_arguments_test(void) {
@@ -179,10 +215,11 @@ __declspec(dllexport) unsigned title_critical_test_finish(void) {
 }
 
 static const TitleNamedExport test_exports[] = {{"Ab", 7, 32}, {NULL, 8, 64}};
+static int test_module_has_tls;
 
 static int title_module_at(unsigned index, TitleModule *module) {
     if (index || !test_image) return 0;
-    *module = (TitleModule){"Test.dll", test_exports, 2, (u64)test_image, 64, 1};
+    *module = (TitleModule){"Test.dll", test_exports, 2, (u64)test_image, 64, 1, 32, test_module_has_tls};
     return 1;
 }
 
@@ -199,6 +236,7 @@ static u64 title_export_address(const TitleModule *module, u32 rva) {
 }
 
 static unsigned test_initializer_calls, test_initializer_trace;
+static Cpu *test_exit_cpu;
 
 static int title_callback_available(const Cpu *cpu, u64 address) {
     u64 base = (u64)test_image;
@@ -210,13 +248,136 @@ static u32 title_call_initializer(u64 address) {
     unsigned item = (unsigned)((address - (u64)test_image - 32) / 8) + 1;
     ++test_initializer_calls;
     test_initializer_trace = test_initializer_trace * 10 + item;
+    if (item == 2 && test_exit_cpu) {
+        test_exit_cpu->r[1] = (u64)test_image + 48;
+        title_crt_atexit_import(test_exit_cpu);
+        title_cexit_import(test_exit_cpu);
+    }
     return item == 2 ? 19 : 0;
+}
+
+__declspec(dllexport) unsigned title_crt_exit_test(void) {
+    Cpu cpu = {0};
+    test_image = title_image;
+    cpu.gs_base = (u64)test_crt.teb;
+    test_teb = test_crt.teb;
+    title_crt_exit_reset();
+    cpu.r[1] = 1;
+    title_crt_atexit_import(&cpu);
+    if ((u32)cpu.r[0] != UINT32_MAX || test_crt.crtErrno != 22) return 1;
+    for (unsigned i = 0; i < 2; ++i) {
+        cpu.r[1] = (u64)test_image + 32 + i * 8;
+        title_crt_atexit_import(&cpu);
+        if (cpu.r[0]) return 2;
+    }
+    test_initializer_calls = test_initializer_trace = 0;
+    test_exit_cpu = &cpu;
+    title_cexit_import(&cpu);
+    test_exit_cpu = NULL;
+    if (test_initializer_calls != 3 || test_initializer_trace != 231 ||
+        title_crt_exit.count || title_crt_exit.running) return 3;
+    title_cexit_import(&cpu);
+    if (test_initializer_calls != 3) return 4;
+    cpu.r[1] = (u64)test_image + 32;
+    for (unsigned i = 0; i < TITLE_INITIALIZER_LIMIT; ++i) {
+        title_crt_atexit_import(&cpu);
+        if (cpu.r[0]) return 5;
+    }
+    title_crt_atexit_import(&cpu);
+    if ((u32)cpu.r[0] != UINT32_MAX || test_crt.crtErrno != 12) return 6;
+    title_crt_exit_reset();
+    return title_crt_exit.count != 0 ? 7 : 0;
 }
 
 static u64 test_fls_callback_total;
 
 static void title_call_fls_callback(u64 target, u64 value) {
     if (target == (u64)test_image + 32) test_fls_callback_total += value;
+}
+
+static Cpu *test_filter_cpu;
+static unsigned test_filter_called;
+static u32 test_filter_answer;
+
+static u32 title_call_exception_filter(u64 target, u64 pointers) {
+    if (target != (u64)test_image + 32 || pointers != (u64)exception_storage) return 7;
+    ++test_filter_called;
+    title_unhandled_exception_filter_import(test_filter_cpu);
+    if (test_filter_cpu->r[0] != 1) return 7;
+    u8 *context = (u8 *)ld64(exception_storage + 8);
+    st64(context + TITLE_CONTEXT_RIP, 123);
+    return test_filter_answer;
+}
+
+__declspec(dllexport) unsigned title_exception_filter_test(void) {
+    Cpu cpu = {0};
+    test_image = title_image;
+    test_teb = test_crt.teb;
+    cpu.gs_base = (u64)test_teb;
+    title_exception_filters_reset();
+    memset(exception_storage, 0, sizeof exception_storage);
+    u64 base = (u64)exception_storage;
+    st64(exception_storage, base + 16);
+    st64(exception_storage + 8, base + 0xb0);
+    cpu.r[1] = base;
+    title_unhandled_exception_filter_import(&cpu);
+    if (cpu.r[0] != 1) return 1;
+    cpu.r[1] = (u64)test_image + 32;
+    title_set_unhandled_filter_import(&cpu);
+    if (cpu.r[0]) return 2;
+    cpu.r[1] = (u64)test_image + 40;
+    title_set_unhandled_filter_import(&cpu);
+    if (cpu.r[0] != (u64)test_image + 32) return 3;
+    cpu.r[1] = (u64)test_image + 32;
+    title_set_unhandled_filter_import(&cpu);
+    if (cpu.r[0] != (u64)test_image + 40) return 4;
+    cpu.r[1] = 3;
+    title_set_unhandled_filter_import(&cpu);
+    if (cpu.r[0] || ld32(test_teb + TITLE_TEB_ERROR) != 87) return 5;
+    test_filter_cpu = &cpu;
+    test_filter_called = 0;
+    const u32 answers[] = {UINT32_MAX, 0, 1};
+    for (unsigned i = 0; i < sizeof answers / sizeof answers[0]; ++i) {
+        test_filter_answer = answers[i];
+        cpu.r[1] = base;
+        title_unhandled_exception_filter_import(&cpu);
+        if (cpu.r[0] != (answers[i] ? answers[i] : 1) || test_filter_called != i + 1 ||
+            ld64(exception_storage + 0xb0 + TITLE_CONTEXT_RIP) != 123) return 6;
+    }
+    test_filter_cpu = NULL;
+    st32(exception_storage + 16 + 24, 16);
+    title_unhandled_exception_filter_import(&cpu);
+    if (cpu.r[0] || test_filter_called != 3) return 7;
+    cpu.r[1] = 0;
+    title_set_unhandled_filter_import(&cpu);
+    if (cpu.r[0] != (u64)test_image + 32 || title_unhandled_filter) return 8;
+    return 0;
+}
+
+__declspec(dllexport) unsigned title_thread_notices_test(void) {
+    Cpu cpu = {0};
+    test_image = title_image;
+    cpu.gs_base = (u64)test_crt.teb;
+    test_teb = test_crt.teb;
+    u64 base = (u64)test_image;
+    title_thread_notices_reset();
+    if (title_thread_notice_target(0) != base + 32 || title_thread_notice_target(1)) return 1;
+    cpu.r[1] = base + 1;
+    title_disable_thread_calls_import(&cpu);
+    if (cpu.r[0] || ld32(test_crt.teb + TITLE_TEB_ERROR) != 6 ||
+        title_thread_notice_target(0) != base + 32) return 2;
+    cpu.r[1] = base;
+    test_module_has_tls = 1;
+    title_disable_thread_calls_import(&cpu);
+    if (cpu.r[0] || ld32(test_crt.teb + TITLE_TEB_ERROR) != 207) return 3;
+    test_module_has_tls = 0;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        title_disable_thread_calls_import(&cpu);
+        if (cpu.r[0] != 1 || title_thread_notice_target(0)) return 4;
+    }
+    if (ld32(test_crt.teb + TITLE_TEB_ERROR) != 207) return 5;
+    title_thread_notices_reset();
+    return title_thread_notice_target(0) != base + 32 ? 6 : 0;
 }
 
 __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u32 native_pid) {

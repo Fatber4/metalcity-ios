@@ -1,6 +1,6 @@
 /* Guest-only subset of the pinned BareMetalVI-iOS modules/kernel.rs.
  * The host supplies live RT_MULTI images and validated export addresses. */
-enum { TITLE_NAME_CAP = 260 };
+enum { TITLE_NAME_CAP = 260, TITLE_MODULE_LIMIT = 2 };
 
 typedef struct {
     const char *name;
@@ -13,15 +13,50 @@ typedef struct {
     unsigned exportCount;
     u64 base;
     u32 runtimeTableRVA, runtimeTableCount;
+    u32 entryRVA;
+    int hasTLS;
 } TitleModule;
 
 static int title_module_at(unsigned index, TitleModule *module);
 static u64 title_export_address(const TitleModule *module, u32 rva);
 static int title_module_retain(unsigned index, u64 base);
+static u8 title_thread_calls_disabled[TITLE_MODULE_LIMIT];
+
+static void title_thread_notices_reset(void) {
+    memset(title_thread_calls_disabled, 0, sizeof title_thread_calls_disabled);
+}
 
 static void title_error(Cpu *cpu, u32 error) {
     u8 *teb = title_active_teb(cpu);
     if (teb) st32(teb + TITLE_TEB_ERROR, error);
+}
+
+/* Adapted from BareMetalVI-iOS native/run.rs::disable_thread_calls and
+ * notify_threads. The registry remains stable until session teardown.
+ * The scheduler passes module indices in load order. */
+static void title_disable_thread_calls_import(Cpu *cpu) {
+    cpu->r[0] = 0;
+    if (!title_active_teb(cpu)) return;
+    TitleModule module;
+    for (unsigned i = 0; i < TITLE_MODULE_LIMIT && title_module_at(i, &module); ++i) {
+        if (cpu->r[1] != module.base) continue;
+        if (module.hasTLS) {
+            title_error(cpu, 207); /* ERROR_RING2_STACK_IN_USE */
+            return;
+        }
+        __atomic_store_n(&title_thread_calls_disabled[i], 1, __ATOMIC_RELEASE);
+        cpu->r[0] = 1;
+        return;
+    }
+    title_error(cpu, 6);
+}
+
+static u64 title_thread_notice_target(unsigned index) {
+    TitleModule module;
+    if (index >= TITLE_MODULE_LIMIT || !title_module_at(index, &module) ||
+        module.hasTLS || !module.entryRVA ||
+        __atomic_load_n(&title_thread_calls_disabled[index], __ATOMIC_ACQUIRE)) return 0;
+    return module.base + module.entryRVA;
 }
 
 static int title_read_name(u64 source, unsigned width, char name[TITLE_NAME_CAP]) {

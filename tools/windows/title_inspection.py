@@ -17,6 +17,7 @@ import ios_toolchain as ios
 from analyze_title import PE
 import title_aot
 from title_import_resolver import ImportResolver
+from title_unwind_metadata import audit_unwind_metadata
 
 FRAMEWORK = "MetalCityTitleInspection"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
@@ -72,6 +73,18 @@ NARROW_ENV_KINDS = {"INIT_NARROW_ENV", "GET_INITIAL_NARROW_ENV", "NARROW_ENV_SLO
 NARROW_ARGV_KINDS = {"CONFIGURE_NARROW_ARGV", "NARROW_ARGC_SLOT", "NARROW_ARGV_SLOT"}
 CRT_KINDS.update(NARROW_ENV_KINDS)
 CRT_KINDS.update(NARROW_ARGV_KINDS)
+CRT_EXIT_KINDS = {"CRT_ATEXIT", "CEXIT"}
+CRT_KINDS.update(CRT_EXIT_KINDS)
+for symbol, kind, handler, signature, evidence in (
+    ("_crt_atexit", "CRT_ATEXIT", "crt_atexit", "int (void (*)(void))",
+     MS_API + "memory/crtatexit"),
+    ("_cexit", "CEXIT", "cexit", "void (void)", CRT_API + "cexit-c-exit"),
+):
+    BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, evidence,
+        "guest process exit stack and registered callback dispatch",
+        f"{POSIX}/ucrt/runtime.rs::{symbol}",
+    )
 for symbol, kind, handler, signature in (
     ("_configure_narrow_argv", "CONFIGURE_NARROW_ARGV", "configure_narrow_argv", "errno_t (_crt_argv_mode)"),
     ("__p___argc", "NARROW_ARGC_SLOT", "narrow_argc_slot", "int *(void)"),
@@ -133,6 +146,12 @@ for symbol, kind, handler, signature in (
         "16-byte aligned guest list header and entries, shared lock", f"{POSIX}/system.rs::{symbol}",
     )
 MODULE_KINDS = {"MODULE_HANDLE_A", "MODULE_HANDLE_W", "MODULE_FILENAME", "PROC_ADDRESS"}
+BINDINGS["api-ms-win-core-libraryloader-l1-2-0.dll", "DisableThreadLibraryCalls"] = (
+    "DISABLE_THREAD_CALLS", "title_disable_thread_calls_import", "BOOL (HMODULE)",
+    MS_API + "libloaderapi/nf-libloaderapi-disablethreadlibrarycalls",
+    "registered guest DLL and per-module thread notification policy",
+    "crates/baremetal-loader/src/native/run.rs::disable_thread_calls",
+)
 LIFETIME_KINDS = {"LOAD_LIBRARY_A", "LOAD_LIBRARY_EX_W", "FLS_ALLOC", "FLS_FREE", "FLS_GET", "FLS_SET"}
 CRITICAL_KINDS = {"CRITICAL_INIT", "CRITICAL_ENTER", "CRITICAL_LEAVE", "CRITICAL_DELETE"}
 for symbol, kind, handler, signature in (
@@ -170,8 +189,47 @@ for symbol, kind, handler, signature in (
         "registered guest DLLs, checked names and live export mappings",
         f"crates/baremetal-hle/src/modules/kernel.rs::{symbol}",
     )
-HLE_KINDS = ({"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER",
+HLE_KINDS = ({"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER", "DISABLE_THREAD_CALLS",
               "LOOKUP_FUNCTION", "CAPTURE_CONTEXT", "PROCESSOR_FEATURE"} | SLIST_KINDS | MODULE_KINDS | LIFETIME_KINDS | CRITICAL_KINDS)
+FILTER_KINDS = {"SET_UNHANDLED_FILTER", "UNHANDLED_FILTER"}
+HLE_KINDS.update(FILTER_KINDS)
+for symbol, kind, handler, signature, upstream_symbol in (
+    ("SetUnhandledExceptionFilter", "SET_UNHANDLED_FILTER", "set_unhandled_filter",
+     "LPTOP_LEVEL_EXCEPTION_FILTER (LPTOP_LEVEL_EXCEPTION_FILTER)", "set_unhandled_filter"),
+    ("UnhandledExceptionFilter", "UNHANDLED_FILTER", "unhandled_exception_filter",
+     "LONG (EXCEPTION_POINTERS *)", "unhandled"),
+):
+    BINDINGS["api-ms-win-core-errorhandling-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature,
+        MS_API + f"errhandlingapi/nf-errhandlingapi-{symbol.lower()}",
+        "guest-process filter registration and checked direct guest-filter dispatch",
+        f"crates/baremetal-loader/src/native/seh/dispatch.rs::{upstream_symbol}",
+    )
+for symbol, kind, handler, evidence in (
+    ("EncodePointer", "ENCODE_POINTER", "encode_pointer", "bb432254"),
+    ("DecodePointer", "DECODE_POINTER", "decode_pointer", "bb432242"),
+):
+    HLE_KINDS.add(kind)
+    BINDINGS["api-ms-win-core-util-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", "PVOID (PVOID)",
+        f"https://learn.microsoft.com/en-us/previous-versions/{evidence}(v=vs.85)",
+        "guest-process pointer codec with an OS-generated session cookie",
+        f"{POSIX}/system.rs::{symbol} (identity pair reviewed; adapter implements process scope)",
+    )
+
+# Dependencies from the paired DLL inventory. These take precedence over
+# generic API-set classifications until a working provider is available.
+REQUIRED_SUBSYSTEMS = {
+    "TerminateProcess": ("guest termination", "requires a guest process stop boundary with host-owned cleanup"),
+    "abort": ("guest termination", "requires a nonreturning guest stop path that contains CRT abort to the guest"),
+    "terminate": ("guest termination", "requires guest termination and C++ terminate-handler policy"),
+    "__stdio_common_vsprintf_s": ("CRT secure formatting", "requires checked Win64 va_list, locale and guest invalid-parameter state"),
+    "RtlVirtualUnwind": ("AMD64 frame unwinding", "requires bounded stack reads, chained/v2 unwind data, epilogue handling and checked output records"),
+    "RtlUnwind": ("SEH dispatch and continuation", "requires a guest exception dispatcher, termination handlers and lifted landing-pad resume"),
+    "RtlUnwindEx": ("SEH dispatch and continuation", "requires verified frame unwinding, guest exception dispatch and lifted landing-pad resume"),
+    "RaiseException": ("SEH dispatch and continuation", "requires exception-record creation, handler dispatch and safe continuation on the faulting guest context"),
+    "_seh_filter_dll": ("SEH dispatch and continuation", "requires DLL CRT filter behavior and active guest exception dispatch"),
+}
 BINDINGS["api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlCaptureContext"] = (
     "CAPTURE_CONTEXT", "title_capture_context_import", "void (PCONTEXT)",
     MS_API + "winnt/nf-winnt-rtlcapturecontext", "checked guest return slot, mapped return PC and aligned CONTEXT",
@@ -243,6 +301,8 @@ def audit_import(row):
             result.update(runtimeState=memory, executionLimit="inspection session or synthetic guest only")
         if kind == "CAPTURE_CONTEXT":
             result.update(executionLimit="lifted GPR and XMM snapshot, upstream control-state defaults, no unwind or context restore")
+        if kind in FILTER_KINDS:
+            result.update(executionLimit="explicit top-level filter call only; no automatic exception delivery or context restore")
         if kind in SLIST_KINDS:
             result.update(executionLimit="matching HLE list operations only, no native or inline header access")
         if kind == "STRCPY_S":
@@ -256,6 +316,8 @@ def audit_import(row):
             result.update(executionLimit="isolated DLL session with one literal program name; no host command line or filesystem expansion")
         if kind in MODULE_KINDS:
             result.update(executionLimit="prepared ASCII DLL names and direct exports, no guest EXE or host loading")
+        if kind == "DISABLE_THREAD_CALLS":
+            result.update(executionLimit="guest thread notice policy only; static TLS is rejected and process attach is unchanged")
         if kind in LIFETIME_KINDS:
             result.update(executionLimit=("already mapped guest DLLs, normal load options, session-owned references"
                                           if kind.startswith("LOAD_") else
@@ -264,6 +326,8 @@ def audit_import(row):
             result.update(executionLimit="bounded callback table and live registered lifted targets only; disabled by the real inspection entry point")
         if kind == "EXECUTE_ONEXIT":
             result.update(executionLimit="session-owned callback storage and reverse dispatch; callback mutations of the table are rejected")
+        if kind in CRT_EXIT_KINDS:
+            result.update(executionLimit="bounded process callback stack; the current guest session provides no stream handles")
     else:
         module, symbol = row["module"].lower(), row["function"]
         if module.startswith("api-ms-win-core-libraryloader-"):
@@ -297,6 +361,9 @@ def audit_import(row):
                 if module.startswith(prefix):
                     result.update(upstream="crates/baremetal-hle/src/" + source, remainingBlocker=blocker)
                     break
+        if symbol in REQUIRED_SUBSYSTEMS:
+            subsystem, blocker = REQUIRED_SUBSYSTEMS[symbol]
+            result.update(requiredSubsystem=subsystem, remainingBlocker=blocker)
     return result
 
 
@@ -328,6 +395,7 @@ def inventory_missing(report, upstream):
                     dll=identity[0], symbol=identity[1], importKind=updated["importKind"],
                     requiredSignature=updated["signature"], signatureEvidence=updated.get("signatureEvidence"),
                     provider=updated["provider"], upstream=updated.get("upstream"),
+                    requiredSubsystem=updated.get("requiredSubsystem"),
                     upstreamEvidence=matches, runtimeState=updated.get("runtimeState"),
                     approach=category, remainingBlocker=updated["remainingBlocker"], requests=[],
                 )
@@ -337,6 +405,7 @@ def inventory_missing(report, upstream):
     groups = sorted(implementations.values(), key=lambda row: (row["dll"], row["symbol"]))
     return dict(schemaVersion=1, baselineIdentity=report["identity"], upstreamRevision=aot.REVISION,
                 unresolvedSlots=sum(len(item["requests"]) for item in groups), uniqueImports=len(groups),
+                bySubsystem=dict(Counter(item["requiredSubsystem"] or "unclassified" for item in groups)),
                 byApproach=dict(Counter(item["approach"] for item in groups)), implementations=groups)
 
 
@@ -480,7 +549,8 @@ def image_header(label, plan, functions, bindings, targets, module_name, metadat
         f"    {label}_sections, {len(sections)}, {label}_fixups, {len(fixups)},\n"
         f"    {label}_imports, {len(slots)}, {label}_functions, {len(functions)}, "
         f"{label}_exports, {len(exports)}, {c_string(module_name)}, "
-        f"{label}_named_exports, {len(named_exports)}, {table_rva}u, {table_bytes // 12}u, {lifted_entry}u\n}};\n"
+        f"{label}_named_exports, {len(named_exports)}, {table_rva}u, {table_bytes // 12}u, "
+        f"{lifted_entry}u, {int(metadata['tls'])}\n}};\n"
     )
 
 
@@ -574,6 +644,9 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         functions = [int(value, 16) for value in function_list]
         plan = plan_metadata(data, current, prior, functions)
         preferred, image, sections, fixups, slots, exports = plan
+        unwind_evidence = {"primary": audit_unwind_metadata(
+            image, sections, current["exceptionDirectoryRVA"], current["exceptionDirectoryBytes"], functions
+        )}
         planned = [binding_for(row) for row in bindings]
         audit = [audit_import(row) for row in bindings]
         targets = [0] * len(bindings)
@@ -596,6 +669,10 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             if (scratch / "rt.h").read_bytes() != (scratch / "dependency/rt.h").read_bytes():
                 raise ValueError("Dependency uses a different runtime ABI")
             dep_plan = plan_metadata(dep_data, dep_meta, dep_prior, dep_functions)
+            unwind_evidence["dependency"] = audit_unwind_metadata(
+                dep_plan[1], dep_plan[2], dep_meta["exceptionDirectoryRVA"],
+                dep_meta["exceptionDirectoryBytes"], dep_functions
+            )
             dep_bindings = dep_prior["imports"]
             resolver = ImportResolver([dict(dep_meta, path=dep_pe.name)])
             primary_facts, _ = title_aot.module_facts(dict(current, path=pe_path.name), resolver)
@@ -639,6 +716,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                         systemImportsSHA256=aot.digest(ios.FIXTURES / "title_system_imports.h"),
                         moduleImportsSHA256=aot.digest(ios.FIXTURES / "title_module_imports.h"),
                         initializerImportsSHA256=aot.digest(ios.FIXTURES / "title_initializer_imports.h"),
+                        exceptionFiltersSHA256=aot.digest(ios.FIXTURES / "title_exception_filters.h"),
                         flsImportsSHA256=aot.digest(ios.FIXTURES / "title_fls_imports.h"),
                         criticalImportsSHA256=aot.digest(ios.FIXTURES / "title_critical_imports.h"),
                         liftedSourceSHA256={path.name: aot.digest(path) for path in sorted(scratch.glob("*.c"))})
@@ -664,6 +742,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             "imports": audit,
             "dependencyImports": dependency_audit,
             "initializationPlan": init_plan,
+            "exceptionMetadataAudit": unwind_evidence,
             "dependencyImportCounts": None if dependency_audit is None else {
                 "discovered": len(dependency_audit),
                 "supported": manifest["dependency"]["importsSupported"],
@@ -689,6 +768,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         shutil.copyfile(ios.FIXTURES / "title_system_imports.h", scratch / "title_system_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_module_imports.h", scratch / "title_module_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_initializer_imports.h", scratch / "title_initializer_imports.h")
+        shutil.copyfile(ios.FIXTURES / "title_exception_filters.h", scratch / "title_exception_filters.h")
         shutil.copyfile(ios.FIXTURES / "title_fls_imports.h", scratch / "title_fls_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_critical_imports.h", scratch / "title_critical_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_dispatch_validation.h", scratch / "title_dispatch_validation.h")
@@ -698,7 +778,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             experiment.passed("lift", dependencyFunctionCount=len(dep_functions), dependencyStubCount=0)
         return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT, PAIR_DETAILS_EXPORT) if dependency else EXPORTS,
                     additional_sources=sources,
-                    extra_host_symbols=("_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp",
+                    extra_host_symbols=("_arc4random_buf", "_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp",
                                         "_pthread_mutex_init", "_pthread_mutex_destroy"))
 
     if not title_aot.run(experiment, pe_path, dict(path=pe_path.name, sha256=prior["inputSHA256"]),

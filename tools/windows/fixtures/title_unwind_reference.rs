@@ -1,0 +1,84 @@
+// Included by the Windows test alongside the pinned context and frame walker.
+use context::{Context, RBX, RSP};
+use unwind::{RuntimeFunction, virtual_unwind};
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn RtlVirtualUnwind(
+        kind: u32,
+        base: u64,
+        pc: u64,
+        entry: *const RuntimeFunction,
+        context: *mut Context,
+        handler_data: *mut usize,
+        frame: *mut u64,
+        nonvolatile: *mut core::ffi::c_void,
+    ) -> usize;
+}
+
+fn image_with_frame(version: u8, chained: bool) -> (Vec<u8>, RuntimeFunction) {
+    let mut image = vec![0x90; 0x400];
+    image[0x100..0x10d].copy_from_slice(
+        &[0x53, 0x48, 0x83, 0xec, 0x20, 0x90, 0x90, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3],
+    );
+    image[0x200..0x208].copy_from_slice(&[version, 5, 2, 0, 5, 0x32, 1, 0x30]);
+    let entry = if chained {
+        image[0x220..0x224].copy_from_slice(&[0x21, 0, 0, 0]);
+        for (index, word) in [0x100u32, 0x10d, 0x200].into_iter().enumerate() {
+            let start = 0x224 + index * 4;
+            image[start..start + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        RuntimeFunction { begin: 0x105, end: 0x107, unwind: 0x220 }
+    } else {
+        RuntimeFunction { begin: 0x100, end: 0x10d, unwind: 0x200 }
+    };
+    (image, entry)
+}
+
+fn context_at(pc: usize, stack: &[u64; 8]) -> Context {
+    let mut ctx = Context::zeroed();
+    ctx.context_flags = context::CONTEXT_FULL;
+    ctx.gpr[RSP] = stack.as_ptr() as u64;
+    ctx.rip = pc as u64;
+    ctx
+}
+
+#[test]
+fn primary_style_chained_frame_matches_native() {
+    let (image, entry) = image_with_frame(1, true);
+    let base = image.as_ptr() as usize;
+    let pc = base + 0x105;
+    let stack = [0, 0, 0, 0, 0x12ab, 0x34cd, 0, 0];
+    let low = stack.as_ptr() as usize;
+    let mut lifted = context_at(pc, &stack);
+    let mut native = lifted;
+    let result = unsafe { virtual_unwind(0, base, pc, &entry, &mut lifted, Some((low, low + 64))) };
+    let mut data = 0;
+    let mut frame = 0;
+    let handler = unsafe {
+        RtlVirtualUnwind(0, base as u64, pc as u64, &entry, &mut native,
+                         &mut data, &mut frame, core::ptr::null_mut())
+    };
+    assert_eq!(handler, 0);
+    assert_eq!(result.unwrap().frame, frame);
+    assert_eq!((lifted.rip, lifted.gpr[RBX], lifted.gpr[RSP]), (0x34cd, 0x12ab, low as u64 + 48));
+    assert_eq!((lifted.rip, lifted.gpr), (native.rip, native.gpr));
+}
+
+#[test]
+fn dependency_style_v2_record_restores_context_and_checks_stack_range() {
+    let (mut image, entry) = image_with_frame(2, false);
+    // Code 6 carries a v2 epilogue descriptor. Put it ahead of the actual
+    // prologue codes, with a second slot consumed by the pinned walker.
+    image[0x202] = 4;
+    image[0x204..0x20c].copy_from_slice(&[6, 0x16, 0, 0x06, 5, 0x32, 1, 0x30]);
+    let base = image.as_ptr() as usize;
+    let stack = [0, 0, 0, 0, 0x1234, 0x5678, 0, 0];
+    let low = stack.as_ptr() as usize;
+    let pc = base + 0x105;
+    let mut context = context_at(pc, &stack);
+    assert!(unsafe { virtual_unwind(0, base, pc, &entry, &mut context, Some((low, low + 64))) }.is_some());
+    assert_eq!((context.rip, context.gpr[RBX], context.gpr[RSP]), (0x5678, 0x1234, low as u64 + 48));
+    let mut short = context_at(pc, &stack);
+    assert!(unsafe { virtual_unwind(0, base, pc, &entry, &mut short, Some((low, low + 40))) }.is_none());
+}

@@ -32,6 +32,8 @@ Both commands should print `true`. If the profile lacks the key, enable Increase
 
 Keep using the unsigned generic IPA as input to the Windows packager. After adding native modules, sign the nested frameworks and then the app with your authorized profile and entitlements. See the [Windows signing instructions](WINDOWS_AOT_TOOLCHAIN.md#sign-install-and-test).
 
+The controlled initialization diagnostic samples the running process during the synthetic boundary test and paired inspection. Record whether the app runs standalone or through LiveContainer when returning logs. The 54/63 logs reported 5.96 GB minimum headroom and did not declare the signing method. Earlier standalone and LiveContainer measurements remain separate baselines. [Combined diagnostic procedure](CONTROLLED_DLL_INITIALIZATION.md#iphone-test)
+
 ## Launcher memory budget
 
 The Game Library shows sampled process footprint and available headroom. It reports an unavailable estimate for titles without a supported working-set estimate. The prepared CPU fixture budgets an estimated 8 MiB for setup and execution, a default 32 MiB reserve that can be adjusted in the launcher, and up to two 4 KiB cache blocks. It samples headroom again before guest entry. A low budget reduces the selected cache to one block or blocks the run if the minimum does not fit. The reserve and fixture estimate are policy defaults for this diagnostic. LiveContainer readings include memory already used by the host process.

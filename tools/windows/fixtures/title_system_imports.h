@@ -47,6 +47,13 @@ enum TitleImportKind {
     TITLE_IMPORT_CONFIGURE_NARROW_ARGV,
     TITLE_IMPORT_NARROW_ARGC_SLOT,
     TITLE_IMPORT_NARROW_ARGV_SLOT,
+    TITLE_IMPORT_DISABLE_THREAD_CALLS,
+    TITLE_IMPORT_CRT_ATEXIT,
+    TITLE_IMPORT_CEXIT,
+    TITLE_IMPORT_ENCODE_POINTER,
+    TITLE_IMPORT_DECODE_POINTER,
+    TITLE_IMPORT_SET_UNHANDLED_FILTER,
+    TITLE_IMPORT_UNHANDLED_FILTER,
     TITLE_IMPORT_LIMIT
 };
 
@@ -61,6 +68,34 @@ typedef struct {
 
 /* The bounded runtime owns this record. The CRT field is outside the TEB. */
 static TitleThreadContext *title_active_crt_context(const Cpu *cpu);
+
+/* Keep the Win64 EncodePointer/DecodePointer pair in the guest process
+ * context. The pinned HLE's identity pair cannot provide this contract. */
+static u64 title_pointer_cookie;
+
+static void title_pointer_cookie_set(u64 cookie) {
+    title_pointer_cookie = cookie;
+}
+
+static void title_encode_pointer_import(Cpu *cpu) {
+    if (!title_active_teb(cpu) || !title_pointer_cookie) {
+        cpu->r[0] = 0;
+        return;
+    }
+    u64 bits = cpu->r[1] ^ title_pointer_cookie;
+    unsigned shift = (unsigned)(title_pointer_cookie & 63);
+    cpu->r[0] = (bits >> shift) | (bits << ((64 - shift) & 63));
+}
+
+static void title_decode_pointer_import(Cpu *cpu) {
+    if (!title_active_teb(cpu) || !title_pointer_cookie) {
+        cpu->r[0] = 0;
+        return;
+    }
+    u64 bits = cpu->r[1];
+    unsigned shift = (unsigned)(title_pointer_cookie & 63);
+    cpu->r[0] = ((bits << shift) | (bits >> ((64 - shift) & 63))) ^ title_pointer_cookie;
+}
 
 #ifdef TITLE_MODULE_SERVICES
 typedef struct {
@@ -439,6 +474,7 @@ static void title_processor_feature_import(Cpu *cpu) {
 #ifdef TITLE_MODULE_SERVICES
 #include "title_module_imports.h"
 #include "title_initializer_imports.h"
+#include "title_exception_filters.h"
 #include "title_fls_imports.h"
 #include "title_critical_imports.h"
 #endif
@@ -518,6 +554,8 @@ static const struct {
     [TITLE_IMPORT_ONEXIT_INIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initialize_onexit_table", title_onexit_init_import},
     [TITLE_IMPORT_PROCESSOR_FEATURE] = {"api-ms-win-core-processthreads-l1-1-1.dll!IsProcessorFeaturePresent", title_processor_feature_import},
     [TITLE_IMPORT_CAPTURE_CONTEXT] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlCaptureContext", title_capture_context_import},
+    [TITLE_IMPORT_ENCODE_POINTER] = {"api-ms-win-core-util-l1-1-0.dll!EncodePointer", title_encode_pointer_import},
+    [TITLE_IMPORT_DECODE_POINTER] = {"api-ms-win-core-util-l1-1-0.dll!DecodePointer", title_decode_pointer_import},
 #ifdef TITLE_MODULE_SERVICES
     [TITLE_IMPORT_MODULE_HANDLE_A] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleHandleA", title_module_handle_a_import},
     [TITLE_IMPORT_MODULE_HANDLE_W] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleHandleW", title_module_handle_w_import},
@@ -528,11 +566,16 @@ static const struct {
     [TITLE_IMPORT_INITTERM_E] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initterm_e", title_initterm_e_import},
     [TITLE_IMPORT_LOAD_LIBRARY_A] = {"api-ms-win-core-libraryloader-l1-2-1.dll!LoadLibraryA", title_load_library_a_import},
     [TITLE_IMPORT_LOAD_LIBRARY_EX_W] = {"api-ms-win-core-libraryloader-l1-2-0.dll!LoadLibraryExW", title_load_library_ex_w_import},
+    [TITLE_IMPORT_DISABLE_THREAD_CALLS] = {"api-ms-win-core-libraryloader-l1-2-0.dll!DisableThreadLibraryCalls", title_disable_thread_calls_import},
     [TITLE_IMPORT_FLS_ALLOC] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsAlloc", title_fls_alloc_import},
     [TITLE_IMPORT_FLS_FREE] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsFree", title_fls_free_import},
     [TITLE_IMPORT_FLS_GET] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsGetValue", title_fls_get_import},
     [TITLE_IMPORT_FLS_SET] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsSetValue", title_fls_set_import},
     [TITLE_IMPORT_EXECUTE_ONEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_execute_onexit_table", title_execute_onexit_import},
+    [TITLE_IMPORT_CRT_ATEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_crt_atexit", title_crt_atexit_import},
+    [TITLE_IMPORT_CEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_cexit", title_cexit_import},
+    [TITLE_IMPORT_SET_UNHANDLED_FILTER] = {"api-ms-win-core-errorhandling-l1-1-0.dll!SetUnhandledExceptionFilter", title_set_unhandled_filter_import},
+    [TITLE_IMPORT_UNHANDLED_FILTER] = {"api-ms-win-core-errorhandling-l1-1-0.dll!UnhandledExceptionFilter", title_unhandled_exception_filter_import},
     [TITLE_IMPORT_ATOL] = {"api-ms-win-crt-convert-l1-1-0.dll!atol", title_atol_import},
     [TITLE_IMPORT_INIT_NARROW_ENV] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initialize_narrow_environment", title_init_narrow_environment_import},
     [TITLE_IMPORT_GET_INITIAL_NARROW_ENV] = {"api-ms-win-crt-runtime-l1-1-0.dll!_get_initial_narrow_environment", title_get_initial_narrow_environment_import},

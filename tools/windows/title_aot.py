@@ -183,7 +183,8 @@ def native_undefined(log, exports=(b"_rt_unit",), extra_host_symbols=()):
 
 
 def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
-                     *, install_name=INSTALL_NAME, exports=(b"_rt_unit",), extra_host_symbols=()):
+                     *, install_name=INSTALL_NAME, exports=(b"_rt_unit",), extra_host_symbols=(),
+                     instrumented_sources=()):
     stage = experiment.report["stages"]["compile"]
     stage["status"] = "failed"
     clang, linker, objdump, versions = ios.get_toolchain(llvm_bin)
@@ -194,6 +195,8 @@ def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
         obj = source.with_suffix(".o")
         # Upstream's multi-image host leaves IMG ownership to each generated rt_unit.c.
         host_flags = ["-DRT_MULTI"] if source.name == "rt_host.c" else []
+        if source in instrumented_sources:
+            host_flags.append("-fsanitize-coverage=trace-pc,bb,no-prune")
         experiment.command("compile", f"compile-{source.stem}", [
             clang, f"--target={ios.TARGET}", "-O2", "-ffp-contract=off", "-DRT_TSO",
             "-DRT_NEON_HELPERS", *host_flags, "-isysroot", sdk, "-c", source, "-o", obj,

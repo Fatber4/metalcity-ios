@@ -18,6 +18,7 @@ import aot_multimodule as multi
 import ios_toolchain as ios
 from title_aot import Experiment, MAX_IMAGE, run, select_module
 from title_import_resolver import ImportResolver
+from title_unwind_metadata import audit_unwind_metadata
 import title_inspection
 from test_ios_toolchain import sample_macho
 
@@ -30,6 +31,29 @@ def module(path, code=4096, image=32768, tls=False):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_unwind_metadata_counts_handlers_and_checks_chains(self):
+        image = bytearray(256)
+        sections = [(16, 48, 0x60000000), (64, 128, 0x40000000)]
+        struct.pack_into("<III", image, 64, 16, 24, 96)
+        struct.pack_into("<III", image, 76, 24, 32, 112)
+        image[96:104] = bytes([9, 1, 1, 0, 1, 0x32, 0, 0])  # EH, ALLOC_SMALL
+        struct.pack_into("<I", image, 104, 40)
+        image[112] = 33  # CHAININFO
+        struct.pack_into("<III", image, 116, 16, 24, 96)
+        report = audit_unwind_metadata(image, sections, 64, 24, [40])
+        self.assertEqual(report["errors"], {})
+        self.assertEqual(report["runtimeFunctionCount"], 2)
+        self.assertEqual(report["chainedRecordCount"], 1)
+        self.assertEqual(report["liftedLanguageHandlerCount"], 1)
+        self.assertEqual(report["opcodes"], {2: 1})
+        self.assertFalse(report["dispatchTested"])
+        struct.pack_into("<I", image, 124, 112)
+        report = audit_unwind_metadata(image, sections, 64, 24, [])
+        self.assertEqual(report["errors"], {"cyclic chained unwind record": 1})
+        image[101] = 0x11  # ALLOC_LARGE with two missing operand slots
+        report = audit_unwind_metadata(image, sections, 64, 12, [])
+        self.assertEqual(report["errors"], {"truncated unwind operation": 1})
+
     def test_initialization_plan_uses_lifted_entry_and_dependency_order(self):
         primary = dict(selected=dict(path="primary.dll", entryRVA="0x1000", tls=False,
                                      exceptionBytes=12, delayImportsPresent=False),
@@ -119,6 +143,62 @@ class AnalysisTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("METALCITY_TEST_TITLE_AOT") == "1", "requires the pinned AOT build job")
 class PinnedToolchainTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "uses native Win64 UCRT varargs")
+    def test_native_secure_format_contract(self):
+        ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
+        formatter = getattr(ucrt, "__stdio_common_vsprintf_s")
+        formatter.argtypes = [ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t,
+                              ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p]
+        formatter.restype = ctypes.c_int
+        errno = ucrt._errno
+        errno.restype = ctypes.POINTER(ctypes.c_int)
+        install = ucrt._set_thread_local_invalid_parameter_handler
+        install.argtypes, install.restype = [ctypes.c_void_p], ctypes.c_void_p
+        calls = []
+        callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.c_uint, ctypes.c_size_t)(lambda *_: calls.append(True))
+        previous = install(callback)
+        saved = errno()[0]
+        text = ctypes.create_string_buffer(b"guest")
+        args = (ctypes.c_uint64 * 3)(0xABCDEF01FFFFFFF9, 0x4004000000000000, ctypes.addressof(text))
+        try:
+            for fmt, capacity, expected, code, output, invalid_calls in (
+                (b"%ld %.1f %s", 32, 12, 0, b"-7 2.5 guest", 0),
+                (b"%ld %.1f", 4, -1, 34, b"", 1),
+                (b"%n", 32, -1, 22, b"", 1),
+                (None, 32, -1, 22, b"", 1),
+            ):
+                with self.subTest(format=fmt, capacity=capacity):
+                    dest = ctypes.create_string_buffer(capacity)
+                    calls.clear()
+                    errno()[0] = 0
+                    result = formatter(0, dest, capacity, fmt, None, args)
+                    self.assertEqual((result, errno()[0], dest.value, len(calls)),
+                                     (expected, code, output, invalid_calls))
+        finally:
+            install(previous)
+            errno()[0] = saved
+
+    @unittest.skipUnless(os.name == "nt", "uses native Win64 RtlVirtualUnwind")
+    def test_pinned_unwinder_against_synthetic_metadata(self):
+        upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
+        seh = upstream / "crates/baremetal-loader/src/native/seh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, executable = root / "unwind.rs", root / "unwind.exe"
+            source.write_text(
+                "#![allow(dead_code)]\n" + "".join(
+                    f"#[path = {json.dumps(path.as_posix())}] mod {path.stem};\n"
+                    for path in (seh / "context.rs", seh / "unwind.rs")
+                ) + f"include!({json.dumps((ios.FIXTURES / 'title_unwind_reference.rs').as_posix())});\n",
+                encoding="utf-8")
+            linker = os.environ.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")
+            ios.run_tool(["rustc", "--edition=2024", "--test",
+                          *(["-C", f"linker={linker}"] if linker else []), source, "-o", executable])
+            completed = subprocess.run([executable], capture_output=True, timeout=15)
+            self.assertEqual(completed.returncode, 0, (completed.stdout + completed.stderr).decode(errors="replace"))
+            self.assertIn(b"5 passed", completed.stdout)
+
     @unittest.skipUnless(os.name == "nt", "uses native Win64 CRT imports")
     def test_title_crt_and_hle_guest_matches_native(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
@@ -150,13 +230,15 @@ class PinnedToolchainTests(unittest.TestCase):
                                  ("GetCurrentThreadId", "GetCurrentProcess"))
             errors = import_lib("api-ms-win-core-errorhandling-l1-1-0.dll", ("GetLastError", "SetLastError"))
             rtl = import_lib("api-ms-win-core-rtlsupport-l1-1-0.dll", ("RtlPcToFileHeader", "RtlCaptureContext"))
+            util = import_lib("api-ms-win-core-util-l1-1-0.dll", ("EncodePointer", "DecodePointer"))
+            process_exit = import_lib("kernel32.dll", ("ExitProcess",))
             native, guest_obj = output / "guest.dll", output / "guest.obj"
             ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                           ios.FIXTURES / "title_crt_guest.s", "-o", guest_obj])
             ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/export:title_crt_guest",
-                          f"/out:{native}", guest_obj, heap, string, runtime, threads, errors, rtl, interlocked])
+                          f"/out:{native}", guest_obj, heap, string, runtime, threads, errors, rtl, interlocked, util])
             metadata = inspect_module(native, native.name)
-            self.assertEqual(len(metadata["imports"]), 15)
+            self.assertEqual(len(metadata["imports"]), 17)
             self.assertTrue(all(title_inspection.binding_for(row) for row in metadata["imports"]))
             defines = {"TITLE_CRT_IMAGE_BYTES": metadata["imageSize"],
                        "TITLE_CRT_ENTRY": metadata["exports"][0]["rva"]}
@@ -176,7 +258,8 @@ class PinnedToolchainTests(unittest.TestCase):
                 compile_coff(source, obj, includes)
                 objs.append(obj)
             translated = output / "lifted.dll"
-            ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", f"/out:{translated}", *objs, heap])
+            ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", f"/out:{translated}", *objs, heap,
+                          process_exit])
             # Run the lifted code in a subprocess so a bad dispatch fails the test without terminating the suite.
             command = (
                 "import ctypes, sys\n"
@@ -210,7 +293,7 @@ class PinnedToolchainTests(unittest.TestCase):
             invalid = subprocess.run([sys.executable, "-c", boundary_command, translated, "2"],
                                      capture_output=True, timeout=15)
             self.assertIn(b"Entering synthetic guest", invalid.stdout)
-            self.assertEqual(invalid.returncode & 0xFFFFFFFF, 0xC000001D)
+            self.assertEqual(invalid.returncode, 93)
 
     @unittest.skipUnless(os.name == "nt", "uses a native Windows test library")
     def test_title_dispatch_table_with_extra_entries(self):
@@ -269,6 +352,10 @@ class PinnedToolchainTests(unittest.TestCase):
                 self.assertEqual(test(filetime.value, process()), 0)
                 self.assertEqual(compiled.title_narrow_environment_test(), 0)
                 self.assertEqual(compiled.title_narrow_arguments_test(), 0)
+                self.assertEqual(compiled.title_thread_notices_test(), 0)
+                self.assertEqual(compiled.title_crt_exit_test(), 0)
+                self.assertEqual(compiled.title_pointer_cookie_test(), 0)
+                self.assertEqual(compiled.title_exception_filter_test(), 0)
                 ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
                 ucrt.atol.argtypes, ucrt.atol.restype = [ctypes.c_char_p], ctypes.c_long
                 ucrt._errno.restype = ctypes.POINTER(ctypes.c_int)

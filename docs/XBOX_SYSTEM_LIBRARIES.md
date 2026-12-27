@@ -47,6 +47,8 @@ The [next system services batch](REAL_TITLE_COMPATIBILITY.md#shared-system-servi
 
 The [runtime binding report](REAL_TITLE_COMPATIBILITY.md#runtime-binding-report) adds queries of registered DLLs and direct exports, immutable Win64 function-table lookup, the guest CPU feature policy, and bounded CRT initializer tables. The [next batch](REAL_TITLE_COMPATIBILITY.md#final-system-import-integration) retains prepared images, adds explicit FLS cleanup, provides critical-section ownership, and drains owned CRT exit tables. Loading new images, thread exit notifications and guest exception dispatch still require runtime integration.
 
+The [synthetic supervisor](CONTROLLED_DLL_INITIALIZATION.md) exercises the current-process termination contract and default CRT abort paths within a controlled guest. Those providers remain unavailable in real DLL inspection.
+
 ## Changed files
 
 - Created `tools/windows/aot_xbox_clock.py`, `tools/windows/test_aot_xbox_clock.py`, `tools/windows/fixtures/xbox_clock.s`, `tools/windows/fixtures/xbox_clock_bridge.c`, `SSDProbe/Sources/XboxClockABI.h`, `SSDProbe/Sources/XboxClockDiagnostic.swift` and this guide.

@@ -312,7 +312,7 @@ The 15 remaining slots each have a distinct import identity. The pending groups 
 
 ### Controlled initialization and launcher budget
 
-The next Windows build prepares **49/63 bindings**, with 19/22 primary and 30/41 dependency. It preserves 209 relocations, 364 function mappings and both cross-module entries. The actual dependency graph still gives dependency → primary, with both entry points present in the lifted registry. The 48/63 LiveContainer result remains the latest device verification.
+The first Windows build in this milestone prepared **49/63 bindings**, with 19/22 primary and 30/41 dependency. It preserved 209 relocations, 364 function mappings and both cross-module entries. The dependency graph gives dependency → primary, with both entry points present in the lifted registry.
 
 The new `_configure_narrow_argv` provider adapts the process-owned argument state in the pinned BareMetalVI-iOS `crates/baremetal-hle/src/host_posix/ucrt/runtime.rs`. This isolated DLL session supplies one literal guest program name and no other arguments. Both argument modes use that vector since the configured command line has no wildcard operands. The implementation preserves existing values in no-arguments mode, validates the mode and provides session-owned argument accessors. Tests cover initialization, invalid modes and reset. The guest receives no host command line. [Microsoft CRT argument globals](https://learn.microsoft.com/en-us/cpp/c-runtime-library/argc-argv-wargv)
 
@@ -320,7 +320,33 @@ The Windows synthetic runner executes the lifted fixture in a disposable subproc
 
 The 14 unresolved slots still need thread notifications, CRT shutdown and variadic formatting, guest-only termination, exception delivery and unwind, and a compatible process-scoped pointer policy. LiveContainer and standalone SideStore results should record separate process headroom and launch conditions. See the [launcher memory budget and signing notes](IOS_MEMORY_SIGNING.md#launcher-memory-budget).
 
-Use the 0.4.15 generic IPA from **BareMetalVI AOT Subsystem CI** on the controlled-initialization branch. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. Package the fresh paired framework with `title_inspection.py package --require-memory-report`. This check rejects the old generic app. For standalone testing, sign and open MetalCity from the Home Screen. For LiveContainer testing, import into the intended signed host and open it there. Run **Diagnostics → CPU and System APIs → Check DLL initialization readiness** twice. Expect 49/63 bindings, the initialization memory report, both initializers marked NOT RUN, and clean teardown. Record app build, diagnostic identity, launch method, binding and mapping counts, attach order, blocker messages, memory and timings. Keep title-specific output local.
+### Paired runtime subsystem integration
+
+The Windows builds prepared 50/63 after module notification policy, 51/63 after CRT exit cleanup, 52/63 after process pointer state, and **54/63** after direct exception-filter dispatch.
+
+**DEVICE VERIFIED** — App 0.4.15 (92) reported **54/63 bindings** on both runs, with nine unresolved slots, zero invalid bindings, 2/2 cross-module bindings and zero live allocations or handles after cleanup. The detailed run reported 21/22 primary and 33/41 dependency bindings, 209/209 DIR64 relocations and 364/364 function mappings. The diagnostic build identity matched the combined IPA. Reported run times were 29.678 ms and 4.205 ms. The highest sampled footprint was 38.5 MB and the minimum sampled process headroom was 5.96 GB. The log did not state the signing method. Both initializers remained unexecuted, and the attach plan remained dependency first.
+
+The 0.4.16 milestone retains this pair and adds the separate [synthetic execution boundary diagnostic](CONTROLLED_DLL_INITIALIZATION.md).
+
+| Dependency order | Integrated behavior and limits |
+| --- | --- |
+| Image registration and thread state | The per-image policy follows BareMetalVI-iOS `native/run.rs::disable_thread_calls`. It accepts a registered DLL handle, rejects static TLS and leaves process notifications enabled. The synthetic lifecycle checks that the opt-out survives repeated calls and is cleared by registry teardown. The prepared pair has no static TLS directory. Guest thread creation, PE TLS initialization, and FLS thread-exit callbacks remain outside the inspection session. |
+| Guest CRT lifetime | The process exit list follows `host_posix/ucrt/runtime.rs::AT_EXIT` and `run_handlers`. `_cexit` drains registered callbacks in reverse order, including callbacks added during cleanup, and returns to the guest. The process currently has no guest CRT stream handles. The DLL-local on-exit table remains separate. |
+| Guest process pointer state | `EncodePointer` and `DecodePointer` share a per-session OS-generated cookie. The synthetic lifted guest and native Win64 fixture both check that the pair returns the original pointer. The pinned upstream pair returns its input unchanged. |
+| Direct exception-filter dispatch | The process owns the top-level filter and can replace or clear it. An explicit `UnhandledExceptionFilter` call validates the guest exception/context records, dispatches the registered target and returns its disposition. Synthetic checks cover invalid records, handler replacement, recursion and context edits. Automatic SEH delivery and context restore remain gated. |
+
+The private unwind audit found 46 primary runtime functions with ten chained unwind records and 236 dependency runtime functions with two version-2 records. All five distinct language-handler addresses appear in the lifted registry. This checks the immutable metadata and handler targets. It leaves guest frame unwinding, handler invocation from a fault, and restoration of a modified context unverified.
+
+| Remaining imports | Dependency |
+| --- | --- |
+| `TerminateProcess`, `abort`, `terminate` | Guest-only termination must return control to the app with ownership and synchronization state recoverable. The pinned runtime can abort the host. The existing subprocess deadline contains fixture failures on Windows. |
+| `__stdio_common_vsprintf_s` | Requires the pinned formatter with checked Win64 `va_list` reads, guest argument pointers, locale and invalid-parameter policy. |
+| `RtlVirtualUnwind` | Requires the pinned frame walker adapted to owned guest stack memory, checked Win64 output records, chained entries and version-2 epilogues. |
+| `RaiseException`, `RtlUnwind`, `RtlUnwindEx`, `_seh_filter_dll` | Requires the frame walker, an active guest exception dispatcher, language handlers and tested continuation at a lifted landing pad. |
+
+The newer [BareMetalVI revision](https://github.com/BareMetalVI/BareMetalVI/tree/61a69be45fc45985b9d40f1ea3abcac7c7cfa174) has identical frame-walker and CRT formatter sources. Its fatal exception path still exits or aborts the host. [VIvid](https://github.com/Deya012/VIvid/tree/5957122b9de041a0927707b840c85ecb964f6afd) supplies another loader dispatch reference. [LARP](https://github.com/larp-more-better/larp-more-better/tree/8e9044a022072158ce0f7ff0b7ecd2151727cf10) handles guest TLS on a native Windows execution path. These comparisons leave the iOS dependency pinned.
+
+Use the 0.4.15 generic IPA from **BareMetalVI AOT Subsystem CI** on the controlled-initialization branch. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. Package the final paired framework with `title_inspection.py package --require-memory-report`. Sign the resulting private IPA and run **Diagnostics → CPU and System APIs → Check DLL initialization readiness** twice. Expect 54/63 bindings, the memory report, both initializers marked NOT RUN, and clean teardown. Record app build, diagnostic identity, signing and launch method, binding and mapping counts, attach order, blocker messages, memory and timings. Keep title-specific output local.
 
 The private AOT records show that both PE entry points were lifted and the dependency precedes the primary DLL. Neither reports static TLS or delay imports. Both carry exception metadata. The planning step uses normal PE imports to reject dependency cycles and records entry RVAs only in the private report. Static metadata does not establish that the CRT, guest thread state or unwind paths are ready.
 

@@ -3,6 +3,54 @@ static int title_callback_available(const Cpu *cpu, u64 address);
 static u32 title_call_initializer(u64 address);
 enum { TITLE_INITIALIZER_LIMIT = 128 };
 
+/* The process list is separate from DLL-owned _onexit_table_t values.
+ * Adapted from BareMetalVI-iOS ucrt/runtime.rs::AT_EXIT and run_handlers.
+ * A controlled session has one guest process and no guest stream handles. */
+static struct {
+    u64 callbacks[TITLE_INITIALIZER_LIMIT];
+    unsigned count;
+    int running;
+} title_crt_exit;
+
+static void title_crt_exit_reset(void) {
+    memset(&title_crt_exit, 0, sizeof title_crt_exit);
+}
+
+static void title_crt_atexit_import(Cpu *cpu) {
+    TitleThreadContext *thread = title_active_crt_context(cpu);
+    u64 callback = cpu->r[1];
+    cpu->r[0] = UINT32_MAX;
+    if (!thread) return;
+    if (!callback || !title_callback_available(cpu, callback)) {
+        thread->crtErrno = 22;
+        return;
+    }
+    if (title_crt_exit.count == TITLE_INITIALIZER_LIMIT) {
+        thread->crtErrno = 12;
+        return;
+    }
+    title_crt_exit.callbacks[title_crt_exit.count++] = callback;
+    cpu->r[0] = 0;
+}
+
+static void title_cexit_import(Cpu *cpu) {
+    TitleThreadContext *thread = title_active_crt_context(cpu);
+    if (!thread || title_crt_exit.running) return;
+    title_crt_exit.running = 1;
+    unsigned executed = 0;
+    while (title_crt_exit.count) {
+        u64 callback = title_crt_exit.callbacks[title_crt_exit.count - 1];
+        if (executed == TITLE_INITIALIZER_LIMIT || !title_callback_available(cpu, callback)) {
+            thread->crtErrno = 22;
+            break;
+        }
+        title_crt_exit.callbacks[--title_crt_exit.count] = 0;
+        ++executed;
+        (void)title_call_initializer(callback);
+    }
+    title_crt_exit.running = 0;
+}
+
 static u32 title_run_initializers(Cpu *cpu, int stopOnError) {
     u64 first = cpu->r[1], end = cpu->r[2];
     if (first == end) return 0;

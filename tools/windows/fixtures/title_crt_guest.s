@@ -22,6 +22,12 @@ title_crt_guest:
         je      synthetic_spin
         cmpl    $1, %edx
         jne     failed
+        movq    1312(%rsp), %rcx
+        callq   *__imp_EncodePointer(%rip)
+        movq    %rax, %rcx
+        callq   *__imp_DecodePointer(%rip)
+        cmpq    1312(%rsp), %rax
+        jne     failed
         movl    $0x617263, %ebx
         movd    %ebx, %xmm1
         leaq    32(%rsp), %rcx

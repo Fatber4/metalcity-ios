@@ -25,7 +25,15 @@ static u8 *title_active_teb(const Cpu *cpu) {
 static u64 title_registered_pc_base(u64 pc) {
     return IMG && pc - (u64)IMG < TITLE_CRT_IMAGE_BYTES ? (u64)IMG : 0;
 }
-void rt_trap(const char *reason) { (void)reason; __builtin_trap(); }
+__declspec(dllimport) __declspec(noreturn) void __stdcall ExitProcess(unsigned code);
+void rt_trap(const char *reason) {
+    /* This fixture runs only in a child process. Give an invalid-token
+     * rejection a distinct status from other traps and native faults. */
+    const char expected[] = "invalid fixture token";
+    unsigned index = 0;
+    while (expected[index] && expected[index] == reason[index]) ++index;
+    ExitProcess(expected[index] == reason[index] ? 93u : 94u);
+}
 #include "title_system_imports.h"
 #include "title_attach_sequence.h"
 
@@ -49,6 +57,7 @@ static u32 run_lifted(u32 reason, u64 reserved, int invalidTarget) {
     u8 *teb = guest.teb;
     Cpu cpu = {0};
     title_teb_initialize(teb, 1, 2);
+    title_pointer_cookie_set(0x753801baaa636d60ull);
     test_teb = teb;
     stack_base = (u64)stack;
     stack_size = sizeof stack;
@@ -74,6 +83,8 @@ static u32 run_lifted(u32 reason, u64 reserved, int invalidTarget) {
     st64(image + TITLE_INTERLOCKEDFLUSHSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_FLUSH]);
     st64(image + TITLE_STRCPY_S_IAT, (u64)&tokens[TITLE_IMPORT_STRCPY_S]);
     st64(image + TITLE__INITIALIZE_ONEXIT_TABLE_IAT, (u64)&tokens[TITLE_IMPORT_ONEXIT_INIT]);
+    st64(image + TITLE_ENCODEPOINTER_IAT, (u64)&tokens[TITLE_IMPORT_ENCODE_POINTER]);
+    st64(image + TITLE_DECODEPOINTER_IAT, (u64)&tokens[TITLE_IMPORT_DECODE_POINTER]);
     u32 result = 0;
     for (unsigned i = 0; i < rt_table_n; ++i) {
         if (rt_table[i].rva != TITLE_CRT_ENTRY || rt_table[i].pad) continue;
@@ -82,6 +93,7 @@ static u32 run_lifted(u32 reason, u64 reserved, int invalidTarget) {
         break;
     }
     title_heap_clear();
+    title_pointer_cookie_set(0);
     test_teb = NULL;
     stack_base = stack_size = 0;
     IMG = NULL;

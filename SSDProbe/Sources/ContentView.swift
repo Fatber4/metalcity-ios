@@ -298,6 +298,19 @@ struct DiagnosticsView: View {
                         runTitleInspection(checkInitialization: true)
                     }
                     .disabled(isRunningCPUFramework)
+                    Button("Run controlled DLL initialization diagnostic") {
+                        isRunningAOTMultiModule = true
+                        Task {
+                            let sampled = await RDNA2CompilerDiagnostic.measured {
+                                TitleBoundaryDiagnostic.run()
+                            }
+                            let report = sampled.lines
+                            aotMultiModuleReport = report.joined(separator: "\n")
+                            for line in report { log("Controlled initialization \(line)") }
+                            isRunningAOTMultiModule = false
+                        }
+                    }
+                    .disabled(isRunningCPUFramework)
                     Button(isRunningSystemAPI ? "Running…" : "Run system API bridge test") {
                         isRunningSystemAPI = true
                         Task {

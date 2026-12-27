@@ -6,6 +6,8 @@
 /* The bounded Darwin sysroot does not provide unistd.h. Darwin pid_t is int. */
 extern int getpid(void);
 #endif
+/* Darwin libSystem. The pinned minimal sysroot omits this declaration. */
+extern void arc4random_buf(void *buffer, size_t length);
 
 typedef struct { u32 rva, size, flags; } TitleSection;
 typedef struct { u32 slot, target; } TitleFixup;
@@ -42,6 +44,7 @@ struct TitleImage {
     unsigned namedExportCount;
     u32 runtimeTableRVA, runtimeTableCount;
     u32 liftedEntryRVA;
+    int hasTLS;
 };
 
 static u8 busy;
@@ -120,7 +123,7 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
     return in_registered_image(&primary_image, ptr, width, required, forbidden);
 }
 
-static u32 title_module_references[2];
+static u32 title_module_references[TITLE_MODULE_LIMIT];
 
 static const TitleImage *title_image_at(unsigned index) {
     if (index >= images_n()) return NULL;
@@ -147,7 +150,8 @@ static int title_module_at(unsigned index, TitleModule *module) {
     const TitleImage *image = title_image_at(index);
     if (!image || images[index].base != *image->unit->img) return 0;
     *module = (TitleModule){image->name, image->namedExports, image->namedExportCount,
-                            (u64)images[index].base, image->runtimeTableRVA, image->runtimeTableCount};
+                            (u64)images[index].base, image->runtimeTableRVA, image->runtimeTableCount,
+                            image->liftedEntryRVA, image->hasTLS};
     return 1;
 }
 
@@ -190,6 +194,10 @@ static u32 title_call_initializer(u64 address) {
 
 static void title_call_fls_callback(u64 target, u64 value) {
     (void)rt_call_guest(target, &value, 1, 0, NULL);
+}
+
+static u32 title_call_exception_filter(u64 target, u64 pointers) {
+    return (u32)rt_call_guest(target, &pointers, 1, 0, NULL);
 }
 
 static pthread_mutex_t title_critical_mutexes[TITLE_CS_LIMIT];
@@ -343,6 +351,10 @@ static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
 }
 
 static void clear_registry(void) {
+    title_thread_notices_reset();
+    title_crt_exit_reset();
+    title_pointer_cookie_set(0);
+    title_exception_filters_reset();
     title_narrow_arguments_reset();
     title_narrow_environment_reset();
     memset(title_module_references, 0, sizeof title_module_references);
@@ -389,6 +401,9 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
     title_teb_initialize(teb, title_process_id(), 1);
     title_session_teb = teb;
     title_session_context = &guest;
+    u64 cookie = 0;
+    while (!cookie) arc4random_buf(&cookie, sizeof cookie);
+    title_pointer_cookie_set(cookie);
     rt_thread_init(teb, NULL, NULL);
     if (!register_image(&primary_image, 0, &primary_buffer, report, &details->primaryGuestBase)) {
         status = 3;
