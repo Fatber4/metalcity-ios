@@ -36,13 +36,13 @@ static void boundary_process(Cpu *cpu) {
 static void boundary_abort(Cpu *cpu) {
     (void)cpu;
     ++title_boundary_active->result->imports;
-    title_boundary_stop(METALCITY_BOUNDARY_ABORTED, 3);
+    title_boundary_abort_guest();
 }
 
 static void boundary_terminate(Cpu *cpu) {
     (void)cpu;
     ++title_boundary_active->result->imports;
-    title_boundary_stop(METALCITY_BOUNDARY_CPP_TERMINATED, 3);
+    title_boundary_terminate_guest();
 }
 
 static void boundary_nested(Cpu *cpu) {

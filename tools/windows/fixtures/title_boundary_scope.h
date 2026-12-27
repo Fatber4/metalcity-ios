@@ -71,3 +71,11 @@ static int title_boundary_terminate_process(uint64_t handle, uint32_t status) {
     title_boundary_stop(METALCITY_BOUNDARY_TERMINATED, status);
     return 0;
 }
+
+static void title_boundary_abort_guest(void) {
+    title_boundary_stop(METALCITY_BOUNDARY_ABORTED, 3);
+}
+
+static void title_boundary_terminate_guest(void) {
+    title_boundary_stop(METALCITY_BOUNDARY_CPP_TERMINATED, 3);
+}

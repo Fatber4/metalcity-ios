@@ -15,22 +15,13 @@ pub(crate) struct ReadableRegion<'a> {
     pub contents: &'a [u8],
 }
 
-struct CheckedArgs<'a> {
-    regions: &'a [ReadableRegion<'a>],
+struct CheckedArgs<R> {
+    read: R,
     next: u64,
     consumed: usize,
 }
 
-impl CheckedArgs<'_> {
-    fn bytes_at(&self, address: u64, bytes: usize) -> Option<&[u8]> {
-        let mut matches = self.regions.iter().filter_map(|region| {
-            let start = usize::try_from(address.checked_sub(region.address)?).ok()?;
-            region.contents.get(start..start.checked_add(bytes)?)
-        });
-        let matched = matches.next()?;
-        matches.next().is_none().then_some(matched)
-    }
-
+impl<R: Fn(u64, &mut [u8]) -> bool> CheckedArgs<R> {
     fn units(&self, address: u64, wide: bool, precision: Option<usize>) -> Option<Vec<u32>> {
         let step = if wide { 2 } else { 1 };
         let max = precision.unwrap_or(MAX_FIELD);
@@ -39,9 +30,12 @@ impl CheckedArgs<'_> {
         }
         let mut output = Vec::new();
         for index in 0..max {
-            let bytes = self.bytes_at(address.checked_add((index * step) as u64)?, step)?;
+            let mut bytes = [0; 2];
+            if !(self.read)(address.checked_add((index * step) as u64)?, &mut bytes[..step]) {
+                return None;
+            }
             let unit = if wide {
-                u32::from(u16::from_le_bytes(bytes.try_into().ok()?))
+                u32::from(u16::from_le_bytes(bytes))
             } else {
                 u32::from(bytes[0])
             };
@@ -58,22 +52,24 @@ impl CheckedArgs<'_> {
         if precision.is_some() {
             return Some(output);
         }
-        self.bytes_at(address.checked_add((max * step) as u64)?, step)?
-            .iter()
-            .all(|byte| *byte == 0)
-            .then_some(output)
+        let mut end = [0; 2];
+        ((self.read)(address.checked_add((max * step) as u64)?, &mut end[..step])
+            && end == [0; 2]).then_some(output)
     }
 }
 
-impl Args for CheckedArgs<'_> {
+impl<R: Fn(u64, &mut [u8]) -> bool> Args for CheckedArgs<R> {
     fn u64(&mut self) -> Option<u64> {
         if self.next % 8 != 0 || self.consumed == MAX_SLOTS {
             return None;
         }
-        let value = u64::from_le_bytes(self.bytes_at(self.next, 8)?.try_into().ok()?);
+        let mut bytes = [0; 8];
+        if !(self.read)(self.next, &mut bytes) {
+            return None;
+        }
         self.next = self.next.checked_add(8)?;
         self.consumed += 1;
-        Some(value)
+        Some(u64::from_le_bytes(bytes))
     }
 
     fn read_string(&self, address: u64, wide: bool, precision: Option<usize>) -> Option<Vec<u32>> {
@@ -95,7 +91,7 @@ pub(crate) fn secure_printf(
     format: u64,
     locale: u64,
     slots: u64,
-    regions: &[ReadableRegion<'_>],
+    read: impl Fn(u64, &mut [u8]) -> bool,
 ) -> Result<usize, SecureFormatError> {
     use SecureFormatError::{InvalidParameter, Range};
     let first = destination.first_mut().ok_or(InvalidParameter)?;
@@ -104,7 +100,7 @@ pub(crate) fn secure_printf(
         return Err(InvalidParameter);
     }
     let mut args = CheckedArgs {
-        regions,
+        read,
         next: slots,
         consumed: 0,
     };
@@ -145,7 +141,16 @@ mod tests {
                 contents: text,
             },
         ];
-        let result = secure_printf(0, &mut destination, 0x1000, 0, 0x2000, &regions);
+        let result = secure_printf(0, &mut destination, 0x1000, 0, 0x2000, |address, out| {
+            let mut matches = regions.iter().filter_map(|region| {
+                let start = usize::try_from(address.checked_sub(region.address)?).ok()?;
+                region.contents.get(start..start.checked_add(out.len())?)
+            });
+            let Some(bytes) = matches.next() else { return false; };
+            if matches.next().is_some() { return false; }
+            out.copy_from_slice(bytes);
+            true
+        });
         (result, destination)
     }
 

@@ -179,6 +179,23 @@ class PinnedToolchainTests(unittest.TestCase):
             install(previous)
             errno()[0] = saved
 
+    @unittest.skipUnless(os.name == "nt", "uses native Win64 UCRT filters")
+    def test_native_dll_exception_filter_default_policy(self):
+        class ExceptionPointers(ctypes.Structure):
+            _fields_ = [("record", ctypes.c_void_p), ("context", ctypes.c_void_p)]
+
+        ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
+        handler = ucrt._seh_filter_dll
+        handler.argtypes = [ctypes.c_uint32, ctypes.POINTER(ExceptionPointers)]
+        handler.restype = ctypes.c_int
+        record = (ctypes.c_uint32 * 38)()
+        context = (ctypes.c_uint64 * 154)()
+        pointers = ExceptionPointers(ctypes.addressof(record), ctypes.addressof(context))
+        for code in (0xC0000005, 0xC000001D, 0xE06D7363, 0xC0000094, 0x80000003, 0xC000008E):
+            with self.subTest(code=hex(code)):
+                record[0] = code
+                self.assertEqual(handler(code, ctypes.byref(pointers)), 0)
+
     def test_pinned_secure_format_uses_checked_guest_ranges(self):
         from title_secure_format import prepare_printf
 
@@ -189,15 +206,23 @@ class PinnedToolchainTests(unittest.TestCase):
             prepare_printf(upstream, root / "printf_engine.rs")
             source, executable = root / "secure_format.rs", root / "secure_format.exe"
             source.write_text(
-                f"#[path = {json.dumps((ios.FIXTURES / 'title_checked_printf.rs').as_posix())}] mod checked_printf;\n"
-                "mod printf_engine;\n", encoding="utf-8",
+                "#![allow(dead_code)]\nmod printf_engine;\n" + "".join(
+                    f"#[path = {json.dumps(path.as_posix())}] mod {name};\n"
+                    for name, path in {
+                        "checked_printf": ios.FIXTURES / "title_checked_printf.rs",
+                        "checked_runtime": ios.FIXTURES / "title_checked_runtime.rs",
+                        "checked_unwind": ios.FIXTURES / "title_checked_unwind.rs",
+                        "context": upstream / "crates/baremetal-loader/src/native/seh/context.rs",
+                        "unwind": upstream / "crates/baremetal-loader/src/native/seh/unwind.rs",
+                    }.items()
+                ), encoding="utf-8",
             )
             linker = os.environ.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")
             ios.run_tool(["rustc", "+1.98.1", "--edition=2024", "--test",
                           *(["-C", f"linker={linker}"] if linker else []), source, "-o", executable])
             completed = subprocess.run([executable], capture_output=True, timeout=15)
             self.assertEqual(completed.returncode, 0, completed.stdout.decode(errors="replace"))
-            self.assertIn(b"2 passed", completed.stdout)
+            self.assertIn(b"7 passed", completed.stdout)
 
     @unittest.skipUnless(os.name == "nt", "uses native Win64 RtlVirtualUnwind")
     def test_pinned_unwinder_against_synthetic_metadata(self):

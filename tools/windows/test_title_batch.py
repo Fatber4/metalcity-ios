@@ -32,6 +32,12 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(plan["attachOrder"], ["lib/engine.dll"])
         self.assertEqual(plan["guestImageBytes"], 12288)
         self.assertEqual(plan["tlsModules"], ["lib/engine.dll"])
+        startup = batch.module_startup_plan(executable, True, plan["imports"]["game.exe"],
+                                            plan["edges"]["game.exe"], True)
+        self.assertEqual(startup["localExportCandidates"], 2)
+        self.assertEqual(startup["dependencies"], ["lib/engine.dll"])
+        self.assertIn("full-title live IAT verification pending", startup["blockers"])
+        self.assertIn("exception dispatch and checked continuation pending", startup["blockers"])
 
 
 @unittest.skipUnless(os.name == "nt" and os.environ.get("METALCITY_TEST_TITLE_AOT") == "1",

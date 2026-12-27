@@ -54,6 +54,12 @@ enum TitleImportKind {
     TITLE_IMPORT_DECODE_POINTER,
     TITLE_IMPORT_SET_UNHANDLED_FILTER,
     TITLE_IMPORT_UNHANDLED_FILTER,
+    TITLE_IMPORT_SECURE_FORMAT,
+    TITLE_IMPORT_VIRTUAL_UNWIND,
+    TITLE_IMPORT_TERMINATE_PROCESS,
+    TITLE_IMPORT_ABORT,
+    TITLE_IMPORT_TERMINATE,
+    TITLE_IMPORT_SEH_FILTER_DLL,
     TITLE_IMPORT_LIMIT
 };
 
@@ -479,6 +485,36 @@ static void title_processor_feature_import(Cpu *cpu) {
 #include "title_critical_imports.h"
 #endif
 
+#ifdef TITLE_CHECKED_RUNTIME
+static u64 title_stack_low(void);
+static u64 title_stack_high(void);
+static void title_virtual_unwind_import(Cpu *cpu);
+#include "title_checked_runtime.h"
+
+/* Matches upstream _seh_filter_dll for the default DLL CRT policy.
+ * The native UCRT leaves dispatch to SEH for both C++ and ordinary faults. */
+static void title_seh_filter_dll_import(Cpu *cpu) {
+    cpu->r[0] = 0; /* EXCEPTION_CONTINUE_SEARCH */
+}
+
+static void title_terminate_process_import(Cpu *cpu) {
+    if (title_active_teb(cpu) && title_boundary_active)
+        (void)title_boundary_terminate_process(cpu->r[1], (u32)cpu->r[2]);
+    cpu->r[0] = 0;
+    title_error(cpu, 6);
+}
+
+static void title_abort_import(Cpu *cpu) {
+    if (title_active_teb(cpu)) title_boundary_abort_guest();
+    rt_trap("guest abort outside a supervised execution scope");
+}
+
+static void title_terminate_import(Cpu *cpu) {
+    if (title_active_teb(cpu)) title_boundary_terminate_guest();
+    rt_trap("guest terminate outside a supervised execution scope");
+}
+#endif
+
 /* Same lookup and output contract as native/seh/dispatch.rs, limited to
  * registered PE mappings and an owned writable guest output. */
 static void title_pc_to_file_header_import(Cpu *cpu) {
@@ -534,6 +570,14 @@ static const struct {
     const char *name;
     void (*handler)(Cpu *);
 } title_import_adapters[TITLE_IMPORT_LIMIT] = {
+#ifdef TITLE_CHECKED_RUNTIME
+    [TITLE_IMPORT_SECURE_FORMAT] = {"api-ms-win-crt-stdio-l1-1-0.dll!__stdio_common_vsprintf_s", title_secure_format_import},
+    [TITLE_IMPORT_VIRTUAL_UNWIND] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlVirtualUnwind", title_virtual_unwind_import},
+    [TITLE_IMPORT_TERMINATE_PROCESS] = {"api-ms-win-core-processthreads-l1-1-0.dll!TerminateProcess", title_terminate_process_import},
+    [TITLE_IMPORT_ABORT] = {"api-ms-win-crt-runtime-l1-1-0.dll!abort", title_abort_import},
+    [TITLE_IMPORT_TERMINATE] = {"api-ms-win-crt-runtime-l1-1-0.dll!terminate", title_terminate_import},
+    [TITLE_IMPORT_SEH_FILTER_DLL] = {"api-ms-win-crt-runtime-l1-1-0.dll!_seh_filter_dll", title_seh_filter_dll_import},
+#endif
     [TITLE_IMPORT_COPY] = {"vcruntime140.dll!memcpy", title_copy_import},
     [TITLE_IMPORT_COUNTER] = {"api-ms-win-core-profile-l1-1-0.dll!QueryPerformanceCounter", title_counter_import},
     [TITLE_IMPORT_FILETIME] = {"api-ms-win-core-sysinfo-l1-1-0.dll!GetSystemTimeAsFileTime", title_filetime_import},

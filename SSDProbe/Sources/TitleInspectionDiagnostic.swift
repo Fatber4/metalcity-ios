@@ -38,6 +38,7 @@ enum TitleInspectionDiagnostic {
         let dependency: Dependency?
         let pairDetailsVersion, crossBindings: UInt32?
         let initializationPlan: InitializationPlan?
+        let runtimeAdapterChecks: UInt32?
     }
 
     private struct InitializationPlan: Decodable {
@@ -110,6 +111,7 @@ enum TitleInspectionDiagnostic {
                               counts.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(value.importCount)
                           }) ?? true,
                           value.dependency.map({ value.abiVersion == 2 && $0.isValid }) ?? true,
+                          value.runtimeAdapterChecks.map({ $0 == 1 && value.abiVersion == 2 }) ?? true,
                           value.pairDetailsVersion.map({ version in
                               version == 2 && value.dependency?.crossBindings != nil &&
                                   value.crossBindings.map { $0 <= (value.importsSupported ?? 0) } == true
@@ -159,6 +161,10 @@ enum TitleInspectionDiagnostic {
                 }
                 let after = MemorySnapshot.current()
                 log.append("Inspection status \(status)")
+                if manifest.runtimeAdapterChecks == 1 {
+                    let result = status == 0 ? "PASS" : (status == 9 ? "FAIL" : "NOT RUN")
+                    log.append("Synthetic runtime adapter checks \(result) (secure formatting, DLL filter, guest termination and checked frame unwind)")
+                }
                 log.append("Primary DLL")
                 if manifest.pairDetailsVersion == 2 {
                     log.append("Primary guest base 0x\(String(details.primaryGuestBase, radix: 16))")

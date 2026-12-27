@@ -16,6 +16,7 @@ import aot_fixture as aot
 import ios_toolchain as ios
 from analyze_title import PE
 import title_aot
+from title_checked_runtime import build_runtime_archive
 from title_import_resolver import ImportResolver
 from title_unwind_metadata import audit_unwind_metadata
 
@@ -264,13 +265,52 @@ for contract, symbol, kind, handler, signature, doc, policy, source in (
 
 
 def binding_for(row):
-    return BINDINGS.get((row["module"].lower(), row["function"]))
+    key = row["module"].lower(), row["function"]
+    return BINDINGS.get(key) or CHECKED_BINDINGS.get(key)
+
+
+CHECKED_BINDINGS = {
+    ("api-ms-win-crt-runtime-l1-1-0.dll", "_seh_filter_dll"): (
+        "SEH_FILTER_DLL", "title_seh_filter_dll_import", "int (unsigned long, EXCEPTION_POINTERS *)",
+        "https://learn.microsoft.com/cpp/c-runtime-library/reference/seh-filter-dll-seh-filter-exe",
+        "default DLL CRT disposition, continue exception search",
+        f"{POSIX}/ucrt/runtime.rs::_seh_filter_dll",
+    ),
+    ("api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vsprintf_s"): (
+        "SECURE_FORMAT", "title_secure_format_import",
+        "int (uint64_t, char *, size_t, const char *, _locale_t, va_list)",
+        "https://learn.microsoft.com/cpp/c-runtime-library/reference/vsprintf-s-vsprintf-s-l-vswprintf-s-vswprintf-s-l",
+        "checked Win64 va_list, strings and output, default locale/options",
+        f"{POSIX}/ucrt/{{stdio,format,convert}}.rs",
+    ),
+    ("api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlVirtualUnwind"): (
+        "VIRTUAL_UNWIND", "title_virtual_unwind_import",
+        "PEXCEPTION_ROUTINE (DWORD, DWORD64, DWORD64, PRUNTIME_FUNCTION, PCONTEXT, PVOID *, PDWORD64, PKNONVOLATILE_CONTEXT_POINTERS)",
+        MS_API + "winnt/nf-winnt-rtlvirtualunwind",
+        "immutable registered image metadata, owned stack and checked CONTEXT outputs",
+        "crates/baremetal-loader/src/native/seh/unwind.rs::virtual_unwind",
+    ),
+    ("api-ms-win-core-processthreads-l1-1-0.dll", "TerminateProcess"): (
+        "TERMINATE_PROCESS", "title_terminate_process_import", "BOOL (HANDLE, UINT)",
+        MS_API + "processthreadsapi/nf-processthreadsapi-terminateprocess",
+        "supervised guest process pseudo handle only",
+        "crates/baremetal-hle/src/modules/kernel.rs::TerminateProcess",
+    ),
+    **{
+        ("api-ms-win-crt-runtime-l1-1-0.dll", name): (
+            name.upper(), f"title_{name}_import", "void (void)",
+            f"https://learn.microsoft.com/cpp/c-runtime-library/reference/{name}",
+            "supervised default CRT guest termination policy",
+            f"{POSIX}/ucrt/runtime.rs::{name}",
+        ) for name in ("abort", "terminate")
+    },
+}
 
 
 def import_support(row):
     binding = binding_for(row)
     if binding:
-        if binding[0] in CRT_KINDS:
+        if binding[0] in CRT_KINDS or binding[0] in {"SECURE_FORMAT", "ABORT", "TERMINATE", "SEH_FILTER_DLL"}:
             return "bounded CRT provider"
         if binding[0] in HLE_KINDS:
             return "bounded HLE provider"
@@ -328,6 +368,12 @@ def audit_import(row):
             result.update(executionLimit="session-owned callback storage and reverse dispatch; callback mutations of the table are rejected")
         if kind in CRT_EXIT_KINDS:
             result.update(executionLimit="bounded process callback stack; the current guest session provides no stream handles")
+        if kind == "SECURE_FORMAT":
+            result.update(executionLimit="default C locale/options, bounded strings, guest errno; no guest invalid-parameter callback")
+        if kind == "VIRTUAL_UNWIND":
+            result.update(executionLimit="one registered frame, optional nonvolatile-pointer output must be null; no handler execution or continuation")
+        if kind in {"TERMINATE_PROCESS", "ABORT", "TERMINATE"}:
+            result.update(executionLimit="owned guest session only; default termination policy, no user signal or C++ terminate-handler registration")
     else:
         module, symbol = row["module"].lower(), row["function"]
         if module.startswith("api-ms-win-core-libraryloader-"):
@@ -712,6 +758,15 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                                              [0] * len(dep_bindings), dep_pe.name, dep_meta)
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
         manifest["importsSupported"] = supported
+        manifest["runtimeAdapterChecks"] = 1
+        manifest["runtimeAdapterSourcesSHA256"] = {
+            name: aot.digest(ios.FIXTURES / name) for name in (
+                "title_checked_runtime.h", "title_checked_runtime_probe.h",
+                "title_checked_runtime.rs", "title_checked_alloc.rs",
+                "title_checked_printf.rs", "title_checked_unwind.rs",
+                "title_boundary_scope.h", "title_win64_varargs.h",
+            )
+        }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
                         functionCount=len(functions), codeExportCount=len(exports),
                         importStatuses=dict(Counter(row["resolution"]["status"] for row in bindings)),
@@ -777,14 +832,25 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         shutil.copyfile(ios.FIXTURES / "title_fls_imports.h", scratch / "title_fls_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_critical_imports.h", scratch / "title_critical_imports.h")
         shutil.copyfile(ios.FIXTURES / "title_dispatch_validation.h", scratch / "title_dispatch_validation.h")
-        with (scratch / "rt_host.c").open("ab") as stream:
-            stream.write(b"\n" + (ios.FIXTURES / "title_inspection.c").read_bytes())
+        from title_boundary import install_trap_hook
+
+        for name in ("title_boundary_scope.h", "title_win64_varargs.h", "title_checked_runtime.h",
+                     "title_checked_runtime_probe.h"):
+            shutil.copyfile(ios.FIXTURES / name, scratch / name)
+        shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
+        adapter = scratch / "title_inspection.c"
+        adapter.write_bytes(b"#define TITLE_CHECKED_RUNTIME\n" + (ios.FIXTURES / adapter.name).read_bytes())
+        install_trap_hook(scratch / "rt_host.c", adapter)
+        archive = build_runtime_archive(experiment, scratch, upstream)
         if dependency:
             experiment.passed("lift", dependencyFunctionCount=len(dep_functions), dependencyStubCount=0)
         return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT, PAIR_DETAILS_EXPORT) if dependency else EXPORTS,
                     additional_sources=sources,
+                    native_archives=(archive,),
+                    archive_providers=("_metalcity_secure_format", "_metalcity_virtual_unwind"),
+                    archive_host_symbols=("_posix_memalign", "__Unwind_Resume", "_memmove", "_memcmp"),
                     extra_host_symbols=("_arc4random_buf", "_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp",
-                                        "_pthread_mutex_init", "_pthread_mutex_destroy"))
+                                        "_pthread_mutex_init", "_pthread_mutex_destroy", "__longjmp"))
 
     if not title_aot.run(experiment, pe_path, dict(path=pe_path.name, sha256=prior["inputSHA256"]),
                          compiler, upstream, llvm, None, inspection_adapter=adapt):

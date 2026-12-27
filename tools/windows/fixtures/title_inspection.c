@@ -1,5 +1,8 @@
 /* Included in the pinned RT_MULTI host to reuse its registry and lookup. */
 #include "TitleInspectionABI.h"
+#ifdef TITLE_CHECKED_RUNTIME
+#include "title_boundary_scope.h"
+#endif
 #if __has_include(<unistd.h>)
 # include <unistd.h>
 #else
@@ -18,6 +21,7 @@ typedef struct TitleImage TitleImage;
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden);
 static u8 *title_active_teb(const Cpu *cpu);
 static u64 title_registered_pc_base(u64 pc);
+static const TitleImage *title_image_at(unsigned index);
 static u64 title_monotonic_ns(void);
 static u64 title_realtime_ns(void);
 static u32 title_process_id(void);
@@ -95,6 +99,78 @@ static int in_registered_image(const TitleImage *image, u64 ptr, u32 width, u32 
     u64 base = (u64)*image->unit->img;
     return base && ptr >= base && in_section(image, ptr - base, width, required, forbidden);
 }
+
+#ifdef TITLE_CHECKED_RUNTIME
+static u64 title_stack_low(void) { return (u64)tl_lo; }
+static u64 title_stack_high(void) { return (u64)tl_hi; }
+
+typedef struct { u32 begin, end, unwind; } TitleRuntimeFunction;
+typedef struct { u64 handler, handlerData, frame; } TitleFrameResult;
+extern int32_t metalcity_virtual_unwind(u32, const u8 *, u32, u32,
+                                      const TitleRuntimeFunction *, const u64 *, u32,
+                                      void *, TitleFrameResult *);
+
+static int title_overlaps(u64 a, u32 aBytes, u64 b, u32 bBytes) {
+    return a <= b ? b - a < aBytes : a - b < bBytes;
+}
+
+static int title_unwind_frame(Cpu *cpu) {
+    if (!title_active_teb(cpu) || !title_boundary_active) return 0;
+    u64 base = cpu->r[2], pc = cpu->r[8], function = cpu->r[9];
+    u64 context, handlerData, frame, pointers;
+    u64 low = title_stack_low(), high = title_stack_high();
+    if (!low || high <= low || low % 8 || high % 8 || (high - low) / 8 > UINT32_MAX ||
+        !title_win64_stack_argument(cpu, 4, low, high, &context) ||
+        !title_win64_stack_argument(cpu, 5, low, high, &handlerData) ||
+        !title_win64_stack_argument(cpu, 6, low, high, &frame) ||
+        !title_win64_stack_argument(cpu, 7, low, high, &pointers) || pointers)
+        return 0;
+    u8 *record = title_guest_output(context, TITLE_CONTEXT_BYTES, 16);
+    u8 *dataOutput = title_guest_output(handlerData, 8, 8);
+    u8 *frameOutput = title_guest_output(frame, 8, 8);
+    if (!record || !dataOutput || !frameOutput ||
+        !title_access(context, TITLE_CONTEXT_BYTES, 0x40000000, 0x20000000) ||
+        title_overlaps(context, TITLE_CONTEXT_BYTES, handlerData, 8) ||
+        title_overlaps(context, TITLE_CONTEXT_BYTES, frame, 8) ||
+        title_overlaps(handlerData, 8, frame, 8)) return 0;
+    const TitleImage *image = NULL;
+    for (unsigned i = 0; i < images_n(); ++i) {
+        if (base == (u64)images[i].base) image = title_image_at(i);
+    }
+    if (!image || image->size > UINT32_MAX || pc < base ||
+        !in_section(image, pc - base, 1, 0x20000000, 0x80000000)) return 0;
+    u64 table = base + image->runtimeTableRVA;
+    if (function < table || (function - table) % 12 ||
+        (function - table) / 12 >= image->runtimeTableCount) return 0;
+    const u8 *entry = image->bytes + (function - base);
+    TitleRuntimeFunction runtimeFunction = {ld32(entry), ld32(entry + 4), ld32(entry + 8)};
+    _Alignas(16) u8 candidate[TITLE_CONTEXT_BYTES];
+    memcpy(candidate, record, sizeof candidate);
+    TitleFrameResult result;
+    /* Walk over the immutable file image. Rebase handler outputs to the
+     * session mapping. AMD64 return addresses come from the owned stack. */
+    if (!metalcity_virtual_unwind((u32)cpu->r[1], image->bytes, (u32)image->size,
+                                  (u32)(pc - base), &runtimeFunction, (const u64 *)low,
+                                  (u32)((high - low) / 8), candidate, &result)) return 0;
+    u64 rip = ld64(candidate + TITLE_CONTEXT_RIP);
+    if (!title_guest_range(rip, 1, 0x20000000, 0x80000000) ||
+        result.frame < low || result.frame >= high) return 0;
+    if (result.handler &&
+        (result.handler < (u64)image->bytes || result.handlerData < (u64)image->bytes ||
+         !in_section(image, result.handler - (u64)image->bytes, 1, 0x20000000, 0x80000000) ||
+         !in_section(image, result.handlerData - (u64)image->bytes, 1, 0x40000000, 0xa0000000)))
+        return 0;
+    memcpy(record, candidate, sizeof candidate);
+    st64(dataOutput, result.handler ? base + (result.handlerData - (u64)image->bytes) : 0);
+    st64(frameOutput, result.frame);
+    cpu->r[0] = result.handler ? base + (result.handler - (u64)image->bytes) : 0;
+    return 1;
+}
+
+static void title_virtual_unwind_import(Cpu *cpu) {
+    if (!title_unwind_frame(cpu)) rt_trap("invalid or unsupported guest virtual unwind");
+}
+#endif
 
 static int title_in_storage(u64 ptr, u32 width, const void *storage, size_t size) {
     u64 base = (u64)storage;
@@ -377,6 +453,10 @@ static void clear_registry(void) {
     __atomic_store_n(&n_images, 0, __ATOMIC_RELEASE);
 }
 
+#ifdef TITLE_CHECKED_RUNTIME
+#include "title_checked_runtime_probe.h"
+#endif
+
 static int32_t verify(const char *identity, MetalCityTitleInspection *report, MetalCityTitleInspection *dependency,
                       MetalCityTitlePairDetails *details) {
     if (!identity || !report || !dependency || report == dependency || !details ||
@@ -444,6 +524,12 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
     }
     report->unresolved -= report->bound;
     dependency->unresolved -= dependency->bound;
+#ifdef TITLE_CHECKED_RUNTIME
+    if (!title_check_runtime_adapters(&guest)) {
+        status = 9;
+        goto cleanup;
+    }
+#endif
     status = 0;
 cleanup:
     clear_registry();
@@ -456,6 +542,10 @@ cleanup:
 done:
     if (status) {
         report->bound = dependency->bound = 0;
+        report->unresolved = primary_image.importCount;
+#if TITLE_HAS_DEPENDENCY
+        dependency->unresolved = dependency_image.importCount;
+#endif
         details->primaryCrossBindings = details->dependencyCrossBindings = 0;
     }
     report->liveAllocations = dependency->liveAllocations = images_n() + n_imps;

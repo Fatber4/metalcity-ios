@@ -4,7 +4,7 @@ The Windows batch builder reads authorized local PE files and produces an inspec
 
 **DEVICE VERIFIED** — The 0.4.18 build (95) passed iPhoneOS ARM64 header checks for 16 title modules and the shared runtime on iPhone 17. The recorded test covered the installed package preflight. The log did not include an SSD identity result.
 
-**LOCALLY VALIDATED** — Windows linked and packaged all 18 inventoried modules and the shared runtime, with 682,428,536 unsigned native bytes. The archive passed CRC, Mach-O and packaged binary digest checks. All 18 original PE identities matched on Windows. The Windows archive validation used the existing 0.4.18 generic IPA. The updated 0.4.20 combined diagnostic requires its matching generic CI build.
+**LOCALLY VALIDATED** — Windows linked and packaged all 18 inventoried modules and the shared runtime, with 682,428,536 unsigned native bytes. The archive passed CRC, Mach-O and packaged binary digest checks. All 18 original PE identities matched on Windows. The Windows archive validation used the existing 0.4.18 generic IPA. The updated 0.4.21 combined diagnostic requires its matching generic CI build.
 
 - The graphics core lifted 11,889 functions with zero stubs and linked as a 69,384,808-byte ARM64 library. Lifting took 2.0 seconds, compilation took 58.2 seconds wall time for eight objects, and linking took 0.12 seconds. Static analysis still reports 85 indirect jumps without recovered tables.
 - The main executable lifted 440,610 functions with zero stubs and linked as a 533,548,400-byte ARM64 library using `-Oz`. The final resumed compile took 19.5 minutes wall time with six workers, including validation and reuse of earlier objects. Total compiler worker time across receipts was 4.13 hours. Linking took 3.88 seconds. The highest compiler-process peak working set recorded in the instrumented receipts was 3,670,913,024 bytes.
@@ -66,12 +66,12 @@ Compiler reports distinguish elapsed compile time from the sum of worker duratio
 
 ## Package and run a single device preflight
 
-After publication, run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs. Download **windows-ios-toolchain** and confirm the build metadata matches the source commit. Extract `MetalCity-generic-unsigned.ipa` to `build/generic-full-title-0.4.20`.
+After publication, run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs. Download **windows-ios-toolchain** and confirm the build metadata matches the source commit. Extract `MetalCity-generic-unsigned.ipa` to `build/generic-full-title-0.4.21`.
 
 ```powershell
-$generic = '.\build\generic-full-title-0.4.20\MetalCity-generic-unsigned.ipa'
+$generic = '.\build\generic-full-title-0.4.21\MetalCity-generic-unsigned.ipa'
 $work = '.\build\title-full\local'
-$ipa = '.\build\title-full\MetalCity-full-title-preflight-0.4.20-unsigned.ipa'
+$ipa = '.\build\title-full\MetalCity-full-title-preflight-0.4.21-unsigned.ipa'
 python .\tools\windows\title_batch.py package $generic $work $ipa
 if ($LASTEXITCODE -ne 0) { throw 'Private full-title packaging failed' }
 python -m zipfile -t $ipa
@@ -87,6 +87,8 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
-The paired diagnostic remains at 54/63 bound. Synthetic guest termination works inside its own supervisor. The full runtime still needs a single owned guest session with a bounded stack, recoverable runtime traps, complete terminations and cleanup, checked secure CRT formatting, and AMD64 exception dispatch and continuation. Both real initializers and the main entry point remain gated.
+The 0.4.21 paired inspection supports 60/63 slots in the Windows build. The device baseline is 54/63 on 0.4.20. Full-title preflight reports per-module candidate imports, dependency edges and startup blockers for all 18 modules. Live registration, title-wide binding, guest memory checks, TLS and checked SEH continuation still gate startup.
+
+The refreshed Windows archive matched all 18 original PE identities. Its reachable graph contains eight modules and 1,186 ordinary IAT slots. The static inventory identifies 228 bounded provider candidates, 315 local export candidates, 12 upstream symbol candidates requiring integration, 457 unverified API-set slots and 174 other unresolved slots. The full-title preflight has performed no live IAT writes. The archive used the existing 0.4.20 app shell to validate packaging. The 0.4.21 app is required for the new device report.
 
 For graphics, the fork's `baremetal-hle/src/modules/d3d12x.rs` is the HLE boundary. `baremetal-metal/src/residency.rs` provides a reference for Metal residency and command retirement. Integrate GPU addresses, descriptors and resource lifetime behind that boundary while preserving MetalCity's device shader converter and internal cache. The fork's `modules/gpk/packed.rs` reads its pack format. MetalCity's existing security-scoped SSD streaming path should supply file reads through a storage adapter before integrating an asset backend with that runtime.

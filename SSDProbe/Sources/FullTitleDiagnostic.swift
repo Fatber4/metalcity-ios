@@ -4,11 +4,18 @@ import Foundation
 enum FullTitleDiagnostic {
     private struct Manifest: Decodable {
         struct Module: Decodable {
+            struct Readiness: Decodable {
+                let reachable: Bool
+                let ordinarySlots, boundedProviderCandidates, localExportCandidates: Int
+                let dependencies, blockers: [String]
+            }
+
             let path, stage, inputSHA256: String
             let entryRVA, file: String?
             let lifted, stubbed: Int?
             let localDependencies: [String]?
             let initializationReady, executionReady: Bool?
+            let startupReadiness: Readiness?
         }
 
         struct Binary: Decodable {
@@ -199,6 +206,16 @@ enum FullTitleDiagnostic {
             log.append("AOT linked \(manifest.modules.filter { $0.stage == "linked" }.count)/\(manifest.modules.count), packaged \(moduleFiles.count), installed \(installedBytes) bytes")
             for module in manifest.modules {
                 log.append("\(module.path) \(module.stage), \(module.lifted ?? 0) lifted, \(module.stubbed ?? 0) stubbed, \(module.file == nil ? "absent from IPA" : "packaged")")
+                if let readiness = module.startupReadiness {
+                    let scope = readiness.reachable ? "statically reachable" : "outside the static entry graph"
+                    log.append("  \(scope), \(readiness.ordinarySlots) imports, \(readiness.boundedProviderCandidates) bounded provider candidates, \(readiness.localExportCandidates) local export candidates")
+                    if !readiness.dependencies.isEmpty {
+                        log.append("  Dependencies: \(readiness.dependencies.joined(separator: ", "))")
+                    }
+                    for blocker in readiness.blockers {
+                        log.append("  Startup blocked: \(blocker)")
+                    }
+                }
             }
             log.append("Ordinary import slots \(startup.importSlots), unique pairs \(startup.uniqueImports), static export candidates \(startup.staticCrossModuleCandidates)")
             log.append("Static attach order \(startup.attachOrder.joined(separator: " → "))")

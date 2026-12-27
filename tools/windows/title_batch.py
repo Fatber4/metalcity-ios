@@ -204,6 +204,35 @@ def readiness(modules, graph, upstream_names=()):
     }
 
 
+def module_startup_plan(row, reachable, slots, dependencies, packaged):
+    classes = Counter(slot["classification"] for slot in slots)
+    providers = classes["bounded provider in an existing diagnostic"]
+    exports = classes["cross-module export candidate"]
+    blockers = []
+    if not packaged:
+        blockers.append("ARM64 library absent")
+    if providers + exports < len(slots):
+        blockers.append(f"{len(slots) - providers - exports} ordinary slots lack a bounded provider or local export candidate")
+    if slots:
+        blockers.append("full-title live IAT verification pending")
+    if row["tls"]:
+        blockers.append("PE TLS storage and callbacks pending")
+    if row["delayImportsPresent"]:
+        blockers.append("delay imports pending")
+    if row["exceptionDirectoryBytes"]:
+        blockers.append("exception dispatch and checked continuation pending")
+    if row["entryRVA"]:
+        blockers.append("owned execution session and guest memory checks pending")
+    return {
+        "reachable": reachable,
+        "ordinarySlots": len(slots),
+        "boundedProviderCandidates": providers,
+        "localExportCandidates": exports,
+        "dependencies": dependencies,
+        "blockers": blockers,
+    }
+
+
 class Builder:
     def __init__(self, output, upstream, llvm, jobs, optimization, timeout, *, lift_config=None, compiler=None):
         self.output, self.upstream = output, upstream
@@ -624,11 +653,21 @@ def package(generic, output, destination):
     runtime = report["runtime"]
     if not runtime or report["configuration"]["revision"] != aot.REVISION or report["executionEnabled"]:
         raise ValueError("A pinned inspection-only RT_MULTI build is required")
-    plan = report["readiness"]
+    previous_plan = report["readiness"]
     inventory = (output / report["inventory"] / "modules.json").resolve()
     if not inventory.is_relative_to(output):
         raise ValueError("Batch inventory leaves its build directory")
     original = {row["path"]: row for row in json.loads(inventory.read_text(encoding="utf-8"))}
+    # Re-evaluate the exact cached inventory with the current provider table.
+    # New compatibility adapters do not require another full-title lift.
+    upstream_names = {
+        slot["function"] for slots in previous_plan["imports"].values() for slot in slots
+        if slot["classification"] == "upstream symbol candidate, integration unverified"
+    }
+    plan = readiness(list(original.values()),
+                     {"entry": previous_plan["entry"], "truncated": previous_plan["graphTruncated"]},
+                     upstream_names)
+    reachable = set(plan["attachOrder"]) | {plan["entry"]}
     inputs = []
 
     def add(info, binary_path, *, is_runtime=False):
@@ -661,6 +700,9 @@ def package(generic, output, destination):
                      "guestImageBytes": pe["imageSize"], "relocations": pe["relocations"],
                      "tls": pe["tls"], "delayImportsPresent": pe["delayImportsPresent"],
                      "exceptionDirectoryBytes": pe["exceptionDirectoryBytes"],
+                     "startupReadiness": module_startup_plan(
+                         pe, row["path"] in reachable, plan["imports"][row["path"]],
+                         plan["edges"][row["path"]], packaged),
                      "initializationReady": False, "executionReady": False})
     if len(inputs) < 2:
         raise ValueError("No complete lifted module is available for inspection")

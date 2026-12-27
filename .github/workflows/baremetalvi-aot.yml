@@ -69,6 +69,8 @@ jobs:
           path: .external/research/BareMetalVI-iOS
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: aarch64-apple-ios
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

@@ -184,7 +184,8 @@ def native_undefined(log, exports=(b"_rt_unit",), extra_host_symbols=()):
 
 def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
                      *, install_name=INSTALL_NAME, exports=(b"_rt_unit",), extra_host_symbols=(),
-                     instrumented_sources=()):
+                     instrumented_sources=(), native_archives=(), archive_providers=(),
+                     archive_host_symbols=()):
     stage = experiment.report["stages"]["compile"]
     stage["status"] = "failed"
     clang, linker, objdump, versions = ios.get_toolchain(llvm_bin)
@@ -207,7 +208,8 @@ def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
     version, flags, sdk_source = ios.sdk_inputs(sdk_root)
     if sdk_root is None:
         symbols = native_undefined(experiment.command("link", "host-symbols", [objdump, "--syms", *objects]),
-                                   exports, extra_host_symbols)
+                                   exports, (*extra_host_symbols, *archive_providers))
+        symbols = (symbols - set(archive_providers)) | set(archive_host_symbols)
         symbol_file = scratch / "system-symbols.txt"
         symbol_file.write_text("\n".join(sorted(symbols)), encoding="utf-8")
         stubs = scratch / "interfaces"
@@ -220,8 +222,8 @@ def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
     experiment.command("link", "link", [
         linker, "-dylib", "-arch", "arm64", "-platform_version", "ios", "17.0", version,
         "-install_name", install_name, *(arg for symbol in exports for arg in ("-exported_symbol", symbol.decode())),
-        "-undefined", "error",
-        "-no_adhoc_codesign", "-o", library, *objects, *flags,
+        "-undefined", "error", *(["-dead_strip"] if native_archives else []),
+        "-no_adhoc_codesign", "-o", library, *objects, *native_archives, *flags,
     ])
     experiment.passed("link", sdkSource=sdk_source, libraryBytes=library.stat().st_size)
     experiment.report["stages"]["inspect"]["status"] = "failed"

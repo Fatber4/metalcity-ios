@@ -332,7 +332,9 @@ The Windows builds prepared 50/63 after module notification policy, 51/63 after 
 
 **DEVICE VERIFIED** — Build 0.4.18 (95) passed headers for the 16 prepared title modules and the shared runtime on iPhone 17. The same build reconfirmed 54/63 real bindings, 2/2 cross-module bindings, 8/8 synthetic execution cases and clean teardown, with 5.95 GiB of process headroom in the paired run. Both real initializers remained blocked. The header-check log did not include SSD file hash results.
 
-**LOCALLY VALIDATED** — The 0.4.19 milestone adds a cross-image trap to the synthetic execution test and validates unwind lookup against session-owned image and stack ranges. The private import inventory still identifies nine required slots across termination, secure formatting and exception handling. Real bindings remain at the verified 54/63 baseline.
+**DEVICE VERIFIED** — Build 0.4.20 (97) passed 9/9 synthetic cases, including cross-module trap recovery. It reported 54/63 real bindings, 2/2 cross-module bindings, clean teardown and 5.95 GiB headroom. Both real initializers were blocked.
+
+**LOCALLY VALIDATED** — Windows prepared 22/22 FidelityFX and 38/41 VCRuntime slots for build 0.4.21. The paired framework contains checked secure formatting, default DLL filtering, scoped termination and one-frame virtual unwind. `RaiseException`, `RtlUnwind` and `RtlUnwindEx` still need guest dispatch and continuation. The two real entry points remain gated. Full-title preflight reports candidate imports and startup blockers for all 18 prepared modules.
 
 **LOCALLY VALIDATED** — Windows linked and packaged all 18 inventoried modules. The full-title package retains the static dependency graph and unsigned library identities. Full-title runtime registration, dynamic imports, DLL attach and main entry execution remain pending. [Full-title preparation](FULL_TITLE_AOT.md)
 
