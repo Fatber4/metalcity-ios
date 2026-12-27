@@ -67,6 +67,19 @@ BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strncmp"] = (
     f"{POSIX}/ucrt/string.rs::strncmp",
 )
 CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S", "ONEXIT_INIT", "INITTERM", "INITTERM_E", "EXECUTE_ONEXIT", "ATOL"}
+NARROW_ENV_KINDS = {"INIT_NARROW_ENV", "GET_INITIAL_NARROW_ENV", "NARROW_ENV_SLOT"}
+CRT_KINDS.update(NARROW_ENV_KINDS)
+for symbol, kind, handler, signature in (
+    ("_initialize_narrow_environment", "INIT_NARROW_ENV", "init_narrow_environment", "int (void)"),
+    ("_get_initial_narrow_environment", "GET_INITIAL_NARROW_ENV", "get_initial_narrow_environment", "char **(void)"),
+    ("__p__environ", "NARROW_ENV_SLOT", "narrow_environment_slot", "char ***(void)"),
+):
+    BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature,
+        "https://learn.microsoft.com/en-us/cpp/c-runtime-library/environ-wenviron",
+        "session-owned initial environment and mutable current-vector pointer",
+        f"{POSIX}/ucrt/runtime.rs::{symbol}",
+    )
 BINDINGS["api-ms-win-crt-convert-l1-1-0.dll", "atol"] = (
     "ATOL", "title_atol_import", "long (const char *)",
     CRT_API + "atol-atol-l-wtol-wtol-l", "C-locale decimal prefix, checked guest reads and per-context CRT errno",
@@ -145,7 +158,12 @@ for symbol, kind, handler, signature in (
         f"crates/baremetal-hle/src/modules/kernel.rs::{symbol}",
     )
 HLE_KINDS = ({"THREAD_ID", "GET_LAST_ERROR", "SET_LAST_ERROR", "CURRENT_PROCESS", "PC_TO_FILE_HEADER",
-              "LOOKUP_FUNCTION", "PROCESSOR_FEATURE"} | SLIST_KINDS | MODULE_KINDS | LIFETIME_KINDS | CRITICAL_KINDS)
+              "LOOKUP_FUNCTION", "CAPTURE_CONTEXT", "PROCESSOR_FEATURE"} | SLIST_KINDS | MODULE_KINDS | LIFETIME_KINDS | CRITICAL_KINDS)
+BINDINGS["api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlCaptureContext"] = (
+    "CAPTURE_CONTEXT", "title_capture_context_import", "void (PCONTEXT)",
+    MS_API + "winnt/nf-winnt-rtlcapturecontext", "checked guest return slot, mapped return PC and aligned CONTEXT",
+    "crates/baremetal-hle/src/title.rs::arm64::capture_context",
+)
 BINDINGS["api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlLookupFunctionEntry"] = (
     "LOOKUP_FUNCTION", "title_lookup_function_import", "PRUNTIME_FUNCTION (DWORD64, DWORD64 *, PUNWIND_HISTORY_TABLE)",
     MS_API + "winnt/nf-winnt-rtllookupfunctionentry", "immutable AMD64 exception table of a registered guest image",
@@ -210,6 +228,8 @@ def audit_import(row):
                           executionLimit="guest CRT errno, new-handler modes and general heap integration pending")
         if kind in HLE_KINDS:
             result.update(runtimeState=memory, executionLimit="inspection session or synthetic guest only")
+        if kind == "CAPTURE_CONTEXT":
+            result.update(executionLimit="lifted GPR and XMM snapshot, upstream control-state defaults, no unwind or context restore")
         if kind in SLIST_KINDS:
             result.update(executionLimit="matching HLE list operations only, no native or inline header access")
         if kind == "STRCPY_S":
@@ -217,6 +237,8 @@ def audit_import(row):
         if kind == "ATOL":
             result.update(runtimeState="CRT errno owned by the active guest context",
                           executionLimit="C locale, 64 KiB scan limit, guest invalid-parameter callbacks pending")
+        if kind in NARROW_ENV_KINDS:
+            result.update(executionLimit="explicit empty guest environment; no host environment inheritance or getenv/putenv provider")
         if kind in MODULE_KINDS:
             result.update(executionLimit="prepared ASCII DLL names and direct exports, no guest EXE or host loading")
         if kind in LIFETIME_KINDS:
@@ -393,6 +415,8 @@ def plan_metadata(data, current, prior, functions):
 
 def image_header(label, plan, functions, bindings, targets, module_name, metadata):
     preferred, image, sections, fixups, slots, exports = plan
+    entry = int(metadata["entryRVA"], 16)
+    lifted_entry = entry if entry in functions else 0
 
     def array(ctype, name, rows):
         return f"static const {ctype} {label}_{name}[] = {{ {', '.join(rows) or '0'} }};\n"
@@ -441,7 +465,7 @@ def image_header(label, plan, functions, bindings, targets, module_name, metadat
         f"    {label}_sections, {len(sections)}, {label}_fixups, {len(fixups)},\n"
         f"    {label}_imports, {len(slots)}, {label}_functions, {len(functions)}, "
         f"{label}_exports, {len(exports)}, {c_string(module_name)}, "
-        f"{label}_named_exports, {len(named_exports)}, {table_rva}u, {table_bytes // 12}u\n}};\n"
+        f"{label}_named_exports, {len(named_exports)}, {table_rva}u, {table_bytes // 12}u, {lifted_entry}u\n}};\n"
     )
 
 

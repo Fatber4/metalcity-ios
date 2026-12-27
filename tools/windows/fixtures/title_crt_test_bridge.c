@@ -5,8 +5,14 @@
 
 static void *title_host_allocate(u32 bytes) { return malloc(bytes); }
 static void title_host_release(void *pointer) { free(pointer); }
+static u64 stack_base, stack_size;
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
-    (void)ptr; (void)width; (void)required; (void)forbidden;
+    if (stack_base && ptr >= stack_base && ptr - stack_base < stack_size &&
+        width <= stack_size - (ptr - stack_base))
+        return !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u);
+    if (IMG && ptr >= (u64)IMG && ptr - (u64)IMG < TITLE_CRT_IMAGE_BYTES &&
+        width <= TITLE_CRT_IMAGE_BYTES - (ptr - (u64)IMG))
+        return required == 0x20000000u && forbidden == 0x80000000u;
     return 0;
 }
 static u64 title_monotonic_ns(void) { return 0; }
@@ -21,6 +27,7 @@ static u64 title_registered_pc_base(u64 pc) {
 }
 void rt_trap(const char *reason) { (void)reason; __builtin_trap(); }
 #include "title_system_imports.h"
+#include "title_attach_sequence.h"
 
 static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
     return (TitleThreadContext *)title_active_teb(cpu);
@@ -32,20 +39,25 @@ static u8 tokens[TITLE_IMPORT_LIMIT];
 void rt_dispatch(Cpu *cpu, u64 address) {
     u64 index = address - (u64)tokens;
     if (index >= TITLE_IMPORT_LIMIT || !title_import_adapters[index].handler) rt_trap("invalid fixture token");
-    cpu->r[4] += 8;
     title_import_adapters[index].handler(cpu);
+    cpu->r[4] += 8;
 }
 
-__declspec(dllexport) u32 title_crt_lifted(void) {
-    _Alignas(16) u8 stack[512] = {0};
+static u32 run_lifted(enum TitleAttachReason reason, u64 reserved) {
+    _Alignas(16) u8 stack[2048] = {0};
     TitleThreadContext guest = {0};
     u8 *teb = guest.teb;
     Cpu cpu = {0};
     title_teb_initialize(teb, 1, 2);
     test_teb = teb;
+    stack_base = (u64)stack;
+    stack_size = sizeof stack;
     cpu.gs_base = (u64)teb;
     cpu.r[4] = (u64)(stack + sizeof stack - 0x48);
     IMG = image;
+    cpu.r[1] = (u64)image;
+    cpu.r[2] = reason;
+    cpu.r[8] = reserved;
     st64(image + TITLE_MALLOC_IAT, (u64)&tokens[TITLE_IMPORT_MALLOC]);
     st64(image + TITLE_CALLOC_IAT, (u64)&tokens[TITLE_IMPORT_CALLOC]);
     st64(image + TITLE_FREE_IAT, (u64)&tokens[TITLE_IMPORT_FREE]);
@@ -55,6 +67,7 @@ __declspec(dllexport) u32 title_crt_lifted(void) {
     st64(image + TITLE_SETLASTERROR_IAT, (u64)&tokens[TITLE_IMPORT_SET_LAST_ERROR]);
     st64(image + TITLE_GETCURRENTPROCESS_IAT, (u64)&tokens[TITLE_IMPORT_CURRENT_PROCESS]);
     st64(image + TITLE_RTLPCTOFILEHEADER_IAT, (u64)&tokens[TITLE_IMPORT_PC_TO_FILE_HEADER]);
+    st64(image + TITLE_RTLCAPTURECONTEXT_IAT, (u64)&tokens[TITLE_IMPORT_CAPTURE_CONTEXT]);
     st64(image + TITLE_INITIALIZESLISTHEAD_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_INIT]);
     st64(image + TITLE_INTERLOCKEDPUSHENTRYSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_PUSH]);
     st64(image + TITLE_INTERLOCKEDFLUSHSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_FLUSH]);
@@ -69,6 +82,45 @@ __declspec(dllexport) u32 title_crt_lifted(void) {
     }
     title_heap_clear();
     test_teb = NULL;
+    stack_base = stack_size = 0;
     IMG = NULL;
     return result;
+}
+
+__declspec(dllexport) u32 title_crt_lifted(void) {
+    return run_lifted(TITLE_PROCESS_ATTACH, 0);
+}
+
+typedef struct {
+    TitleAttachPair pair;
+    unsigned trace, calls, rejectedReentries;
+    int failModule;
+} TitleAttachFixture;
+
+static int call_initializer(void *raw, unsigned module, enum TitleAttachReason reason) {
+    TitleAttachFixture *test = raw;
+    if (!title_attach_pair(&test->pair, call_initializer, test) &&
+        !title_detach_pair(&test->pair, call_initializer, test)) ++test->rejectedReentries;
+    test->trace = test->trace * 10 + 1 + module + 2 * reason;
+    ++test->calls;
+    return run_lifted(reason, reason == TITLE_PROCESS_ATTACH && (int)module == test->failModule) != 0;
+}
+
+__declspec(dllexport) unsigned title_attach_sequence_test(void) {
+    TitleAttachFixture test = {.failModule = -1};
+    if (!title_attach_pair(&test.pair, call_initializer, &test) ||
+        title_attach_pair(&test.pair, call_initializer, &test) ||
+        !title_detach_pair(&test.pair, call_initializer, &test) ||
+        title_detach_pair(&test.pair, call_initializer, &test) ||
+        test.trace != 3421 || test.rejectedReentries != test.calls ||
+        test.pair.state[0] != TITLE_UNLOADED || test.pair.state[1] != TITLE_UNLOADED) return 1;
+    test = (TitleAttachFixture){.failModule = 1};
+    if (title_attach_pair(&test.pair, call_initializer, &test) ||
+        test.trace != 341 || test.rejectedReentries != test.calls ||
+        test.pair.state[0] != TITLE_UNLOADED || test.pair.state[1] != TITLE_FAILED) return 2;
+    test = (TitleAttachFixture){.failModule = 0};
+    if (title_attach_pair(&test.pair, call_initializer, &test) ||
+        test.trace != 3 || test.rejectedReentries != test.calls ||
+        test.pair.state[0] != TITLE_FAILED || test.pair.state[1] != TITLE_BOUND) return 3;
+    return test.pair.busy ? 4 : 0;
 }

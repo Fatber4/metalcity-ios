@@ -60,6 +60,31 @@ static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
     return cpu->gs_base == (u64)test_crt.teb ? &test_crt : NULL;
 }
 
+__declspec(dllexport) unsigned title_narrow_environment_test(void) {
+    Cpu cpu = {0};
+    title_narrow_environment_reset();
+    title_init_narrow_environment_import(&cpu);
+    if ((u32)cpu.r[0] != UINT32_MAX || title_narrow_environment.initialized) return 1;
+    cpu.gs_base = (u64)test_crt.teb;
+    title_init_narrow_environment_import(&cpu);
+    if (cpu.r[0]) return 2;
+    title_get_initial_narrow_environment_import(&cpu);
+    u64 initial = cpu.r[0];
+    if (!initial || ld64((const void *)initial)) return 3;
+    title_narrow_environment_slot_import(&cpu);
+    u64 *current = (u64 *)cpu.r[0];
+    if (!current || *current != initial) return 4;
+    u64 replacement[1] = {0};
+    *current = (u64)replacement;
+    title_init_narrow_environment_import(&cpu);
+    if (cpu.r[0] || *current != (u64)replacement) return 5;
+    title_get_initial_narrow_environment_import(&cpu);
+    if (cpu.r[0] != initial || ld64((const void *)initial)) return 6;
+    title_narrow_environment_reset();
+    title_narrow_environment_slot_import(&cpu);
+    return cpu.r[0] == (u64)current && *current == initial ? 0 : 7;
+}
+
 __declspec(dllexport) u64 title_atol_test(const char *text, u32 width, u32 initialErrno) {
     Cpu cpu = {0};
     test_image = title_image;

@@ -41,6 +41,7 @@ struct TitleImage {
     const TitleNamedExport *namedExports;
     unsigned namedExportCount;
     u32 runtimeTableRVA, runtimeTableCount;
+    u32 liftedEntryRVA;
 };
 
 static u8 busy;
@@ -93,6 +94,15 @@ static int in_registered_image(const TitleImage *image, u64 ptr, u32 width, u32 
 }
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+    if (title_session_teb && title_session_teb == tl_gs && title_narrow_environment.initialized &&
+        !(required & ~0xc0000000u) && !(forbidden & 0x40000000u)) {
+        u64 initial = (u64)title_narrow_environment.initial;
+        u64 current = (u64)&title_narrow_environment.current;
+        if (!(required & 0x80000000u) && ptr >= initial && ptr - initial < sizeof(u64) &&
+            width <= sizeof(u64) - (ptr - initial)) return 1;
+        if (!(forbidden & 0x80000000u) && ptr >= current && ptr - current < sizeof(u64) &&
+            width <= sizeof(u64) - (ptr - current)) return 1;
+    }
     if (title_session_teb && title_session_teb == tl_gs && tl_lo && tl_hi &&
         !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
         ptr >= (u64)tl_lo && ptr < (u64)tl_hi && width <= (u64)tl_hi - ptr) return 1;
@@ -224,6 +234,11 @@ static int register_image(const TitleImage *image, unsigned index, u8 **buffer, 
         if (!entry || entry->pad) return 0;
         ++report->functions;
     }
+    if (image->liftedEntryRVA) {
+        const RtEntry *entry = lookup(&images[index], image->liftedEntryRVA);
+        if (!entry || entry->pad ||
+            !in_section(image, image->liftedEntryRVA, 1, 0x20000000, 0x80000000)) return 0;
+    }
     for (unsigned i = 0; i < image->exportCount; ++i) {
         const RtEntry *entry = lookup(&images[index], image->exports[i]);
         if (entry && !entry->pad) ++report->exportsMapped;
@@ -320,6 +335,7 @@ static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
 }
 
 static void clear_registry(void) {
+    title_narrow_environment_reset();
     memset(title_module_references, 0, sizeof title_module_references);
     title_fls_reset();
     title_critical_reset();

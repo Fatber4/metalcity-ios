@@ -40,6 +40,10 @@ enum TitleImportKind {
     TITLE_IMPORT_CRITICAL_LEAVE,
     TITLE_IMPORT_CRITICAL_DELETE,
     TITLE_IMPORT_ATOL,
+    TITLE_IMPORT_CAPTURE_CONTEXT,
+    TITLE_IMPORT_INIT_NARROW_ENV,
+    TITLE_IMPORT_GET_INITIAL_NARROW_ENV,
+    TITLE_IMPORT_NARROW_ENV_SLOT,
     TITLE_IMPORT_LIMIT
 };
 
@@ -54,6 +58,44 @@ typedef struct {
 
 /* The bounded runtime owns this record. The CRT field is outside the TEB. */
 static TitleThreadContext *title_active_crt_context(const Cpu *cpu);
+
+#ifdef TITLE_MODULE_SERVICES
+typedef struct {
+    u64 initial[1]; /* Explicit empty guest environment, terminated by NULL. */
+    u64 current;
+    int initialized;
+} TitleNarrowEnvironment;
+
+static TitleNarrowEnvironment title_narrow_environment;
+
+/* Adapted from BareMetalVI-iOS ucrt/runtime.rs::environment. Preserve the
+ * initial vector and keep the live pointer in a separate guest-owned cell. */
+static int title_ensure_narrow_environment(const Cpu *cpu) {
+    if (!title_active_crt_context(cpu)) return 0;
+    if (!title_narrow_environment.initialized) {
+        title_narrow_environment.initial[0] = 0;
+        title_narrow_environment.current = (u64)title_narrow_environment.initial;
+        title_narrow_environment.initialized = 1;
+    }
+    return 1;
+}
+
+static void title_init_narrow_environment_import(Cpu *cpu) {
+    cpu->r[0] = title_ensure_narrow_environment(cpu) ? 0u : UINT32_MAX;
+}
+
+static void title_get_initial_narrow_environment_import(Cpu *cpu) {
+    cpu->r[0] = title_ensure_narrow_environment(cpu) ? (u64)title_narrow_environment.initial : 0;
+}
+
+static void title_narrow_environment_slot_import(Cpu *cpu) {
+    cpu->r[0] = title_ensure_narrow_environment(cpu) ? (u64)&title_narrow_environment.current : 0;
+}
+
+static void title_narrow_environment_reset(void) {
+    memset(&title_narrow_environment, 0, sizeof title_narrow_environment);
+}
+#endif
 
 static void title_teb_initialize(u8 *teb, u32 processID, u32 threadID) {
     memset(teb, 0, TITLE_TEB_BYTES);
@@ -305,6 +347,37 @@ static void title_onexit_init_import(Cpu *cpu) {
     cpu->r[0] = 0;
 }
 
+enum {
+    TITLE_CONTEXT_BYTES = 0x4d0, TITLE_CONTEXT_GPR = 0x78,
+    TITLE_CONTEXT_RIP = 0xf8, TITLE_CONTEXT_XMM = 0x1a0
+};
+
+/* Adapted from BareMetalVI-iOS title.rs::arm64::{context_of,capture_context}
+ * and native/seh/context.rs::Context. Capture the guest's post-return state. */
+static void title_capture_context_import(Cpu *cpu) {
+    u64 rsp = cpu->r[4];
+    u8 *record = title_guest_output(cpu->r[1], TITLE_CONTEXT_BYTES, 16);
+    if (!title_active_teb(cpu) || !record ||
+        !title_guest_range(rsp, 8, 0x40000000, 0x20000000) || rsp > UINT64_MAX - 8) return;
+    u64 rip = ld64((const void *)rsp);
+    if (!title_guest_range(rip, 1, 0x20000000, 0x80000000)) return;
+    memset(record, 0, TITLE_CONTEXT_BYTES);
+    st32(record + 0x30, 0x10000f); /* AMD64 control, integer, segments and floating point */
+    st32(record + 0x34, 0x1f80);
+    st16(record + 0x38, 0x33); /* CS */
+    st16(record + 0x3a, 0x2b); /* DS */
+    st16(record + 0x3c, 0x2b); /* ES */
+    st16(record + 0x3e, 0x53); /* FS */
+    st16(record + 0x40, 0x2b); /* GS */
+    st16(record + 0x42, 0x2b); /* SS */
+    st32(record + 0x44, 0x246);
+    memcpy(record + TITLE_CONTEXT_GPR, cpu->r, sizeof cpu->r);
+    st64(record + TITLE_CONTEXT_GPR + 4 * sizeof(u64), rsp + 8);
+    st64(record + TITLE_CONTEXT_RIP, rip);
+    st32(record + 0x118, 0x1f80); /* MXCSR in the FXSAVE area */
+    memcpy(record + TITLE_CONTEXT_XMM, cpu->x, sizeof cpu->x);
+}
+
 /* Matches the guest CPU policy in pinned host_posix/system.rs and rt_host.c.
  * The host phone's ARM features do not enter the Win64 report. */
 static void title_processor_feature_import(Cpu *cpu) {
@@ -400,6 +473,7 @@ static const struct {
     [TITLE_IMPORT_STRCPY_S] = {"api-ms-win-crt-string-l1-1-0.dll!strcpy_s", title_strcpy_s_import},
     [TITLE_IMPORT_ONEXIT_INIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initialize_onexit_table", title_onexit_init_import},
     [TITLE_IMPORT_PROCESSOR_FEATURE] = {"api-ms-win-core-processthreads-l1-1-1.dll!IsProcessorFeaturePresent", title_processor_feature_import},
+    [TITLE_IMPORT_CAPTURE_CONTEXT] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlCaptureContext", title_capture_context_import},
 #ifdef TITLE_MODULE_SERVICES
     [TITLE_IMPORT_MODULE_HANDLE_A] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleHandleA", title_module_handle_a_import},
     [TITLE_IMPORT_MODULE_HANDLE_W] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleHandleW", title_module_handle_w_import},
@@ -416,6 +490,9 @@ static const struct {
     [TITLE_IMPORT_FLS_SET] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsSetValue", title_fls_set_import},
     [TITLE_IMPORT_EXECUTE_ONEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_execute_onexit_table", title_execute_onexit_import},
     [TITLE_IMPORT_ATOL] = {"api-ms-win-crt-convert-l1-1-0.dll!atol", title_atol_import},
+    [TITLE_IMPORT_INIT_NARROW_ENV] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initialize_narrow_environment", title_init_narrow_environment_import},
+    [TITLE_IMPORT_GET_INITIAL_NARROW_ENV] = {"api-ms-win-crt-runtime-l1-1-0.dll!_get_initial_narrow_environment", title_get_initial_narrow_environment_import},
+    [TITLE_IMPORT_NARROW_ENV_SLOT] = {"api-ms-win-crt-runtime-l1-1-0.dll!__p__environ", title_narrow_environment_slot_import},
     [TITLE_IMPORT_CRITICAL_INIT] = {"api-ms-win-core-synch-l1-1-0.dll!InitializeCriticalSectionEx", title_critical_init_import},
     [TITLE_IMPORT_CRITICAL_ENTER] = {"api-ms-win-core-synch-l1-1-0.dll!EnterCriticalSection", title_critical_enter_import},
     [TITLE_IMPORT_CRITICAL_LEAVE] = {"api-ms-win-core-synch-l1-1-0.dll!LeaveCriticalSection", title_critical_leave_import},

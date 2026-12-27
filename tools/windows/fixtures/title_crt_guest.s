@@ -6,9 +6,34 @@ title_crt_guest:
         .seh_pushreg %rbx
         pushq   %rsi
         .seh_pushreg %rsi
-        subq    $40, %rsp
-        .seh_stackalloc 40
+        subq    $1288, %rsp
+        .seh_stackalloc 1288
         .seh_endprologue
+        testq   %rcx, %rcx
+        je      failed
+        testq   %r8, %r8
+        jne     failed    # This project-owned DLL supports dynamic attach only.
+        testl   $15, %esp
+        jne     failed
+        movq    %rcx, 1312(%rsp)  # Incoming Win64 shadow space.
+        testl   %edx, %edx
+        je      detached
+        cmpl    $1, %edx
+        jne     failed
+        movl    $0x617263, %ebx
+        movd    %ebx, %xmm1
+        leaq    32(%rsp), %rcx
+        callq   *__imp_RtlCaptureContext(%rip)
+captured:
+        leaq    captured(%rip), %rax
+        cmpq    %rax, 280(%rsp)  # CONTEXT.Rip
+        jne     failed
+        cmpq    %rsp, 184(%rsp)  # CONTEXT.Rsp
+        jne     failed
+        cmpq    $0x617263, 176(%rsp)  # CONTEXT.Rbx
+        jne     failed
+        cmpl    $0x617263, 464(%rsp)  # CONTEXT.Xmm1
+        jne     failed
         callq   *__imp_GetCurrentThreadId(%rip)
         testl   %eax, %eax
         je      failed
@@ -118,6 +143,9 @@ title_crt_guest:
         callq   *__imp_free(%rip)
         movl    $17, %eax
         jmp     done
+detached:
+        movl    $1, %eax
+        jmp     done
 free_both:
         movq    %rsi, %rcx
         callq   *__imp_free(%rip)
@@ -127,7 +155,7 @@ free_first:
 failed:
         xorl    %eax, %eax
 done:
-        addq    $40, %rsp
+        addq    $1288, %rsp
         popq    %rsi
         popq    %rbx
         retq

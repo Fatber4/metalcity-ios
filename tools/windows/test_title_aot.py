@@ -149,14 +149,14 @@ class PinnedToolchainTests(unittest.TestCase):
             threads = import_lib("api-ms-win-core-processthreads-l1-1-0.dll",
                                  ("GetCurrentThreadId", "GetCurrentProcess"))
             errors = import_lib("api-ms-win-core-errorhandling-l1-1-0.dll", ("GetLastError", "SetLastError"))
-            rtl = import_lib("api-ms-win-core-rtlsupport-l1-1-0.dll", ("RtlPcToFileHeader",))
+            rtl = import_lib("api-ms-win-core-rtlsupport-l1-1-0.dll", ("RtlPcToFileHeader", "RtlCaptureContext"))
             native, guest_obj = output / "guest.dll", output / "guest.obj"
             ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                           ios.FIXTURES / "title_crt_guest.s", "-o", guest_obj])
             ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/export:title_crt_guest",
                           f"/out:{native}", guest_obj, heap, string, runtime, threads, errors, rtl, interlocked])
             metadata = inspect_module(native, native.name)
-            self.assertEqual(len(metadata["imports"]), 14)
+            self.assertEqual(len(metadata["imports"]), 15)
             self.assertTrue(all(title_inspection.binding_for(row) for row in metadata["imports"]))
             defines = {"TITLE_CRT_IMAGE_BYTES": metadata["imageSize"],
                        "TITLE_CRT_ENTRY": metadata["exports"][0]["rva"]}
@@ -180,11 +180,19 @@ class PinnedToolchainTests(unittest.TestCase):
             # Run the lifted code in a subprocess so a bad dispatch fails the test without terminating the suite.
             command = (
                 "import ctypes, sys\n"
-                "native = ctypes.WinDLL(sys.argv[1]).title_crt_guest\n"
-                "lifted = ctypes.WinDLL(sys.argv[2]).title_crt_lifted\n"
+                "dll = ctypes.WinDLL(sys.argv[1])\n"
+                "native = dll.title_crt_guest\n"
+                "native.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]\n"
+                "translated = ctypes.WinDLL(sys.argv[2])\n"
+                "lifted = translated.title_crt_lifted\n"
                 "for _ in range(2):\n"
-                "    results = native(), lifted()\n"
+                "    native_result = native(dll._handle, 1, None)\n"
+                "    results = native_result, lifted()\n"
                 "    assert results == (17, 17), results\n"
+                "    assert native(dll._handle, 0, None) == 1\n"
+                "    assert native(dll._handle, 1, 1) == 0\n"
+                "    lifecycle = translated.title_attach_sequence_test()\n"
+                "    assert lifecycle == 0, lifecycle\n"
             )
             ios.run_tool([sys.executable, "-c", command, native, translated])
 
@@ -243,6 +251,7 @@ class PinnedToolchainTests(unittest.TestCase):
             test.argtypes, test.restype = [ctypes.c_uint64, ctypes.c_uint32], ctypes.c_uint32
             try:
                 self.assertEqual(test(filetime.value, process()), 0)
+                self.assertEqual(compiled.title_narrow_environment_test(), 0)
                 ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
                 ucrt.atol.argtypes, ucrt.atol.restype = [ctypes.c_char_p], ctypes.c_long
                 ucrt._errno.restype = ctypes.POINTER(ctypes.c_int)
