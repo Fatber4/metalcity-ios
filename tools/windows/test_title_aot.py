@@ -243,6 +243,25 @@ class PinnedToolchainTests(unittest.TestCase):
             test.argtypes, test.restype = [ctypes.c_uint64, ctypes.c_uint32], ctypes.c_uint32
             try:
                 self.assertEqual(test(filetime.value, process()), 0)
+                ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
+                ucrt.atol.argtypes, ucrt.atol.restype = [ctypes.c_char_p], ctypes.c_long
+                ucrt._errno.restype = ctypes.POINTER(ctypes.c_int)
+                convert = compiled.title_atol_test
+                convert.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32]
+                convert.restype = ctypes.c_uint64
+                native_errno = ucrt._errno()
+                saved_errno = native_errno[0]
+                try:
+                    for value in (b"", b" \t-42x", b"+19", b"no digits", b"-2147483648",
+                                  b"2147483647", b"2147483648", b"-2147483649", b"999999999999999999999"):
+                        native_errno[0] = 7
+                        expected = ucrt.atol(value) & 0xFFFFFFFF
+                        expected_errno = native_errno[0]
+                        self.assertEqual(convert(value, len(value) + 1, 7), (expected_errno << 32) | expected)
+                    self.assertEqual(convert(b"12", 2, 0), 22 << 32)
+                    self.assertEqual(convert(None, 0, 0), 22 << 32)
+                finally:
+                    native_errno[0] = saved_errno
                 from concurrent.futures import ThreadPoolExecutor
                 from threading import Barrier
                 self.assertEqual(compiled.title_critical_test_init(), 1)

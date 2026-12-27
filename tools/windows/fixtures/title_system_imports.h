@@ -39,12 +39,21 @@ enum TitleImportKind {
     TITLE_IMPORT_CRITICAL_ENTER,
     TITLE_IMPORT_CRITICAL_LEAVE,
     TITLE_IMPORT_CRITICAL_DELETE,
+    TITLE_IMPORT_ATOL,
     TITLE_IMPORT_LIMIT
 };
 
 /* Offsets from pinned native/teb.rs. This prefix carries identity and
  * last-error state only. It does not expose PE TLS, the PEB or a guest stack. */
 enum { TITLE_TEB_ID = 0x48, TITLE_TEB_ERROR = 0x68, TITLE_TEB_BYTES = 0x70 };
+
+typedef struct {
+    _Alignas(16) u8 teb[TITLE_TEB_BYTES];
+    u32 crtErrno;
+} TitleThreadContext;
+
+/* The bounded runtime owns this record. The CRT field is outside the TEB. */
+static TitleThreadContext *title_active_crt_context(const Cpu *cpu);
 
 static void title_teb_initialize(u8 *teb, u32 processID, u32 threadID) {
     memset(teb, 0, TITLE_TEB_BYTES);
@@ -250,6 +259,42 @@ static void title_strcpy_s_import(Cpu *cpu) {
     cpu->r[0] = 34; /* ERANGE */
 }
 
+/* Adapted from BareMetalVI-iOS ucrt/convert.rs::parse_int (I32).
+ * Scan only the decimal prefix in the default C locale and saturate Win64 long. */
+static void title_atol_import(Cpu *cpu) {
+    TitleThreadContext *context = title_active_crt_context(cpu);
+    cpu->r[0] = 0;
+    if (!context) return;
+    u64 source = cpu->r[1];
+    u32 value = 0, limit = INT32_MAX;
+    int prefix = 1, negative = 0, overflow = 0;
+    for (u32 i = 0; i < TITLE_STRING_LIMIT; ++i) {
+        if (i > UINT64_MAX - source || !title_access(source + i, 1, 0x40000000, 0)) break;
+        u8 byte = *(const u8 *)(source + i);
+        if (prefix) {
+            if (byte == ' ' || (byte >= '\t' && byte <= '\r')) continue;
+            prefix = 0;
+            if (byte == '-' || byte == '+') {
+                negative = byte == '-';
+                limit += negative;
+                continue;
+            }
+        }
+        if (byte < '0' || byte > '9') {
+            if (overflow) context->crtErrno = 34; /* Win64 ERANGE */
+            cpu->r[0] = negative ? (u32)(0u - value) : value;
+            return;
+        }
+        u32 digit = byte - '0';
+        if (value > (limit - digit) / 10) {
+            value = limit;
+            overflow = 1;
+        } else {
+            value = value * 10 + digit;
+        }
+    }
+    context->crtErrno = 22; /* Win64 EINVAL for invalid or over-budget input */
+}
 /* Adapted from host_posix/ucrt/runtime.rs::_initialize_onexit_table.
  * The Win64 table holds three guest pointers. Existing lists stay intact. */
 static void title_onexit_init_import(Cpu *cpu) {
@@ -370,6 +415,7 @@ static const struct {
     [TITLE_IMPORT_FLS_GET] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsGetValue", title_fls_get_import},
     [TITLE_IMPORT_FLS_SET] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsSetValue", title_fls_set_import},
     [TITLE_IMPORT_EXECUTE_ONEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_execute_onexit_table", title_execute_onexit_import},
+    [TITLE_IMPORT_ATOL] = {"api-ms-win-crt-convert-l1-1-0.dll!atol", title_atol_import},
     [TITLE_IMPORT_CRITICAL_INIT] = {"api-ms-win-core-synch-l1-1-0.dll!InitializeCriticalSectionEx", title_critical_init_import},
     [TITLE_IMPORT_CRITICAL_ENTER] = {"api-ms-win-core-synch-l1-1-0.dll!EnterCriticalSection", title_critical_enter_import},
     [TITLE_IMPORT_CRITICAL_LEAVE] = {"api-ms-win-core-synch-l1-1-0.dll!LeaveCriticalSection", title_critical_leave_import},

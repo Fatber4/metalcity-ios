@@ -54,6 +54,27 @@ static int title_guest_range(u64 address, u32 width, u32 required, u32 forbidden
 #define TITLE_MODULE_SERVICES
 #include "title_system_imports.h"
 
+static TitleThreadContext test_crt;
+
+static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
+    return cpu->gs_base == (u64)test_crt.teb ? &test_crt : NULL;
+}
+
+__declspec(dllexport) u64 title_atol_test(const char *text, u32 width, u32 initialErrno) {
+    Cpu cpu = {0};
+    test_image = title_image;
+    memset(title_image, '9', sizeof title_image);
+    if (text && width <= 32) {
+        memcpy(title_image + sizeof title_image - width, text, width);
+        cpu.r[1] = (u64)(title_image + sizeof title_image - width);
+    }
+    test_crt.crtErrno = initialErrno;
+    cpu.gs_base = (u64)test_crt.teb;
+    title_atol_import(&cpu);
+    test_image = NULL;
+    return ((u64)test_crt.crtErrno << 32) | (u32)cpu.r[0];
+}
+
 /* Windows harness exercises the production ownership and recursion logic
  * with a portable lock backend and two concurrent ctypes callers. */
 static u8 critical_host_lock[TITLE_CS_LIMIT];

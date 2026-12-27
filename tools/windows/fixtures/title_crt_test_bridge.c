@@ -22,6 +22,10 @@ static u64 title_registered_pc_base(u64 pc) {
 void rt_trap(const char *reason) { (void)reason; __builtin_trap(); }
 #include "title_system_imports.h"
 
+static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
+    return (TitleThreadContext *)title_active_teb(cpu);
+}
+
 static _Alignas(16) u8 image[TITLE_CRT_IMAGE_BYTES];
 static u8 tokens[TITLE_IMPORT_LIMIT];
 
@@ -34,7 +38,8 @@ void rt_dispatch(Cpu *cpu, u64 address) {
 
 __declspec(dllexport) u32 title_crt_lifted(void) {
     _Alignas(16) u8 stack[512] = {0};
-    _Alignas(16) u8 teb[TITLE_TEB_BYTES];
+    TitleThreadContext guest = {0};
+    u8 *teb = guest.teb;
     Cpu cpu = {0};
     title_teb_initialize(teb, 1, 2);
     test_teb = teb;

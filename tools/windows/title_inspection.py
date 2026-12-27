@@ -66,7 +66,12 @@ BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strncmp"] = (
     CRT_API + "strncmp-wcsncmp-mbsncmp-mbsncmp-l", "checked unsigned-byte reads to NUL, count or diagnostic limit",
     f"{POSIX}/ucrt/string.rs::strncmp",
 )
-CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S", "ONEXIT_INIT", "INITTERM", "INITTERM_E", "EXECUTE_ONEXIT"}
+CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S", "ONEXIT_INIT", "INITTERM", "INITTERM_E", "EXECUTE_ONEXIT", "ATOL"}
+BINDINGS["api-ms-win-crt-convert-l1-1-0.dll", "atol"] = (
+    "ATOL", "title_atol_import", "long (const char *)",
+    CRT_API + "atol-atol-l-wtol-wtol-l", "C-locale decimal prefix, checked guest reads and per-context CRT errno",
+    f"{POSIX}/ucrt/convert.rs::parse_int",
+)
 BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", "_execute_onexit_table"] = (
     "EXECUTE_ONEXIT", "title_execute_onexit_import", "int (_onexit_table_t *)",
     "https://learn.microsoft.com/en-us/cpp/c-runtime-library/execute-onexit-table-initialize-onexit-table-register-onexit-function",
@@ -209,6 +214,9 @@ def audit_import(row):
             result.update(executionLimit="matching HLE list operations only, no native or inline header access")
         if kind == "STRCPY_S":
             result.update(executionLimit="guest CRT errno and invalid-parameter callbacks pending")
+        if kind == "ATOL":
+            result.update(runtimeState="CRT errno owned by the active guest context",
+                          executionLimit="C locale, 64 KiB scan limit, guest invalid-parameter callbacks pending")
         if kind in MODULE_KINDS:
             result.update(executionLimit="prepared ASCII DLL names and direct exports, no guest EXE or host loading")
         if kind in LIFETIME_KINDS:

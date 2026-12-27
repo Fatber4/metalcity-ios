@@ -57,9 +57,14 @@ static void *title_host_allocate(u32 bytes) { return malloc(bytes); }
 static void title_host_release(void *pointer) { free(pointer); }
 
 static u8 *title_session_teb;
+static TitleThreadContext *title_session_context;
 
 static u8 *title_active_teb(const Cpu *cpu) {
     return title_session_teb == tl_gs && cpu->gs_base == (u64)tl_gs ? title_session_teb : NULL;
+}
+
+static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
+    return title_active_teb(cpu) ? title_session_context : NULL;
 }
 
 static u64 title_registered_pc_base(u64 pc) {
@@ -342,7 +347,8 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
     memset(report, 0, sizeof *report);
     memset(dependency, 0, sizeof *dependency);
     memset(details, 0, sizeof *details);
-    _Alignas(16) u8 teb[TITLE_TEB_BYTES];
+    TitleThreadContext guest = {0};
+    u8 *teb = guest.teb;
     int32_t status = 2;
     u8 *primary_buffer = NULL, *dependency_buffer = NULL;
     const RtImg *dependency_mapping = NULL;
@@ -357,6 +363,7 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
 #endif
     title_teb_initialize(teb, title_process_id(), 1);
     title_session_teb = teb;
+    title_session_context = &guest;
     rt_thread_init(teb, NULL, NULL);
     if (!register_image(&primary_image, 0, &primary_buffer, report, &details->primaryGuestBase)) {
         status = 3;
@@ -402,7 +409,8 @@ cleanup:
     clear_registry();
     rt_thread_init(NULL, NULL, NULL);
     title_session_teb = NULL;
-    memset(teb, 0, sizeof teb);
+    title_session_context = NULL;
+    memset(&guest, 0, sizeof guest);
     free(dependency_buffer);
     free(primary_buffer);
 done:
