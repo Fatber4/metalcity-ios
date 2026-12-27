@@ -60,6 +60,37 @@ static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
     return cpu->gs_base == (u64)test_crt.teb ? &test_crt : NULL;
 }
 
+__declspec(dllexport) unsigned title_narrow_arguments_test(void) {
+    Cpu cpu = {0};
+    title_narrow_arguments_reset();
+    cpu.r[1] = 1;
+    title_configure_narrow_argv_import(&cpu);
+    if (cpu.r[0] != 22 || title_narrow_arguments.current) return 1;
+    cpu.gs_base = (u64)test_crt.teb;
+    cpu.r[1] = 0;
+    title_configure_narrow_argv_import(&cpu);
+    if (cpu.r[0] || title_narrow_arguments.count || title_narrow_arguments.current) return 2;
+    for (u32 mode = 1; mode <= 2; ++mode) {
+        cpu.r[1] = mode;
+        title_configure_narrow_argv_import(&cpu);
+        if (cpu.r[0]) return 3;
+        title_narrow_argc_slot_import(&cpu);
+        if (!cpu.r[0] || ld32((void *)cpu.r[0]) != 1) return 4;
+        title_narrow_argv_slot_import(&cpu);
+        u64 vector = cpu.r[0] ? ld64((void *)cpu.r[0]) : 0;
+        if (!vector || ld64((void *)(vector + 8))) return 5;
+        u64 first = ld64((void *)vector);
+        if (first != (u64)title_narrow_arguments.program ||
+            !title_export_name_equal((const char *)first, TITLE_GUEST_PROGRAM)) return 6;
+    }
+    test_crt.crtErrno = 0;
+    cpu.r[1] = 3;
+    title_configure_narrow_argv_import(&cpu);
+    if (cpu.r[0] != 22 || test_crt.crtErrno != 22 || title_narrow_arguments.count != 1) return 7;
+    title_narrow_arguments_reset();
+    return title_narrow_arguments.current || title_narrow_arguments.count ? 8 : 0;
+}
+
 __declspec(dllexport) unsigned title_narrow_environment_test(void) {
     Cpu cpu = {0};
     title_narrow_environment_reset();

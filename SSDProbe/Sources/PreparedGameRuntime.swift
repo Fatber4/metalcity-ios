@@ -160,7 +160,9 @@ enum PreparedGameRuntime {
     }
 
     static func launch(entry: GameLibraryEntry, stream: MetalCityStreamConfig? = nil,
-                       externalConfirmed: Bool = false) -> GuestSSDDiagnostic.Result {
+                       externalConfirmed: Bool = false,
+                       reserve: UInt64 = RuntimeMemoryBudget.defaultReserveBytes,
+                       memoryPressure: Bool = false) -> GuestSSDDiagnostic.Result {
         let validation = validate()
         guard let manifest = validation.manifest, validation.ready else {
             return .init(passed: false, lines: validation.blockers.map { "Launch blocked: \($0)" })
@@ -179,6 +181,14 @@ enum PreparedGameRuntime {
         guard (manifest.fixture == .streaming) == (stream != nil) else {
             return .init(passed: false, lines: lines + ["Launch blocked: Select a test supported by the prepared package."])
         }
+        let budget = RuntimeMemoryBudget.fixture(headroom: MemorySnapshot.headroom(),
+            requestedBlocks: stream?.cacheBlocks ?? 2, pressure: memoryPressure, reserve: reserve)
+        if let blocker = budget.blocker {
+            return .init(passed: false, lines: lines + [
+                "Memory preflight headroom \(budget.headroomBytes) bytes, reserve \(budget.reserveBytes) bytes",
+                "Launch blocked: \(blocker.rawValue)"
+            ])
+        }
         if let minimum = manifest.minimumAssetBytes {
             lines.append("Required file import: \(Self.streamingImport), minimum asset size \(minimum) bytes")
         }
@@ -195,7 +205,8 @@ enum PreparedGameRuntime {
                 return .init(passed: false, lines: lines + ["Launch blocked: \(access.description)"])
             }
             let result = GuestSSDDiagnostic.execute(folder: folder, stream: stream,
-                externalConfirmed: externalConfirmed, expectedSize: stream == nil ? 12296 : nil)
+                externalConfirmed: externalConfirmed, expectedSize: stream == nil ? 12296 : nil,
+                reserve: reserve, memoryPressure: memoryPressure)
             lines += result.lines
             let test = stream == nil ? "Prepared synthetic launch" : "Prepared streaming launch"
             let outcome = result.passed ? "PASS" : (result.cancelled ? "CANCELLED" : "FAIL")

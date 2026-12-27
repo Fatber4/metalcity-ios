@@ -67,7 +67,7 @@ Local main includes the verified launcher, AOT fixtures, on-device shader compil
 
 The 0.4.9 paired DLL diagnostic passed twice on iPhone 17 with 8/22 primary and 7/41 dependency bindings, 209/209 combined relocations and zero live allocations or handles. Two cross-module targets passed. Guest initialization and commercial title execution remain pending. [Method and measurements](docs/REAL_TITLE_COMPATIBILITY.md#dependency-and-crt-verification)
 
-The iPhone 17 verified 46/63 paired import bindings twice. The next local framework prepares 48/63 bindings. The initialization preflight reports the planned attach order and remaining runtime prerequisites. Unresolved imports and the lack of a verified execution bound still block real initializer calls. [DLL initialization readiness](docs/REAL_TITLE_COMPATIBILITY.md#dll-initialization-readiness)
+The iPhone 17 verified 48/63 paired import bindings twice using LiveContainer. The next local framework prepares 49/63 bindings. The initialization preflight reports the attach order, memory headroom and remaining prerequisites. The Game Library uses measured headroom to choose a cache size for the prepared SSD fixture. Real initializer calls still require the remaining imports and a verified in-process execution boundary. [Controlled initialization](docs/REAL_TITLE_COMPATIBILITY.md#controlled-initialization-and-launcher-budget)
 
 ## Launcher and diagnostics
 

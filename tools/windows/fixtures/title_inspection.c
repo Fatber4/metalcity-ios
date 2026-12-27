@@ -93,7 +93,15 @@ static int in_registered_image(const TitleImage *image, u64 ptr, u32 width, u32 
     return base && ptr >= base && in_section(image, ptr - base, width, required, forbidden);
 }
 
+static int title_in_storage(u64 ptr, u32 width, const void *storage, size_t size) {
+    u64 base = (u64)storage;
+    return ptr >= base && ptr - base < size && width <= size - (ptr - base);
+}
+
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+    if (title_session_teb && title_session_teb == tl_gs &&
+        !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
+        title_in_storage(ptr, width, &title_narrow_arguments, sizeof title_narrow_arguments)) return 1;
     if (title_session_teb && title_session_teb == tl_gs && title_narrow_environment.initialized &&
         !(required & ~0xc0000000u) && !(forbidden & 0x40000000u)) {
         u64 initial = (u64)title_narrow_environment.initial;
@@ -335,6 +343,7 @@ static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
 }
 
 static void clear_registry(void) {
+    title_narrow_arguments_reset();
     title_narrow_environment_reset();
     memset(title_module_references, 0, sizeof title_module_references);
     title_fls_reset();

@@ -194,7 +194,23 @@ class PinnedToolchainTests(unittest.TestCase):
                 "    lifecycle = translated.title_attach_sequence_test()\n"
                 "    assert lifecycle == 0, lifecycle\n"
             )
-            ios.run_tool([sys.executable, "-c", command, native, translated])
+            completed = subprocess.run([sys.executable, "-c", command, native, translated],
+                                       capture_output=True, timeout=15)
+            self.assertEqual(completed.returncode, 0, completed.stderr.decode(errors="replace"))
+            boundary_command = (
+                "import ctypes, sys\n"
+                "test = ctypes.WinDLL(sys.argv[1]).title_execution_boundary_test\n"
+                "print('Entering synthetic guest', flush=True)\n"
+                "test(int(sys.argv[2]))\n"
+            )
+            with self.assertRaises(subprocess.TimeoutExpired) as deadline:
+                subprocess.run([sys.executable, "-c", boundary_command, translated, "1"],
+                               capture_output=True, timeout=3)
+            self.assertIn(b"Entering synthetic guest", deadline.exception.stdout or b"")
+            invalid = subprocess.run([sys.executable, "-c", boundary_command, translated, "2"],
+                                     capture_output=True, timeout=15)
+            self.assertIn(b"Entering synthetic guest", invalid.stdout)
+            self.assertEqual(invalid.returncode & 0xFFFFFFFF, 0xC000001D)
 
     @unittest.skipUnless(os.name == "nt", "uses a native Windows test library")
     def test_title_dispatch_table_with_extra_entries(self):
@@ -252,6 +268,7 @@ class PinnedToolchainTests(unittest.TestCase):
             try:
                 self.assertEqual(test(filetime.value, process()), 0)
                 self.assertEqual(compiled.title_narrow_environment_test(), 0)
+                self.assertEqual(compiled.title_narrow_arguments_test(), 0)
                 ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
                 ucrt.atol.argtypes, ucrt.atol.restype = [ctypes.c_char_p], ctypes.c_long
                 ucrt._errno.restype = ctypes.POINTER(ctypes.c_int)
@@ -459,7 +476,7 @@ class PinnedToolchainTests(unittest.TestCase):
                                                               title_inspection.PAIR_DETAILS_EXPORT),
                 expected_install_name=title_inspection.INSTALL_NAME, forbid_initializers=True,
             )
-            for mode in ("original", "detailed", "runtime", "initialization"):
+            for mode in ("original", "detailed", "runtime", "initialization", "memory"):
                 generic = parent / f"generic-{mode}.ipa"
                 with zipfile.ZipFile(generic, "w") as archive:
                     archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
@@ -470,10 +487,12 @@ class PinnedToolchainTests(unittest.TestCase):
                     app.external_attr = (stat.S_IFREG | 0o755) << 16
                     marker = title_inspection.PAIR_DETAILS_EXPORT if mode != "original" else title_inspection.EXPORTS[0]
                     app_bytes = sample_macho(library=False) + marker[1:] + b"\0"
-                    if mode in ("runtime", "initialization"):
+                    if mode in ("runtime", "initialization", "memory"):
                         app_bytes += title_inspection.RUNTIME_REPORT_MARKER + b"\0"
-                    if mode == "initialization":
+                    if mode in ("initialization", "memory"):
                         app_bytes += title_inspection.INITIALIZATION_REPORT_MARKER + b"\0"
+                    if mode == "memory":
+                        app_bytes += title_inspection.INITIALIZATION_MEMORY_MARKER + b"\0"
                     archive.writestr(app, app_bytes)
                 digest = aot.digest(generic)
                 ipa = parent / f"synthetic-pair-{mode}.ipa"
@@ -481,6 +500,7 @@ class PinnedToolchainTests(unittest.TestCase):
                     result = title_inspection.package(
                         generic, joint, ipa, require_pair_diagnostics=True, require_runtime_report=mode == "runtime",
                         require_initialization_report=mode == "initialization",
+                        require_memory_report=mode == "memory",
                     )
                     with zipfile.ZipFile(ipa) as archive:
                         self.assertIsNone(archive.testzip())
@@ -497,6 +517,11 @@ class PinnedToolchainTests(unittest.TestCase):
                     rejected = parent / "rejected-initialization.ipa"
                     with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
                         title_inspection.package(generic, joint, rejected, require_initialization_report=True)
+                    self.assertFalse(rejected.exists())
+                if mode == "initialization":
+                    rejected = parent / "rejected-memory.ipa"
+                    with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
+                        title_inspection.package(generic, joint, rejected, require_memory_report=True)
                     self.assertFalse(rejected.exists())
                 self.assertEqual(aot.digest(generic), digest)
 

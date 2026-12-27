@@ -25,6 +25,7 @@ MULTI_EXPORT = b"_metalcity_verify_title_dependency_v1"
 PAIR_DETAILS_EXPORT = b"_metalcity_verify_title_dependency_v2"
 RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
 INITIALIZATION_REPORT_MARKER = b"MetalCity DLL initialization readiness v1"
+INITIALIZATION_MEMORY_MARKER = b"MetalCity initialization memory report v1"
 
 MS_API = "https://learn.microsoft.com/en-us/windows/win32/api/"
 POSIX = "crates/baremetal-hle/src/host_posix"
@@ -68,7 +69,19 @@ BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strncmp"] = (
 )
 CRT_KINDS = {"MALLOC", "CALLOC", "FREE", "STRNCMP", "STRCPY_S", "ONEXIT_INIT", "INITTERM", "INITTERM_E", "EXECUTE_ONEXIT", "ATOL"}
 NARROW_ENV_KINDS = {"INIT_NARROW_ENV", "GET_INITIAL_NARROW_ENV", "NARROW_ENV_SLOT"}
+NARROW_ARGV_KINDS = {"CONFIGURE_NARROW_ARGV", "NARROW_ARGC_SLOT", "NARROW_ARGV_SLOT"}
 CRT_KINDS.update(NARROW_ENV_KINDS)
+CRT_KINDS.update(NARROW_ARGV_KINDS)
+for symbol, kind, handler, signature in (
+    ("_configure_narrow_argv", "CONFIGURE_NARROW_ARGV", "configure_narrow_argv", "errno_t (_crt_argv_mode)"),
+    ("__p___argc", "NARROW_ARGC_SLOT", "narrow_argc_slot", "int *(void)"),
+    ("__p___argv", "NARROW_ARGV_SLOT", "narrow_argv_slot", "char ***(void)"),
+):
+    BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature,
+        "https://learn.microsoft.com/en-us/cpp/c-runtime-library/argc-argv-wargv",
+        "session-owned narrow argument storage", f"{POSIX}/ucrt/runtime.rs::{symbol}",
+    )
 for symbol, kind, handler, signature in (
     ("_initialize_narrow_environment", "INIT_NARROW_ENV", "init_narrow_environment", "int (void)"),
     ("_get_initial_narrow_environment", "GET_INITIAL_NARROW_ENV", "get_initial_narrow_environment", "char **(void)"),
@@ -239,6 +252,8 @@ def audit_import(row):
                           executionLimit="C locale, 64 KiB scan limit, guest invalid-parameter callbacks pending")
         if kind in NARROW_ENV_KINDS:
             result.update(executionLimit="explicit empty guest environment; no host environment inheritance or getenv/putenv provider")
+        if kind in NARROW_ARGV_KINDS:
+            result.update(executionLimit="isolated DLL session with one literal program name; no host command line or filesystem expansion")
         if kind in MODULE_KINDS:
             result.update(executionLimit="prepared ASCII DLL names and direct exports, no guest EXE or host loading")
         if kind in LIFETIME_KINDS:
@@ -697,7 +712,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
 
 
 def package(generic, build, output, *, require_pair_diagnostics=False, require_runtime_report=False,
-            require_initialization_report=False):
+            require_initialization_report=False, require_memory_report=False):
     if not output.is_relative_to((aot.ROOT / "build/title-inspection").resolve()):
         raise ValueError("Keep the private IPA under build/title-inspection")
     manifest = json.loads((build / "manifest.json").read_text(encoding="utf-8"))
@@ -709,15 +724,16 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
     exports = EXPORTS + (MULTI_EXPORT,) if "dependency" in manifest else EXPORTS
     if manifest.get("pairDetailsVersion") == 2:
         exports += (PAIR_DETAILS_EXPORT,)
-    if (require_pair_diagnostics or require_runtime_report or require_initialization_report) and PAIR_DETAILS_EXPORT not in exports:
+    if (require_pair_diagnostics or require_runtime_report or require_initialization_report or require_memory_report) and PAIR_DETAILS_EXPORT not in exports:
         raise ValueError("Prepare a paired framework with the detailed dependency interface")
-    if require_initialization_report and not manifest.get("initializationPlan"):
+    if (require_initialization_report or require_memory_report) and not manifest.get("initializationPlan"):
         raise ValueError("Prepare a paired framework with initialization metadata")
     ios.inspect_macho(ios.read_library(library), expected_install_name=INSTALL_NAME,
                       required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
-                       required_app_marker=(INITIALIZATION_REPORT_MARKER if require_initialization_report else
+                       required_app_marker=(INITIALIZATION_MEMORY_MARKER if require_memory_report else
+                                            INITIALIZATION_REPORT_MARKER if require_initialization_report else
                                             RUNTIME_REPORT_MARKER if require_runtime_report else
                                             (PAIR_DETAILS_EXPORT if require_pair_diagnostics else EXPORTS[0])[1:]))
 
@@ -740,6 +756,8 @@ def main():
                           help="require the generic app with the consolidated runtime binding report")
     packager.add_argument("--require-initialization-report", action="store_true",
                           help="require a paired initialization plan and compatible generic app")
+    packager.add_argument("--require-memory-report", action="store_true",
+                          help="require the generic app with initialization memory diagnostics")
     inventory = sub.add_parser("inventory", help="classify missing imports from a private inspection report")
     inventory.add_argument("baseline", type=Path)
     inventory.add_argument("output", type=Path)
@@ -753,7 +771,8 @@ def main():
             print(json.dumps(package(args.generic, args.build, args.output.resolve(),
                                      require_pair_diagnostics=args.require_pair_diagnostics,
                                      require_runtime_report=args.require_runtime_report,
-                                     require_initialization_report=args.require_initialization_report), indent=2))
+                                     require_initialization_report=args.require_initialization_report,
+                                     require_memory_report=args.require_memory_report), indent=2))
         else:
             root = (aot.ROOT / "build/title-inspection").resolve()
             output = args.output.resolve()

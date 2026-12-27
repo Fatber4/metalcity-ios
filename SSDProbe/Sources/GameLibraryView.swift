@@ -1,4 +1,6 @@
+import Combine
 import SwiftUI
+import UIKit
 
 struct GameLibraryView: View {
     @AppStorage("MetalCity.gameLibrary.v1") private var storedEntries = Data()
@@ -155,11 +157,44 @@ private struct GameLibraryDetail: View {
     @State private var limitMiB: UInt64 = 128
     @State private var externalConfirmed = false
     @State private var launchLog: [String] = []
+    @AppStorage("MetalCity.launch.memoryReserveMiB") private var memoryReserveMiB = 32
+    @State private var launchMemory: MemorySnapshot?
+    @State private var memoryPressure = false
 
     @State private var validation: PreparedGameRuntime.Validation?
     @State private var outcome: String?
 
     private var isLaunching: Bool { launchWorker != nil }
+    private var memoryReserve: UInt64 {
+        UInt64(min(256, max(16, memoryReserveMiB))) * RuntimeMemoryBudget.mebibyte
+    }
+
+    @ViewBuilder
+    private func memoryReadiness(prepared: Bool, streaming: Bool) -> some View {
+        Section("Launch memory") {
+            if let memory = launchMemory {
+                let workload = prepared ? RuntimeMemoryBudget.Workload(cpuBytes: RuntimeMemoryBudget.fixtureWorkingBytes) : nil
+                let plan = RuntimeMemoryBudget.plan(headroom: memory.availableBytes, workload: workload,
+                    requestedBlocks: streaming ? cacheBlocks : 2, reserve: memoryReserve, pressure: memoryPressure)
+                LabeledContent("Process footprint", value: RDNA2CompilerDiagnostic.format(memory.footprintBytes))
+                LabeledContent("Process headroom", value: RDNA2CompilerDiagnostic.format(plan.headroomBytes))
+                if let workloadBytes = plan.workloadBytes {
+                    LabeledContent("Fixture allocation estimate", value: RDNA2CompilerDiagnostic.format(workloadBytes))
+                    LabeledContent("Planned cache", value: RDNA2CompilerDiagnostic.format(UInt64(plan.cacheBlocks) * RuntimeMemoryBudget.cacheBlockBytes))
+                }
+                if let blocker = plan.blocker {
+                    Label(blocker.rawValue, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                } else if memoryPressure {
+                    Text("iOS reported memory pressure. The next test will use a smaller cache.")
+                }
+            }
+            Stepper("Safety reserve \(memoryReserveMiB) MiB", value: $memoryReserveMiB, in: 16...256, step: 16)
+                .disabled(isLaunching)
+            Button("Recheck available memory") { launchMemory = MemorySnapshot.current() }
+                .disabled(isLaunching)
+        }
+    }
 
     var body: some View {
         let preparation = validation ?? PreparedGameRuntime.validate()
@@ -179,6 +214,7 @@ private struct GameLibraryDetail: View {
                 Button("Reselect folder", action: reauthorize)
                     .disabled(isChecking || isLaunching)
             }
+            memoryReadiness(prepared: associated && preparation.ready, streaming: streaming)
             Section("Runtime validation") {
                 Button(isChecking ? "Validating…" : (associated ? (streaming ? "Validate runtime" : "Validate") : "Check folder access")) {
                     validate(associated: associated)
@@ -222,6 +258,11 @@ private struct GameLibraryDetail: View {
         }
         .navigationTitle(entry.name)
         .navigationBarBackButtonHidden(isLaunching)
+        .task { launchMemory = MemorySnapshot.current() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            memoryPressure = true
+            launchMemory = MemorySnapshot.current()
+        }
     }
 
     private func validate(associated: Bool) {
@@ -293,8 +334,12 @@ private struct GameLibraryDetail: View {
         cancelRequested = false
         let selected = entry
         let confirmed = externalConfirmed
+        let reserve = memoryReserve
+        let pressure = memoryPressure
+        launchMemory = MemorySnapshot.current()
         let worker = Task.detached(priority: .userInitiated) {
-            PreparedGameRuntime.launch(entry: selected, stream: stream, externalConfirmed: confirmed)
+            PreparedGameRuntime.launch(entry: selected, stream: stream, externalConfirmed: confirmed,
+                                       reserve: reserve, memoryPressure: pressure)
         }
         launchWorker = worker
         Task {
@@ -311,6 +356,7 @@ private struct GameLibraryDetail: View {
                 folderStatus = .unchecked
             }
             launchWorker = nil
+            launchMemory = MemorySnapshot.current()
         }
     }
 }

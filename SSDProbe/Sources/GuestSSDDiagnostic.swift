@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import UIKit
 
 enum GuestSSDDiagnostic {
     struct Result: Sendable {
@@ -37,7 +38,8 @@ enum GuestSSDDiagnostic {
     }
 
     static func execute(folder: URL, stream: MetalCityStreamConfig? = nil, externalConfirmed: Bool = false,
-                        expectedSize: UInt64? = nil) -> Result {
+                        expectedSize: UInt64? = nil, reserve: UInt64 = RuntimeMemoryBudget.defaultReserveBytes,
+                        memoryPressure: Bool = false) -> Result {
         let large = stream != nil
         let name = large ? "Large-file guest streaming" : "Guest SSD I/O"
         let fixture: Fixture = large ? .streaming : .short
@@ -47,6 +49,14 @@ enum GuestSSDDiagnostic {
             var guestRan = false
             defer {
                 if !guestRan { lines.append("\(name): NOT RUN") }
+            }
+            let requested = stream?.cacheBlocks ?? 2
+            let preflight = RuntimeMemoryBudget.fixture(headroom: MemorySnapshot.headroom(),
+                requestedBlocks: requested, pressure: memoryPressure, reserve: reserve)
+            lines.append("Memory preflight headroom \(preflight.headroomBytes) bytes, reserve \(reserve) bytes")
+            if let blocker = preflight.blocker {
+                lines.append(blocker.rawValue)
+                return
             }
             EmbeddedARM64Library.withLibrary(
                 path: fixture.frameworkPath,
@@ -105,7 +115,14 @@ enum GuestSSDDiagnostic {
                         fileLog.append("Cancelled before guest execution")
                         return
                     }
-                    let backend = Backend()
+                    let backend = Backend(reserve: reserve)
+                    backend.sample()
+                    let budget = RuntimeMemoryBudget.fixture(headroom: backend.minimumHeadroom,
+                        requestedBlocks: requested, pressure: memoryPressure || backend.receivedWarning, reserve: reserve)
+                    if let blocker = budget.blocker {
+                        fileLog.append("Launch blocked: \(blocker.rawValue)")
+                        return
+                    }
                     let open = folder.withUnsafeFileSystemRepresentation { path in
                         path.map { metalcity_ssd_directory_open(&backend.file, $0) } ?? 9
                     }
@@ -116,7 +133,8 @@ enum GuestSSDDiagnostic {
                     defer { metalcity_ssd_directory_close(&backend.file) }
                     backend.file.largeStream = large ? 1 : 0
                     fileLog.append("Directory open: PASS, read-only")
-                    let blocks: UInt32 = MemorySnapshot.current().availableBytes >= 32 * 1024 * 1024 ? 2 : 1
+                    let blocks = budget.cacheBlocks
+                    fileLog.append("Memory budget selected \(blocks) cache blocks, process headroom \(budget.headroomBytes) bytes")
                     var host = backend.callbacks()
                     didCallGuest = true
                     if var config = stream {
@@ -137,6 +155,9 @@ enum GuestSSDDiagnostic {
                         }
                     }
                     backend.sample()
+                    if backend.stoppedForMemory {
+                        fileLog.append("Memory pressure stopped guest streaming at a host callback. Recheck available memory before retrying.")
+                    }
                     fileLog.append("Sampled peak footprint \(RDNA2CompilerDiagnostic.format(backend.peakFootprint)), minimum process headroom \(RDNA2CompilerDiagnostic.format(backend.minimumHeadroom)), \(backend.samples) samples")
                     if backend.file.lastError != 0 {
                         let error = backend.file.lastError
@@ -267,6 +288,38 @@ enum GuestSSDDiagnostic {
         var minimumHeadroom = UInt64.max
         var samples = 0
         var lastSample: UInt64 = 0
+        let reserve: UInt64
+        private let warningLock = NSLock()
+        private var warned = false
+        private var observer: NSObjectProtocol?
+        private(set) var stoppedForMemory = false
+
+        init(reserve: UInt64) {
+            self.reserve = reserve
+            observer = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil, queue: nil) { [weak self] _ in
+                    guard let self else { return }
+                    self.warningLock.lock()
+                    self.warned = true
+                    self.warningLock.unlock()
+                }
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+
+        var receivedWarning: Bool {
+            warningLock.lock()
+            defer { warningLock.unlock() }
+            return warned
+        }
+
+        func mayRead() -> Bool {
+            if DispatchTime.now().uptimeNanoseconds - lastSample >= 250_000_000 { sample() }
+            if receivedWarning || minimumHeadroom < reserve { stoppedForMemory = true }
+            return !stoppedForMemory
+        }
 
         func sample() {
             let memory = MemorySnapshot.current()
@@ -283,7 +336,7 @@ enum GuestSSDDiagnostic {
                 guard let context, let size else { return 1 }
                 if Task.isCancelled { return 11 }
                 let owner = Unmanaged<Backend>.fromOpaque(context).takeUnretainedValue()
-                if DispatchTime.now().uptimeNanoseconds - owner.lastSample >= 250_000_000 { owner.sample() }
+                guard owner.mayRead() else { return 6 }
                 return metalcity_ssd_file_open(&owner.file, size)
             }
             host.validate = { context in
@@ -296,6 +349,10 @@ enum GuestSSDDiagnostic {
                 guard let context, let buffer, let actual else { return 1 }
                 if Task.isCancelled { return 11 }
                 let owner = Unmanaged<Backend>.fromOpaque(context).takeUnretainedValue()
+                guard owner.mayRead() else {
+                    actual.pointee = 0
+                    return 6
+                }
                 let result = metalcity_ssd_file_read(&owner.file, offset, buffer, length, actual)
                 if DispatchTime.now().uptimeNanoseconds - owner.lastSample >= 250_000_000 { owner.sample() }
                 return result

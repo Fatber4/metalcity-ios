@@ -44,6 +44,9 @@ enum TitleImportKind {
     TITLE_IMPORT_INIT_NARROW_ENV,
     TITLE_IMPORT_GET_INITIAL_NARROW_ENV,
     TITLE_IMPORT_NARROW_ENV_SLOT,
+    TITLE_IMPORT_CONFIGURE_NARROW_ARGV,
+    TITLE_IMPORT_NARROW_ARGC_SLOT,
+    TITLE_IMPORT_NARROW_ARGV_SLOT,
     TITLE_IMPORT_LIMIT
 };
 
@@ -67,6 +70,47 @@ typedef struct {
 } TitleNarrowEnvironment;
 
 static TitleNarrowEnvironment title_narrow_environment;
+
+#define TITLE_GUEST_PROGRAM "MetalCityGuest"
+static struct {
+    char program[sizeof TITLE_GUEST_PROGRAM];
+    u64 arguments[2], current;
+    u32 count;
+} title_narrow_arguments;
+
+/* Based on the process-owned argv in BareMetalVI-iOS ucrt/runtime.rs.
+ * The isolated DLL session supplies exactly one literal process name.
+ * Its command line has no wildcard operands, so both modes use the vector. */
+static void title_configure_narrow_argv_import(Cpu *cpu) {
+    TitleThreadContext *context = title_active_crt_context(cpu);
+    u32 mode = (u32)cpu->r[1];
+    cpu->r[0] = 22;
+    if (!context) return;
+    if (mode > 2) {
+        context->crtErrno = 22;
+        return;
+    }
+    if (mode != 0) {
+        memcpy(title_narrow_arguments.program, TITLE_GUEST_PROGRAM, sizeof TITLE_GUEST_PROGRAM);
+        title_narrow_arguments.arguments[0] = (u64)title_narrow_arguments.program;
+        title_narrow_arguments.arguments[1] = 0;
+        title_narrow_arguments.current = (u64)title_narrow_arguments.arguments;
+        title_narrow_arguments.count = 1;
+    }
+    cpu->r[0] = 0;
+}
+
+static void title_narrow_argc_slot_import(Cpu *cpu) {
+    cpu->r[0] = title_active_crt_context(cpu) ? (u64)&title_narrow_arguments.count : 0;
+}
+
+static void title_narrow_argv_slot_import(Cpu *cpu) {
+    cpu->r[0] = title_active_crt_context(cpu) ? (u64)&title_narrow_arguments.current : 0;
+}
+
+static void title_narrow_arguments_reset(void) {
+    memset(&title_narrow_arguments, 0, sizeof title_narrow_arguments);
+}
 
 /* Adapted from BareMetalVI-iOS ucrt/runtime.rs::environment. Preserve the
  * initial vector and keep the live pointer in a separate guest-owned cell. */
@@ -493,6 +537,9 @@ static const struct {
     [TITLE_IMPORT_INIT_NARROW_ENV] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initialize_narrow_environment", title_init_narrow_environment_import},
     [TITLE_IMPORT_GET_INITIAL_NARROW_ENV] = {"api-ms-win-crt-runtime-l1-1-0.dll!_get_initial_narrow_environment", title_get_initial_narrow_environment_import},
     [TITLE_IMPORT_NARROW_ENV_SLOT] = {"api-ms-win-crt-runtime-l1-1-0.dll!__p__environ", title_narrow_environment_slot_import},
+    [TITLE_IMPORT_CONFIGURE_NARROW_ARGV] = {"api-ms-win-crt-runtime-l1-1-0.dll!_configure_narrow_argv", title_configure_narrow_argv_import},
+    [TITLE_IMPORT_NARROW_ARGC_SLOT] = {"api-ms-win-crt-runtime-l1-1-0.dll!__p___argc", title_narrow_argc_slot_import},
+    [TITLE_IMPORT_NARROW_ARGV_SLOT] = {"api-ms-win-crt-runtime-l1-1-0.dll!__p___argv", title_narrow_argv_slot_import},
     [TITLE_IMPORT_CRITICAL_INIT] = {"api-ms-win-core-synch-l1-1-0.dll!InitializeCriticalSectionEx", title_critical_init_import},
     [TITLE_IMPORT_CRITICAL_ENTER] = {"api-ms-win-core-synch-l1-1-0.dll!EnterCriticalSection", title_critical_enter_import},
     [TITLE_IMPORT_CRITICAL_LEAVE] = {"api-ms-win-core-synch-l1-1-0.dll!LeaveCriticalSection", title_critical_leave_import},

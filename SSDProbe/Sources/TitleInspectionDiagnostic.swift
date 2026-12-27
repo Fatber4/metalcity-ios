@@ -76,7 +76,14 @@ enum TitleInspectionDiagnostic {
     static func run(checkInitialization: Bool = false) -> [String] {
         EmbeddedARM64Library.measure { lines in
             lines.append("MetalCity runtime binding report v1")
-            if checkInitialization { lines.append("MetalCity DLL initialization readiness v1") }
+            if checkInitialization {
+                lines.append("MetalCity DLL initialization readiness v1")
+                lines.append("MetalCity initialization memory report v1")
+                let memory = MemorySnapshot.current()
+                let budget = RuntimeMemoryBudget.plan(headroom: memory.availableBytes, workload: nil, requestedBlocks: 0)
+                lines.append("Initialization memory headroom \(budget.headroomBytes) bytes, footprint \(RDNA2CompilerDiagnostic.format(memory.footprintBytes)), default reserve \(budget.reserveBytes) bytes")
+                if let blocker = budget.blocker { lines.append(blocker.rawValue) }
+            }
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
             lines.append("App build \(version) (\(build))")

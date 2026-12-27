@@ -1,4 +1,5 @@
 import Darwin
+import Metal
 import os
 
 struct MemorySnapshot {
@@ -14,6 +15,15 @@ struct MemorySnapshot {
             }
         }
         let footprint = result == KERN_SUCCESS ? UInt64(info.phys_footprint) : nil
-        return MemorySnapshot(footprintBytes: footprint, availableBytes: UInt64(os_proc_available_memory()))
+        return MemorySnapshot(footprintBytes: footprint, availableBytes: headroom())
+    }
+
+    static func headroom() -> UInt64 { UInt64(os_proc_available_memory()) }
+}
+
+extension RuntimeMemoryBudget.MetalCapacity {
+    init(device: MTLDevice) {
+        self.init(recommendedBytes: device.recommendedMaxWorkingSetSize,
+                  allocatedBytes: UInt64(device.currentAllocatedSize), unified: device.hasUnifiedMemory)
     }
 }

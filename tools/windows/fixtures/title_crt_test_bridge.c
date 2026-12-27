@@ -43,7 +43,7 @@ void rt_dispatch(Cpu *cpu, u64 address) {
     cpu->r[4] += 8;
 }
 
-static u32 run_lifted(enum TitleAttachReason reason, u64 reserved) {
+static u32 run_lifted(u32 reason, u64 reserved, int invalidTarget) {
     _Alignas(16) u8 stack[2048] = {0};
     TitleThreadContext guest = {0};
     u8 *teb = guest.teb;
@@ -67,7 +67,8 @@ static u32 run_lifted(enum TitleAttachReason reason, u64 reserved) {
     st64(image + TITLE_SETLASTERROR_IAT, (u64)&tokens[TITLE_IMPORT_SET_LAST_ERROR]);
     st64(image + TITLE_GETCURRENTPROCESS_IAT, (u64)&tokens[TITLE_IMPORT_CURRENT_PROCESS]);
     st64(image + TITLE_RTLPCTOFILEHEADER_IAT, (u64)&tokens[TITLE_IMPORT_PC_TO_FILE_HEADER]);
-    st64(image + TITLE_RTLCAPTURECONTEXT_IAT, (u64)&tokens[TITLE_IMPORT_CAPTURE_CONTEXT]);
+    st64(image + TITLE_RTLCAPTURECONTEXT_IAT,
+         invalidTarget ? 1 : (u64)&tokens[TITLE_IMPORT_CAPTURE_CONTEXT]);
     st64(image + TITLE_INITIALIZESLISTHEAD_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_INIT]);
     st64(image + TITLE_INTERLOCKEDPUSHENTRYSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_PUSH]);
     st64(image + TITLE_INTERLOCKEDFLUSHSLIST_IAT, (u64)&tokens[TITLE_IMPORT_SLIST_FLUSH]);
@@ -88,7 +89,11 @@ static u32 run_lifted(enum TitleAttachReason reason, u64 reserved) {
 }
 
 __declspec(dllexport) u32 title_crt_lifted(void) {
-    return run_lifted(TITLE_PROCESS_ATTACH, 0);
+    return run_lifted(TITLE_PROCESS_ATTACH, 0, 0);
+}
+
+__declspec(dllexport) u32 title_execution_boundary_test(u32 mode) {
+    return run_lifted(mode == 1 ? 2 : TITLE_PROCESS_ATTACH, 0, mode == 2);
 }
 
 typedef struct {
@@ -103,7 +108,7 @@ static int call_initializer(void *raw, unsigned module, enum TitleAttachReason r
         !title_detach_pair(&test->pair, call_initializer, test)) ++test->rejectedReentries;
     test->trace = test->trace * 10 + 1 + module + 2 * reason;
     ++test->calls;
-    return run_lifted(reason, reason == TITLE_PROCESS_ATTACH && (int)module == test->failModule) != 0;
+    return run_lifted(reason, reason == TITLE_PROCESS_ATTACH && (int)module == test->failModule, 0) != 0;
 }
 
 __declspec(dllexport) unsigned title_attach_sequence_test(void) {

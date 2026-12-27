@@ -18,6 +18,8 @@ title_crt_guest:
         movq    %rcx, 1312(%rsp)  # Incoming Win64 shadow space.
         testl   %edx, %edx
         je      detached
+        cmpl    $2, %edx
+        je      synthetic_spin
         cmpl    $1, %edx
         jne     failed
         movl    $0x617263, %ebx
@@ -146,6 +148,8 @@ captured:
 detached:
         movl    $1, %eax
         jmp     done
+synthetic_spin:
+        jmp     synthetic_spin
 free_both:
         movq    %rsi, %rcx
         callq   *__imp_free(%rip)
