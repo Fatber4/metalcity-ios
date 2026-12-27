@@ -2,7 +2,9 @@
 
 ## Status
 
-Device build 0.4.15 (92) verified 54/63 bindings twice. The split was 21/22 primary and 33/41 dependency. Both real initializers were disabled. This milestone retains the inspection-only entry points and adds a separate synthetic execution framework in app 0.4.16. Windows validated the synthetic fixture and cross-linked its ARM64 device framework. Device execution of the new boundary awaits a signed iPhone run.
+**DEVICE VERIFIED** — The iPhone 17 log for build 0.4.16 (93) reports 8/8 synthetic ARM64 cases, 256 checks in each loop, clean teardown and 5.96 GB sampled headroom. It reconfirms 54/63 bindings, with 21/22 for the FidelityFX loader, 33/41 for VCRuntime and 2/2 cross-module bindings. Both real initializers were blocked.
+
+**LOCALLY VALIDATED** — The private Windows preparation reproduced the two lifted entry points, 209 DIR64 relocations, 364 function mappings and nine unresolved slots. The checked frame-walker prototype compares a chained record against Windows, restores a synthetic version-2 context, and rejects truncated metadata, cyclic chains, invalid handler addresses and incomplete stack reads without updating the supplied context. The attach fixture distinguishes a DLL returning false from the supervisor ending guest execution. A stop suppresses further guest callbacks and leaves resource release with the supervisor.
 
 The private PE reports show two lifted entries and no static TLS directories or delay imports. The dependency precedes the primary image. Verification found 209 relocations, 364 function mappings and both cross-module targets. The primary has ten chained unwind records. The dependency has two version-2 unwind records. All five language-handler addresses are present in the lifted registry. The original two DLLs, versions and detailed reports stay in the local workspace. Microsoft's public FidelityFX sample loads the graphics API exports explicitly after loading its DLL. Its public SDK documentation does not establish the entry-point requirements of this exact binary. [Microsoft FidelityFX sample](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/Graphics/AMD_FSR/readme.md) · [AMD Xbox documentation](https://gpuopen.com/xbox/)
 
@@ -19,13 +21,15 @@ Windows runs the lifted C with a small host driver and passed eight cases twice.
 | Guest termination, three slots | Synthetic handlers return guest exit status to the supervisor. The invalid process handle returns failure with guest last-error 6. The current-process request, abort and default terminate paths never return to their synthetic guest caller. The real runtime still needs integration with complete module, callback, handle and lock ownership on all stop paths. |
 | Secure CRT formatting, one slot | The nested fixture checks raw Win64 arguments. A Windows UCRT reference test checks integer width, floating-point and string arguments, the too-small destination case, invalid format and null format. The pinned `host_posix/ucrt/{format,stdio}.rs` implementation directly dereferences guest strings and consumes an unchecked `VaList`. It still needs bounded string and slot access, output limits, locale and guest invalid-parameter policy before binding. |
 | AMD64 unwind and SEH, five slots | Windows runs the exact pinned `native/seh/{context,unwind}.rs` on synthetic frames. A chained frame matches native `RtlVirtualUnwind`. A version-2 fixture checks restored RIP, RSP and RBX plus stack-bound rejection. Real ARM64 integration still needs guest image range validation, validated layout for output records, language-handler dispatch and safe continuation through lifted frames. |
-| Real initialization | The real execution path remains gated by the nine imports, guest stack and resource ownership, exception recovery, and device verification of the execution boundary. Neither PE entry point or graphics export is invoked. |
+| Real initialization | Both modules still require an execution session with a bounded stack, guest resource ownership and cooperative checks in their lifted code. The pinned host's `rt_trap` calls host `abort`, including when `rt_resume` cannot find a resumable frame. A production adapter must contain those paths and verify the recorded guest frame and landing pad before resuming. |
+
+The checked walker wraps pinned `native/seh/unwind.rs::virtual_unwind` with image and stack slice validation and commits the candidate context only on success. Its caller supplies those slices. The iOS import adapter still needs registry-backed image and thread ranges, validated Win64 output pointers and nonvolatile context-pointer support. The dispatcher must validate language-handler data and implement disposition and continuation handling. The Windows comparison follows Microsoft's [x64 exception handling](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64) and [RtlVirtualUnwind contract](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlvirtualunwind).
 
 Newer [BareMetalVI](https://github.com/BareMetalVI/BareMetalVI/tree/61a69be45fc45985b9d40f1ea3abcac7c7cfa174) retains the same frame-walker and CRT formatter sources. Its exception dispatcher still aborts or exits the host process in fatal cases. [VIvid](https://github.com/Deya012/VIvid/tree/5957122b9de041a0927707b840c85ecb964f6afd) provides a macOS SEH reference. [LARP](https://github.com/larp-more-better/larp-more-better/tree/8e9044a022072158ce0f7ff0b7ecd2151727cf10) uses Windows-native TLS handling. XCL source remained inaccessible. Public semantic references include [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess), [secure CRT formatting](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/vsprintf-s-vsprintf-s-l-vswprintf-s-vswprintf-s-l), and [AMD64 unwind layout](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64).
 
 ## Build and package privately
 
-After publishing the source, manually run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs. Download `MetalCity-generic-unsigned.ipa` and `metalcity-build-metadata.json` from **windows-ios-toolchain**. Use the same commit's **title-boundary-windows-evidence** artifact for CI logs and the synthetic framework, or build that framework locally. CI receives project-owned files only. The older 0.4.15 app is rejected because it lacks the new diagnostic.
+For a future combined regression run, manually run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs after publishing the source. Download `MetalCity-generic-unsigned.ipa` and `metalcity-build-metadata.json` from **windows-ios-toolchain** and confirm the commit in the metadata. Use the same run's **title-boundary-windows-evidence** artifact for the synthetic framework, or build it locally. The current packager requires the 0.4.17 diagnostic marker.
 
 Run these commands from the repository root with the usual Visual Studio developer environment. The pair directory contains the local inspection build and the boundary directory contains the synthetic build. The final output must be a fresh path under `build/title-inspection`.
 
@@ -33,10 +37,10 @@ Run these commands from the repository root with the usual Visual Studio develop
 $env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
 $env:METALCITY_AOT_UPSTREAM = (Resolve-Path .\.external\research\BareMetalVI-iOS).Path
 $env:CARGO_TARGET_DIR = (Resolve-Path .\build\loader-abi-v3\cargo).Path
-$generic = '.\build\generic-controlled-dll-0.4.16\MetalCity-generic-unsigned.ipa'
-$pair = '.\build\title-inspection\subsystems-milestone'
+$generic = '.\build\generic-controlled-dll-0.4.17\MetalCity-generic-unsigned.ipa'
+$pair = '.\build\title-inspection\subsystems-runtime-preflight-final'
 $boundary = '.\build\title-execution\controlled-boundary'
-$ipa = '.\build\title-inspection\MetalCity-controlled-initialization-unsigned.ipa'
+$ipa = '.\build\title-inspection\MetalCity-controlled-initialization-0.4.17-unsigned.ipa'
 python .\tools\windows\title_boundary.py package $generic $pair $boundary $ipa
 if ($LASTEXITCODE -ne 0) { throw 'Private IPA packaging failed' }
 python -m zipfile -t $ipa

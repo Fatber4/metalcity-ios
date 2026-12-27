@@ -39,6 +39,8 @@ class CombinedPackageTests(unittest.TestCase):
                 app_bytes = sample_macho(library=False) + b"\0" + inspection.INITIALIZATION_MEMORY_MARKER
                 if current:
                     app_bytes += b"\0" + boundary.APP_MARKER
+                else:
+                    app_bytes += b"\0MetalCity controlled DLL initialization v1"
                 with zipfile.ZipFile(source, "w") as archive:
                     archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
                         "CFBundleIdentifier": "dev.metalcity.ssdprobe", "CFBundleExecutable": "SSDProbe",

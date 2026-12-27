@@ -20,7 +20,7 @@ FRAMEWORK = "MetalCityTitleBoundary"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
 EXPORTS = (b"_metalcity_title_boundary_run",)
 FIXTURE = "metalcity-lifted-execution-boundary-v1"
-APP_MARKER = b"MetalCity controlled DLL initialization v1"
+APP_MARKER = b"MetalCity controlled DLL initialization v2"
 INSTRUMENTATION = "-fsanitize-coverage=trace-pc,bb,no-prune"
 IMPORTS = {
     "api-ms-win-core-processthreads-l1-1-0.dll": ("TerminateProcess",),

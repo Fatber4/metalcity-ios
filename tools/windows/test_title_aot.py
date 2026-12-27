@@ -190,14 +190,15 @@ class PinnedToolchainTests(unittest.TestCase):
                 "#![allow(dead_code)]\n" + "".join(
                     f"#[path = {json.dumps(path.as_posix())}] mod {path.stem};\n"
                     for path in (seh / "context.rs", seh / "unwind.rs")
-                ) + f"include!({json.dumps((ios.FIXTURES / 'title_unwind_reference.rs').as_posix())});\n",
+                ) + f"#[path = {json.dumps((ios.FIXTURES / 'title_checked_unwind.rs').as_posix())}] mod checked_unwind;\n"
+                + f"include!({json.dumps((ios.FIXTURES / 'title_unwind_reference.rs').as_posix())});\n",
                 encoding="utf-8")
             linker = os.environ.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")
             ios.run_tool(["rustc", "--edition=2024", "--test",
                           *(["-C", f"linker={linker}"] if linker else []), source, "-o", executable])
             completed = subprocess.run([executable], capture_output=True, timeout=15)
             self.assertEqual(completed.returncode, 0, (completed.stdout + completed.stderr).decode(errors="replace"))
-            self.assertIn(b"5 passed", completed.stdout)
+            self.assertIn(b"6 passed", completed.stdout)
 
     @unittest.skipUnless(os.name == "nt", "uses native Win64 CRT imports")
     def test_title_crt_and_hle_guest_matches_native(self):

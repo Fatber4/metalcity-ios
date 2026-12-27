@@ -221,7 +221,7 @@ enum TitleInspectionDiagnostic {
                         if !cleanupOK || invalid != 0 { log.append("Binding or cleanup verification failed") }
                         if unresolved != 0 { log.append("Unresolved imports block attach: \(unresolved)") }
                         log.append("Guest stack, CRT lifecycle and failure recovery are unverified for attach")
-                        log.append("Pinned runtime has no verified cooperative execution bound")
+                        log.append("Real DLL entry points require cooperative checks and contained runtime traps")
                     }
                 }
                 let footprint = [before.footprintBytes, after.footprintBytes].compactMap { $0 }.max()

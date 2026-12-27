@@ -112,15 +112,18 @@ typedef struct {
     TitleAttachPair pair;
     unsigned trace, calls, rejectedReentries;
     int failModule;
+    unsigned stopAtCall;
 } TitleAttachFixture;
 
-static int call_initializer(void *raw, unsigned module, enum TitleAttachReason reason) {
+static enum TitleAttachResult call_initializer(void *raw, unsigned module, enum TitleAttachReason reason) {
     TitleAttachFixture *test = raw;
     if (!title_attach_pair(&test->pair, call_initializer, test) &&
         !title_detach_pair(&test->pair, call_initializer, test)) ++test->rejectedReentries;
     test->trace = test->trace * 10 + 1 + module + 2 * reason;
     ++test->calls;
-    return run_lifted(reason, reason == TITLE_PROCESS_ATTACH && (int)module == test->failModule, 0) != 0;
+    if (test->calls == test->stopAtCall) return TITLE_STOPPED;
+    return run_lifted(reason, reason == TITLE_PROCESS_ATTACH && (int)module == test->failModule, 0)
+        ? TITLE_ACCEPTED : TITLE_REJECTED;
 }
 
 __declspec(dllexport) unsigned title_attach_sequence_test(void) {
@@ -139,5 +142,15 @@ __declspec(dllexport) unsigned title_attach_sequence_test(void) {
     if (title_attach_pair(&test.pair, call_initializer, &test) ||
         test.trace != 3 || test.rejectedReentries != test.calls ||
         test.pair.state[0] != TITLE_FAILED || test.pair.state[1] != TITLE_BOUND) return 3;
-    return test.pair.busy ? 4 : 0;
+    if (test.pair.busy) return 4;
+    test = (TitleAttachFixture){.failModule = -1, .stopAtCall = 2};
+    if (title_attach_pair(&test.pair, call_initializer, &test) ||
+        test.trace != 34 || test.pair.busy ||
+        test.pair.state[0] != TITLE_UNLOADED || test.pair.state[1] != TITLE_FAILED) return 5;
+    test = (TitleAttachFixture){.failModule = -1, .stopAtCall = 3};
+    if (!title_attach_pair(&test.pair, call_initializer, &test) ||
+        title_detach_pair(&test.pair, call_initializer, &test) ||
+        test.trace != 342 || test.pair.busy ||
+        test.pair.state[0] != TITLE_UNLOADED || test.pair.state[1] != TITLE_UNLOADED) return 6;
+    return 0;
 }

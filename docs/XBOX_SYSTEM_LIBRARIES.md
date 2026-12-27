@@ -47,6 +47,8 @@ The [next system services batch](REAL_TITLE_COMPATIBILITY.md#shared-system-servi
 
 The [runtime binding report](REAL_TITLE_COMPATIBILITY.md#runtime-binding-report) adds queries of registered DLLs and direct exports, immutable Win64 function-table lookup, the guest CPU feature policy, and bounded CRT initializer tables. The [next batch](REAL_TITLE_COMPATIBILITY.md#final-system-import-integration) retains prepared images, adds explicit FLS cleanup, provides critical-section ownership, and drains owned CRT exit tables. Loading new images, thread exit notifications and guest exception dispatch still require runtime integration.
 
+The [controlled initialization diagnostic](CONTROLLED_DLL_INITIALIZATION.md) reports 54/63 real imports. The nine open slots cover guest termination, secure CRT formatting, and AMD64 exception handling. The checked frame walker and the synthetic guest stop tests are prerequisites for binding those services.
+
 The [synthetic supervisor](CONTROLLED_DLL_INITIALIZATION.md) exercises the current-process termination contract and default CRT abort paths within a controlled guest. Those providers remain unavailable in real DLL inspection.
 
 ## Changed files

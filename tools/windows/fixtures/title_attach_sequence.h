@@ -3,7 +3,9 @@
  * The callback owns execution limits, TLS and guest context setup. */
 enum TitleAttachState { TITLE_BOUND, TITLE_ATTACHING, TITLE_ATTACHED, TITLE_FAILED, TITLE_UNLOADED };
 enum TitleAttachReason { TITLE_PROCESS_DETACH = 0, TITLE_PROCESS_ATTACH = 1 };
-typedef int (*TitleAttachCall)(void *context, unsigned module, enum TitleAttachReason reason);
+enum TitleAttachResult { TITLE_REJECTED, TITLE_ACCEPTED, TITLE_STOPPED };
+typedef enum TitleAttachResult (*TitleAttachCall)(void *context, unsigned module,
+                                                enum TitleAttachReason reason);
 
 typedef struct {
     enum TitleAttachState state[2]; /* dependency, primary */
@@ -17,9 +19,14 @@ static int title_attach_pair(TitleAttachPair *pair, TitleAttachCall call, void *
     pair->busy = 1;
     for (unsigned i = 0; i < 2; ++i) {
         pair->state[i] = TITLE_ATTACHING;
-        if (!call(context, i, TITLE_PROCESS_ATTACH)) {
+        enum TitleAttachResult result = call(context, i, TITLE_PROCESS_ATTACH);
+        if (result != TITLE_ACCEPTED) {
             pair->state[i] = TITLE_FAILED;
-            if (i) {
+            if (result == TITLE_STOPPED) {
+                /* The supervisor has ended guest execution. The caller
+                 * releases host resources without invoking guest callbacks. */
+                pair->state[1 - i] = TITLE_UNLOADED;
+            } else if (i) {
                 pair->state[0] = TITLE_UNLOADED;
                 call(context, 0, TITLE_PROCESS_DETACH);
             }
@@ -37,7 +44,12 @@ static int title_detach_pair(TitleAttachPair *pair, TitleAttachCall call, void *
     pair->busy = 1;
     for (unsigned i = 2; i > 0; --i) {
         pair->state[i - 1] = TITLE_UNLOADED;
-        call(context, i - 1, TITLE_PROCESS_DETACH); /* Windows ignores detach BOOL. */
+        /* Windows ignores a detach BOOL. A supervisor stop ends the session. */
+        if (call(context, i - 1, TITLE_PROCESS_DETACH) == TITLE_STOPPED) {
+            pair->state[0] = TITLE_UNLOADED;
+            pair->busy = 0;
+            return 0;
+        }
     }
     pair->busy = 0;
     return 1;

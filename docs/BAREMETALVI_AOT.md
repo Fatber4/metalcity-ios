@@ -8,7 +8,7 @@ The [runtime binding report](REAL_TITLE_COMPATIBILITY.md#runtime-binding-report)
 
 The [latest round](REAL_TITLE_COMPATIBILITY.md#final-system-import-integration) reuses the RT_MULTI registry and its checked callback dispatch for the new FLS and CRT handlers. Verification of real imports still uses the inspection-only entry point.
 
-The [controlled initialization diagnostic](CONTROLLED_DLL_INITIALIZATION.md) uses the pinned lift with Clang basic-block instrumentation and a synthetic C supervisor. The Windows lifted guest verifies recovery, and the ARM64 framework awaits execution through the pinned RT_MULTI host on iPhone.
+The [controlled initialization diagnostic](CONTROLLED_DLL_INITIALIZATION.md) uses the pinned lift with Clang basic-block instrumentation and a synthetic C supervisor. Windows and iPhone 17 passed the eight synthetic cases. Windows also checks AMD64 context restoration with the pinned frame walker and tests attach sequencing when the supervisor stops a guest.
 
 The prepared launcher reuses the short Guest SSD fixture as its first synthetic title. The same pinned recompiler and runtime run behind Game Library validation and external folder association. [Prepared launch and acceptance test](PREPARED_GAME_RUNTIME.md)
 

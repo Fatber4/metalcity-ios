@@ -12,7 +12,7 @@ enum TitleBoundaryDiagnostic {
 
     static func run() -> [String] {
         var result = EmbeddedARM64Library.measure { lines in
-            lines.append("MetalCity controlled DLL initialization v1")
+            lines.append("MetalCity controlled DLL initialization v2")
             lines.append("Runtime process \(ProcessInfo.processInfo.processName)")
             let headroom = MemorySnapshot.current().availableBytes
             let budget = RuntimeMemoryBudget.fixture(headroom: headroom, requestedBlocks: 0)

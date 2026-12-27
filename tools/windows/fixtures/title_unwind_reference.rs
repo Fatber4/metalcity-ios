@@ -1,6 +1,7 @@
 // Included by the Windows test alongside the pinned context and frame walker.
 use context::{Context, RBX, RSP};
 use unwind::{RuntimeFunction, virtual_unwind};
+use checked_unwind::checked_frame;
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
@@ -52,7 +53,7 @@ fn primary_style_chained_frame_matches_native() {
     let low = stack.as_ptr() as usize;
     let mut lifted = context_at(pc, &stack);
     let mut native = lifted;
-    let result = unsafe { virtual_unwind(0, base, pc, &entry, &mut lifted, Some((low, low + 64))) };
+    let result = checked_frame(0, &image, 0x105, &entry, &stack, &mut lifted);
     let mut data = 0;
     let mut frame = 0;
     let handler = unsafe {
@@ -77,8 +78,42 @@ fn dependency_style_v2_record_restores_context_and_checks_stack_range() {
     let low = stack.as_ptr() as usize;
     let pc = base + 0x105;
     let mut context = context_at(pc, &stack);
-    assert!(unsafe { virtual_unwind(0, base, pc, &entry, &mut context, Some((low, low + 64))) }.is_some());
+    assert!(checked_frame(0, &image, 0x105, &entry, &stack, &mut context).is_some());
     assert_eq!((context.rip, context.gpr[RBX], context.gpr[RSP]), (0x5678, 0x1234, low as u64 + 48));
     let mut short = context_at(pc, &stack);
     assert!(unsafe { virtual_unwind(0, base, pc, &entry, &mut short, Some((low, low + 40))) }.is_none());
+}
+
+#[test]
+fn malformed_metadata_and_partial_stack_reads_preserve_context() {
+    let stack = [0, 0, 0, 0, 0x1234, 0x5678, 0, 0];
+    for (fault, stack_words) in [
+        ("partial stack", 5),
+        ("truncated operation", 8),
+        ("cyclic chain", 8),
+        ("out of range handler", 8),
+        ("outside function", 8),
+        ("truncated image", 8),
+    ] {
+        let (mut image, entry) = image_with_frame(1, true);
+        let mut pc = 0x105;
+        match fault {
+            "truncated operation" => {
+                image[0x202] = 1;
+                image[0x205] = 0x11;
+            }
+            "cyclic chain" => image[0x22c..0x230].copy_from_slice(&0x220u32.to_le_bytes()),
+            "out of range handler" => {
+                image[0x200] = 0x09;
+                image[0x208..0x20c].copy_from_slice(&0x400u32.to_le_bytes());
+            }
+            "outside function" => pc = 0x107,
+            "truncated image" => image.truncate(0x229),
+            _ => {}
+        }
+        let mut context = context_at(image.as_ptr() as usize + pc, &stack);
+        let saved = context;
+        assert!(checked_frame(1, &image, pc as u32, &entry, &stack[..stack_words], &mut context).is_none(), "{fault}");
+        assert_eq!((context.rip, context.gpr), (saved.rip, saved.gpr), "{fault}");
+    }
 }

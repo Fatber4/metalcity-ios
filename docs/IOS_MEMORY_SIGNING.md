@@ -32,7 +32,7 @@ Both commands should print `true`. If the profile lacks the key, enable Increase
 
 Keep using the unsigned generic IPA as input to the Windows packager. After adding native modules, sign the nested frameworks and then the app with your authorized profile and entitlements. See the [Windows signing instructions](WINDOWS_AOT_TOOLCHAIN.md#sign-install-and-test).
 
-The controlled initialization diagnostic samples the running process during the synthetic boundary test and paired inspection. Record whether the app runs standalone or through LiveContainer when returning logs. The 54/63 logs reported 5.96 GB minimum headroom and did not declare the signing method. Earlier standalone and LiveContainer measurements remain separate baselines. [Combined diagnostic procedure](CONTROLLED_DLL_INITIALIZATION.md#iphone-test)
+The controlled initialization diagnostic samples the running process during the synthetic boundary test and paired inspection. Build 0.4.16 (93) reported 5.96 GB sampled headroom. Record the signing and launch method alongside future samples so standalone and LiveContainer runs can be compared accurately. [Combined diagnostic procedure](CONTROLLED_DLL_INITIALIZATION.md#iphone-test)
 
 ## Launcher memory budget
 

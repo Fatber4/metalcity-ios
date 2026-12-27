@@ -326,7 +326,7 @@ The Windows builds prepared 50/63 after module notification policy, 51/63 after 
 
 **DEVICE VERIFIED** — App 0.4.15 (92) reported **54/63 bindings** on both runs, with nine unresolved slots, zero invalid bindings, 2/2 cross-module bindings and zero live allocations or handles after cleanup. The detailed run reported 21/22 primary and 33/41 dependency bindings, 209/209 DIR64 relocations and 364/364 function mappings. The diagnostic build identity matched the combined IPA. Reported run times were 29.678 ms and 4.205 ms. The highest sampled footprint was 38.5 MB and the minimum sampled process headroom was 5.96 GB. The log did not state the signing method. Both initializers remained unexecuted, and the attach plan remained dependency first.
 
-The 0.4.16 milestone retains this pair and adds the separate [synthetic execution boundary diagnostic](CONTROLLED_DLL_INITIALIZATION.md).
+**DEVICE VERIFIED** — Build 0.4.16 (93) ran all eight synthetic execution-boundary cases successfully on iPhone 17, then reported 54/63 real bindings with 5.96 GB sampled headroom. Private Windows preparation reproduced that binding plan. The dependency order is VCRuntime followed by the FidelityFX loader. Both real initializers remain blocked. [Controlled initialization and remaining prerequisites](CONTROLLED_DLL_INITIALIZATION.md)
 
 | Dependency order | Integrated behavior and limits |
 | --- | --- |
