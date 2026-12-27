@@ -9,7 +9,7 @@ import ios_toolchain as ios
 RUST_VERSION = "+1.98.1"
 
 
-def build_runtime_archive(experiment, scratch, upstream):
+def build_runtime_archive(experiment, scratch, upstream, *, windows=False):
     seh = upstream / "crates/baremetal-loader/src/native/seh"
     prepare_printf(upstream, scratch / "printf_engine.rs")
     modules = {
@@ -46,10 +46,11 @@ def build_runtime_archive(experiment, scratch, upstream):
             for name, path in modules.items()
         ), encoding="utf-8",
     )
-    archive = scratch / "libtitle_checked_runtime.a"
-    experiment.command("compile", "compile-checked-runtime", [
+    archive = scratch / ("title_checked_runtime.lib" if windows else "libtitle_checked_runtime.a")
+    target = "x86_64-pc-windows-msvc" if windows else "aarch64-apple-ios"
+    experiment.command("compile", f"compile-checked-runtime-{target}", [
         "rustc", RUST_VERSION, "--edition=2024", "--crate-type=staticlib",
-        "--target=aarch64-apple-ios", "-C", "panic=abort", "-C", "opt-level=z",
+        f"--target={target}", "-C", "panic=abort", "-C", "opt-level=z",
         "-C", "codegen-units=1", "-C", "lto=fat", source, "-o", archive,
     ])
     return archive

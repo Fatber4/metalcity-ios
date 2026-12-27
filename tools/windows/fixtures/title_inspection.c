@@ -2,6 +2,7 @@
 #include "TitleInspectionABI.h"
 #ifdef TITLE_CHECKED_RUNTIME
 #include "title_boundary_scope.h"
+#include "title_boundary_stack.h"
 #endif
 #if __has_include(<unistd.h>)
 # include <unistd.h>
@@ -15,6 +16,7 @@ extern void arc4random_buf(void *buffer, size_t length);
 typedef struct { u32 rva, size, flags; } TitleSection;
 typedef struct { u32 slot, target; } TitleFixup;
 typedef struct { u32 slot, kind, dependencyRVA; } TitleImport;
+typedef struct { u32 owner, pad; } TitleResumePoint;
 typedef struct TitleImage TitleImage;
 #define TITLE_MODULE_SERVICES
 
@@ -49,6 +51,8 @@ struct TitleImage {
     u32 runtimeTableRVA, runtimeTableCount;
     u32 liftedEntryRVA;
     int hasTLS;
+    const TitleResumePoint *resumePoints;
+    unsigned resumeCount;
 };
 
 static u8 busy;
@@ -177,7 +181,29 @@ static int title_in_storage(u64 ptr, u32 width, const void *storage, size_t size
     return ptr >= base && ptr - base < size && width <= size - (ptr - base);
 }
 
+static int title_resume_point(u64 owner, u64 target) {
+    for (unsigned index = 0; index < images_n(); ++index) {
+        const TitleImage *image = title_image_at(index);
+        u64 base = (u64)images[index].base;
+        if (!image || owner < base || target < base || target - base >= image->size) continue;
+        for (unsigned i = 0; i < image->resumeCount; ++i) {
+            const TitleResumePoint *point = &image->resumePoints[i];
+            if (point->owner == owner - base && point->pad == target - base) return 1;
+        }
+    }
+    return 0;
+}
+
+#ifdef TITLE_CHECKED_RUNTIME
+#include "title_seh.h"
+#endif
+
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+#ifdef TITLE_CHECKED_RUNTIME
+    if (title_session_teb && title_session_teb == tl_gs &&
+        !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
+        title_seh_storage(ptr, width)) return 1;
+#endif
     if (title_session_teb && title_session_teb == tl_gs &&
         !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
         title_in_storage(ptr, width, &title_narrow_arguments, sizeof title_narrow_arguments)) return 1;
@@ -196,7 +222,8 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
 #if TITLE_HAS_DEPENDENCY
     if (in_registered_image(&dependency_image, ptr, width, required, forbidden)) return 1;
 #endif
-    return in_registered_image(&primary_image, ptr, width, required, forbidden);
+    return in_registered_image(&primary_image, ptr, width, required, forbidden) ||
+           in_registered_image(&seh_image, ptr, width, required, forbidden);
 }
 
 static u32 title_module_references[TITLE_MODULE_LIMIT];
@@ -207,6 +234,7 @@ static const TitleImage *title_image_at(unsigned index) {
 #if TITLE_HAS_DEPENDENCY
     if (index == 1) return &dependency_image;
 #endif
+    if (index == 1 + TITLE_HAS_DEPENDENCY) return &seh_image;
     return NULL;
 }
 
@@ -427,6 +455,9 @@ static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
 }
 
 static void clear_registry(void) {
+#ifdef TITLE_CHECKED_RUNTIME
+    title_seh_reset();
+#endif
     title_thread_notices_reset();
     title_crt_exit_reset();
     title_pointer_cookie_set(0);
@@ -447,6 +478,7 @@ static void clear_registry(void) {
         memset(&images[i], 0, sizeof images[i]);
     }
     *primary_image.unit->img = NULL;
+    *seh_image.unit->img = NULL;
 #if TITLE_HAS_DEPENDENCY
     *dependency_image.unit->img = NULL;
 #endif
@@ -455,6 +487,7 @@ static void clear_registry(void) {
 
 #ifdef TITLE_CHECKED_RUNTIME
 #include "title_checked_runtime_probe.h"
+#include "title_seh_probe.h"
 #endif
 
 static int32_t verify(const char *identity, MetalCityTitleInspection *report, MetalCityTitleInspection *dependency,
@@ -467,7 +500,7 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
     TitleThreadContext guest = {0};
     u8 *teb = guest.teb;
     int32_t status = 2;
-    u8 *primary_buffer = NULL, *dependency_buffer = NULL;
+    u8 *primary_buffer = NULL, *dependency_buffer = NULL, *seh_buffer = NULL;
     const RtImg *dependency_mapping = NULL;
     report->unresolved = primary_image.importCount;
 #if TITLE_HAS_DEPENDENCY
@@ -529,6 +562,11 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
         status = 9;
         goto cleanup;
     }
+    int seh = title_check_seh_fixture(&guest, &seh_buffer);
+    if (seh != 1) {
+        status = 10 + seh;
+        goto cleanup;
+    }
 #endif
     status = 0;
 cleanup:
@@ -539,6 +577,7 @@ cleanup:
     memset(&guest, 0, sizeof guest);
     free(dependency_buffer);
     free(primary_buffer);
+    free(seh_buffer);
 done:
     if (status) {
         report->bound = dependency->bound = 0;

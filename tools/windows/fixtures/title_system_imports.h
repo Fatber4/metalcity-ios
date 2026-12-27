@@ -60,6 +60,9 @@ enum TitleImportKind {
     TITLE_IMPORT_ABORT,
     TITLE_IMPORT_TERMINATE,
     TITLE_IMPORT_SEH_FILTER_DLL,
+    TITLE_IMPORT_RAISE_EXCEPTION,
+    TITLE_IMPORT_RTL_UNWIND,
+    TITLE_IMPORT_RTL_UNWIND_EX,
     TITLE_IMPORT_LIMIT
 };
 
@@ -439,13 +442,7 @@ enum {
 
 /* Adapted from BareMetalVI-iOS title.rs::arm64::{context_of,capture_context}
  * and native/seh/context.rs::Context. Capture the guest's post-return state. */
-static void title_capture_context_import(Cpu *cpu) {
-    u64 rsp = cpu->r[4];
-    u8 *record = title_guest_output(cpu->r[1], TITLE_CONTEXT_BYTES, 16);
-    if (!title_active_teb(cpu) || !record ||
-        !title_guest_range(rsp, 8, 0x40000000, 0x20000000) || rsp > UINT64_MAX - 8) return;
-    u64 rip = ld64((const void *)rsp);
-    if (!title_guest_range(rip, 1, 0x20000000, 0x80000000)) return;
+static void title_context_from_call(const Cpu *cpu, u64 rip, u64 rsp, u8 *record) {
     memset(record, 0, TITLE_CONTEXT_BYTES);
     st32(record + 0x30, 0x10000f); /* AMD64 control, integer, segments and floating point */
     st32(record + 0x34, 0x1f80);
@@ -461,6 +458,16 @@ static void title_capture_context_import(Cpu *cpu) {
     st64(record + TITLE_CONTEXT_RIP, rip);
     st32(record + 0x118, 0x1f80); /* MXCSR in the FXSAVE area */
     memcpy(record + TITLE_CONTEXT_XMM, cpu->x, sizeof cpu->x);
+}
+
+static void title_capture_context_import(Cpu *cpu) {
+    u64 rsp = cpu->r[4];
+    u8 *record = title_guest_output(cpu->r[1], TITLE_CONTEXT_BYTES, 16);
+    if (!title_active_teb(cpu) || !record ||
+        !title_guest_range(rsp, 8, 0x40000000, 0x20000000) || rsp > UINT64_MAX - 8) return;
+    u64 rip = ld64((const void *)rsp);
+    if (title_guest_range(rip, 1, 0x20000000, 0x80000000))
+        title_context_from_call(cpu, rip, rsp, record);
 }
 
 /* Matches the guest CPU policy in pinned host_posix/system.rs and rt_host.c.
@@ -489,6 +496,9 @@ static void title_processor_feature_import(Cpu *cpu) {
 static u64 title_stack_low(void);
 static u64 title_stack_high(void);
 static void title_virtual_unwind_import(Cpu *cpu);
+static void title_raise_exception_import(Cpu *cpu);
+static void title_rtl_unwind_import(Cpu *cpu);
+static void title_rtl_unwind_ex_import(Cpu *cpu);
 #include "title_checked_runtime.h"
 
 /* Matches upstream _seh_filter_dll for the default DLL CRT policy.
@@ -577,6 +587,9 @@ static const struct {
     [TITLE_IMPORT_ABORT] = {"api-ms-win-crt-runtime-l1-1-0.dll!abort", title_abort_import},
     [TITLE_IMPORT_TERMINATE] = {"api-ms-win-crt-runtime-l1-1-0.dll!terminate", title_terminate_import},
     [TITLE_IMPORT_SEH_FILTER_DLL] = {"api-ms-win-crt-runtime-l1-1-0.dll!_seh_filter_dll", title_seh_filter_dll_import},
+    [TITLE_IMPORT_RAISE_EXCEPTION] = {"api-ms-win-core-errorhandling-l1-1-0.dll!RaiseException", title_raise_exception_import},
+    [TITLE_IMPORT_RTL_UNWIND] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlUnwind", title_rtl_unwind_import},
+    [TITLE_IMPORT_RTL_UNWIND_EX] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlUnwindEx", title_rtl_unwind_ex_import},
 #endif
     [TITLE_IMPORT_COPY] = {"vcruntime140.dll!memcpy", title_copy_import},
     [TITLE_IMPORT_COUNTER] = {"api-ms-win-core-profile-l1-1-0.dll!QueryPerformanceCounter", title_counter_import},

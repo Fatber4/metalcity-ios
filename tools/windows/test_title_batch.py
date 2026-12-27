@@ -37,7 +37,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(startup["localExportCandidates"], 2)
         self.assertEqual(startup["dependencies"], ["lib/engine.dll"])
         self.assertIn("full-title live IAT verification pending", startup["blockers"])
-        self.assertIn("exception dispatch and checked continuation pending", startup["blockers"])
+        self.assertIn("module-specific exception handlers and landing pads need execution validation", startup["blockers"])
 
 
 @unittest.skipUnless(os.name == "nt" and os.environ.get("METALCITY_TEST_TITLE_AOT") == "1",

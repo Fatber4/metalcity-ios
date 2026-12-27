@@ -8,6 +8,7 @@ enum FullTitleDiagnostic {
                 let reachable: Bool
                 let ordinarySlots, boundedProviderCandidates, localExportCandidates: Int
                 let dependencies, blockers: [String]
+                let runtimeRequests: [String: Int]?
             }
 
             let path, stage, inputSHA256: String
@@ -211,6 +212,9 @@ enum FullTitleDiagnostic {
                     log.append("  \(scope), \(readiness.ordinarySlots) imports, \(readiness.boundedProviderCandidates) bounded provider candidates, \(readiness.localExportCandidates) local export candidates")
                     if !readiness.dependencies.isEmpty {
                         log.append("  Dependencies: \(readiness.dependencies.joined(separator: ", "))")
+                    }
+                    for (request, count) in (readiness.runtimeRequests ?? [:]).sorted(by: { $0.key < $1.key }) {
+                        log.append("  \(request) import candidates \(count)")
                     }
                     for blocker in readiness.blockers {
                         log.append("  Startup blocked: \(blocker)")

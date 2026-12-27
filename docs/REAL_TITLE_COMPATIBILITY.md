@@ -334,7 +334,9 @@ The Windows builds prepared 50/63 after module notification policy, 51/63 after 
 
 **DEVICE VERIFIED** — Build 0.4.20 (97) passed 9/9 synthetic cases, including cross-module trap recovery. It reported 54/63 real bindings, 2/2 cross-module bindings, clean teardown and 5.95 GiB headroom. Both real initializers were blocked.
 
-**LOCALLY VALIDATED** — Windows prepared 22/22 FidelityFX and 38/41 VCRuntime slots for build 0.4.21. The paired framework contains checked secure formatting, default DLL filtering, scoped termination and one-frame virtual unwind. `RaiseException`, `RtlUnwind` and `RtlUnwindEx` still need guest dispatch and continuation. The two real entry points remain gated. Full-title preflight reports candidate imports and startup blockers for all 18 prepared modules.
+**DEVICE VERIFIED** — The 0.4.21 iPhone run verified 22/22 FidelityFX and 38/41 VCRuntime slots, 2/2 cross-module bindings, the synthetic runtime adapters and 9/9 execution boundary cases. Both real initializers were blocked.
+
+**LOCALLY VALIDATED** — The 0.4.22 Windows runtime verified 63/63 bindings. `RaiseException`, `RtlUnwind` and `RtlUnwindEx` use the checked frame walker and the pinned continuation mechanism. Native Windows passed the five-call reference sequence. The lifted runtime passed all 11 cases twice, including nested dispatch, landing-pad continuation, invalid input and recovery from an exhausted execution budget. The ARM64 device run is pending.
 
 **LOCALLY VALIDATED** — Windows linked and packaged all 18 inventoried modules. The full-title package retains the static dependency graph and unsigned library identities. Full-title runtime registration, dynamic imports, DLL attach and main entry execution remain pending. [Full-title preparation](FULL_TITLE_AOT.md)
 
@@ -345,18 +347,18 @@ The Windows builds prepared 50/63 after module notification policy, 51/63 after 
 | Guest process pointer state | `EncodePointer` and `DecodePointer` share a per-session OS-generated cookie. The synthetic lifted guest and native Win64 fixture both check that the pair returns the original pointer. The pinned upstream pair returns its input unchanged. |
 | Direct exception-filter dispatch | The process owns the top-level filter and can replace or clear it. An explicit `UnhandledExceptionFilter` call validates the guest exception/context records, dispatches the registered target and returns its disposition. Synthetic checks cover invalid records, handler replacement, recursion and context edits. Automatic SEH delivery and context restore remain gated. |
 
-The private unwind audit found 46 primary runtime functions with ten chained unwind records and 236 dependency runtime functions with two version-2 records. All five distinct language-handler addresses appear in the lifted registry. This checks the immutable metadata and handler targets. It leaves guest frame unwinding, handler invocation from a fault, and restoration of a modified context unverified.
+The private unwind audit found 46 primary runtime functions with ten chained unwind records and 236 dependency runtime functions with two version-2 records. All five distinct language-handler addresses appear in the lifted registry. The 0.4.22 software exception tests exercise synthetic handlers and restoration. Real title handlers and delivery from native faults remain unverified.
 
-| Remaining imports | Dependency |
+| Bound imports | Verified scope and remaining limits |
 | --- | --- |
-| `TerminateProcess`, `abort`, `terminate` | Guest-only termination must return control to the app with ownership and synchronization state recoverable. The pinned runtime can abort the host. The existing subprocess deadline contains fixture failures on Windows. |
-| `__stdio_common_vsprintf_s` | Requires the pinned formatter with checked Win64 `va_list` reads, guest argument pointers, locale and invalid-parameter policy. |
-| `RtlVirtualUnwind` | Requires the pinned frame walker adapted to owned guest stack memory, checked Win64 output records, chained entries and version-2 epilogues. |
-| `RaiseException`, `RtlUnwind`, `RtlUnwindEx`, `_seh_filter_dll` | Requires the frame walker, an active guest exception dispatcher, language handlers and tested continuation at a lifted landing pad. |
+| `TerminateProcess`, `abort`, `terminate` | The synthetic supervisor recovers guest termination. Real lifetime and synchronization cleanup remains to be verified. |
+| `__stdio_common_vsprintf_s` | The pinned formatter checks Win64 argument and output ranges with default C locale and no guest invalid-parameter callbacks. |
+| `RtlVirtualUnwind` | The checked walker validates guest stack memory and Win64 output records. Chained and version-2 formats are exercised locally. The optional nonvolatile context-pointer array must be null. |
+| `RaiseException`, `RtlUnwind`, `RtlUnwindEx`, `_seh_filter_dll` | The paired runtime binds all four slots. Synthetic Windows tests exercise the supported dispatcher and unwind semantics. C++ unwind consolidation, collided unwind and execution of the title's own handlers still need validation or implementation. |
 
 The newer [BareMetalVI revision](https://github.com/BareMetalVI/BareMetalVI/tree/61a69be45fc45985b9d40f1ea3abcac7c7cfa174) has identical frame-walker and CRT formatter sources. Its fatal exception path still exits or aborts the host. [VIvid](https://github.com/Deya012/VIvid/tree/5957122b9de041a0927707b840c85ecb964f6afd) supplies another loader dispatch reference. [LARP](https://github.com/larp-more-better/larp-more-better/tree/8e9044a022072158ce0f7ff0b7ecd2151727cf10) handles guest TLS on a native Windows execution path. These comparisons leave the iOS dependency pinned.
 
-Use the 0.4.15 generic IPA from **BareMetalVI AOT Subsystem CI** on the controlled-initialization branch. Download `MetalCity-generic-unsigned.ipa` from the `windows-ios-toolchain` artifact. Package the final paired framework with `title_inspection.py package --require-memory-report`. Sign the resulting private IPA and run **Diagnostics → CPU and System APIs → Check DLL initialization readiness** twice. Expect 54/63 bindings, the memory report, both initializers marked NOT RUN, and clean teardown. Record app build, diagnostic identity, signing and launch method, binding and mapping counts, attach order, blocker messages, memory and timings. Keep title-specific output local.
+Use the 0.4.22 generic IPA from **BareMetalVI AOT Subsystem CI** and follow the combined procedure. The real entry points remain gated because guest loads, stores, atomics and string operations still need a checked memory boundary, and stop paths need verified CRT rollback. [Combined iPhone test and packaging](CONTROLLED_DLL_INITIALIZATION.md)
 
 The private AOT records show that both PE entry points were lifted and the dependency precedes the primary DLL. Neither reports static TLS or delay imports. Both carry exception metadata. The planning step uses normal PE imports to reject dependency cycles and records entry RVAs only in the private report. Static metadata does not establish that the CRT, guest thread state or unwind paths are ready.
 

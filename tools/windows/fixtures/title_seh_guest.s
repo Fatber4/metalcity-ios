@@ -1,0 +1,145 @@
+        .text
+        .globl  seh_guest
+        .seh_proc seh_guest
+seh_guest:
+        subq    $88, %rsp
+        .seh_stackalloc 88
+        .seh_endprologue
+        .seh_handler seh_language, @except, @unwind
+        movl    %ecx, seh_mode(%rip)
+        movl    $0, seh_cleanups(%rip)
+        movq    $93, 48(%rsp)
+        movl    $0xe1230101, %ecx
+        xorl    %edx, %edx
+        cmpl    $4, seh_mode(%rip)
+        sete    %dl
+        movl    $1, %r8d
+        leaq    48(%rsp), %r9
+        cmpl    $8, seh_mode(%rip)
+        jne     guarded
+        movq    $1, %r9
+guarded:
+        callq   *__imp_RaiseException(%rip)
+        movl    $41, %eax
+        addq    $88, %rsp
+        retq
+landing:
+        addl    seh_cleanups(%rip), %eax
+        addq    $88, %rsp
+        retq
+        .seh_handlerdata
+        .long   1
+        .rva    guarded, landing, seh_language, landing
+        .text
+        .seh_endproc
+
+        .seh_proc seh_language
+seh_language:
+        subq    $1320, %rsp
+        .seh_stackalloc 1320
+        .seh_endprologue
+        testl   $2, 4(%rcx)
+        jnz     seh_cleanup
+        cmpl    $0xe1230101, (%rcx)
+        jne     seh_search
+        cmpl    $1, 24(%rcx)
+        jne     seh_search
+        cmpq    $93, 32(%rcx)
+        jne     seh_search
+        movl    seh_mode(%rip), %eax
+        cmpl    $1, %eax
+        je      seh_unwind_ex
+        cmpl    $2, %eax
+        je      seh_unwind
+        cmpl    $3, %eax
+        je      seh_unsupported
+        cmpl    $5, %eax
+        je      seh_bad_target
+        cmpl    $6, %eax
+        je      seh_nested_call
+        cmpl    $7, %eax
+        je      seh_loop
+        cmpl    $9, %eax
+        je      seh_search
+        jmp     seh_continue
+seh_nested_call:
+        callq   seh_nested
+        cmpl    $51, %eax
+        jne     seh_unsupported
+seh_continue:
+        xorl    %eax, %eax
+        jmp     seh_handler_return
+seh_unwind_ex:
+        leaq    64(%rsp), %rax
+        movq    %rax, 32(%rsp)
+        movq    $0, 40(%rsp)
+        movq    %rdx, %rcx
+        leaq    landing(%rip), %rdx
+        xorl    %r8d, %r8d
+        movl    $77, %r9d
+        callq   *__imp_RtlUnwindEx(%rip)
+        jmp     seh_unsupported
+seh_bad_target:
+        movq    %rdx, %rcx
+        movq    $1, %rdx
+        jmp     seh_unwind_args
+seh_unwind:
+        movq    %rdx, %rcx
+        leaq    landing(%rip), %rdx
+seh_unwind_args:
+        xorl    %r8d, %r8d
+        movl    $88, %r9d
+        callq   *__imp_RtlUnwind(%rip)
+seh_unsupported:
+        movl    $3, %eax
+        jmp     seh_handler_return
+seh_cleanup:
+        incl    seh_cleanups(%rip)
+seh_search:
+        movl    $1, %eax
+seh_handler_return:
+        addq    $1320, %rsp
+        retq
+seh_loop:
+        jmp     seh_loop
+        .seh_endproc
+
+        .seh_proc seh_nested
+seh_nested:
+        subq    $40, %rsp
+        .seh_stackalloc 40
+        .seh_endprologue
+        .seh_handler seh_nested_language, @except
+        movl    $0xe1230102, %ecx
+        xorl    %edx, %edx
+        xorl    %r8d, %r8d
+        xorl    %r9d, %r9d
+seh_nested_range:
+        callq   *__imp_RaiseException(%rip)
+        movl    $51, %eax
+        addq    $40, %rsp
+        retq
+seh_nested_pad:
+        movl    $-1, %eax
+        addq    $40, %rsp
+        retq
+        .seh_handlerdata
+        .long   1
+        .rva    seh_nested_range, seh_nested_pad, seh_nested_language, seh_nested_pad
+        .text
+        .seh_endproc
+
+        .seh_proc seh_nested_language
+seh_nested_language:
+        .seh_endprologue
+        xorl    %eax, %eax
+        cmpl    $0xe1230102, (%rcx)
+        setne   %al
+        retq
+        .seh_endproc
+
+        .data
+seh_mode:       .long 0
+seh_cleanups:   .long 0
+        .p2align 3
+        .quad seh_guest

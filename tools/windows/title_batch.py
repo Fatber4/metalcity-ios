@@ -208,6 +208,18 @@ def module_startup_plan(row, reachable, slots, dependencies, packaged):
     classes = Counter(slot["classification"] for slot in slots)
     providers = classes["bounded provider in an existing diagnostic"]
     exports = classes["cross-module export candidate"]
+    dynamic_load = {"LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW",
+                    "GetProcAddress", "LdrLoadDll", "LdrGetProcedureAddress"}
+    thread_start = {"CreateThread", "CreateRemoteThread", "CreateThreadpoolWork",
+                    "_beginthread", "_beginthreadex", "XTaskQueueCreate"}
+    runtime_requests = dict(Counter(
+        category for slot in slots
+        for category, matches in (
+            ("dynamic library resolution", slot["function"] in dynamic_load),
+            ("thread or work creation", slot["function"] in thread_start),
+            ("graphics API entry", slot["module"].casefold().startswith(("d3d", "dxgi"))),
+        ) if matches
+    ))
     blockers = []
     if not packaged:
         blockers.append("ARM64 library absent")
@@ -220,7 +232,13 @@ def module_startup_plan(row, reachable, slots, dependencies, packaged):
     if row["delayImportsPresent"]:
         blockers.append("delay imports pending")
     if row["exceptionDirectoryBytes"]:
-        blockers.append("exception dispatch and checked continuation pending")
+        blockers.append("module-specific exception handlers and landing pads need execution validation")
+    if "dynamic library resolution" in runtime_requests:
+        blockers.append("resolve late-loaded modules and symbols in the guest registry")
+    if "thread or work creation" in runtime_requests:
+        blockers.append("guest thread or work callbacks and TLS lifecycle pending")
+    if "graphics API entry" in runtime_requests:
+        blockers.append("graphics API device and resource lifecycle pending")
     if row["entryRVA"]:
         blockers.append("owned execution session and guest memory checks pending")
     return {
@@ -229,6 +247,7 @@ def module_startup_plan(row, reachable, slots, dependencies, packaged):
         "boundedProviderCandidates": providers,
         "localExportCandidates": exports,
         "dependencies": dependencies,
+        "runtimeRequests": runtime_requests,
         "blockers": blockers,
     }
 

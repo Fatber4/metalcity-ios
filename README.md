@@ -22,7 +22,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Bounded real-title CPU AOT | One local DLL lifted and linked as unsigned ARM64 on Windows. Device execution remains unverified |
 | Upstream runtime diagnostic | Synthetic RT_MULTI execution verified on iPhone |
 | Controlled title DLL inspection | iPhone 17 verified image registration, relocation, import inspection and function mapping for one locally prepared DLL |
-| Typed title imports | iPhone 17 verified 54/63 bindings on 0.4.20. Windows prepared 60/63 for the 0.4.21 diagnostic |
+| Typed title imports | iPhone 17 verified 60/63 bindings on 0.4.21. The 0.4.22 Windows runtime verified 63/63 bindings and ran the lifted synthetic exception fixture |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |
@@ -43,7 +43,7 @@ Windows recompiles x86-64 code ahead of time and prepares game-specific IPAs loc
 
 ## Roadmap and contributions
 
-The local analyzer traces imports from the entry module and can select a small dependency for bounded AOT. On iPhone 17, the paired diagnostic verified 54 of 63 real import bindings, and the project-owned execution fixture passed 9/9 cases. Windows prepared adapters for six more import slots. Real DLL initialization requires exception dispatch, checked continuation and a bounded execution session for the pair. [Local compatibility guide](docs/REAL_TITLE_COMPATIBILITY.md) · [Execution boundary test](docs/CONTROLLED_DLL_INITIALIZATION.md)
+The local analyzer traces imports from the entry module and can select a small dependency for bounded AOT. On iPhone 17, the paired diagnostic verified 60/63 bindings and the execution fixture passed 9/9 cases. Windows has since verified 63/63 bindings and run the lifted exception fixture. Real DLL initialization still requires guarded guest memory and validated CRT rollback. [Local compatibility guide](docs/REAL_TITLE_COMPATIBILITY.md) · [Execution boundary test](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
 The Windows batch builder prepares private PE modules against one ARM64 runtime and can resume optimized compilation from validated generated C. The iPhone 17 passed the 0.4.18 package preflight with 16 linked modules. Windows has since linked and packaged all 18 inventoried modules for inspection, including the graphics core and main executable. [Full-title AOT preparation](docs/FULL_TITLE_AOT.md)
 

@@ -17,6 +17,7 @@ import ios_toolchain as ios
 from analyze_title import PE
 import title_aot
 from title_checked_runtime import build_runtime_archive
+from title_seh import build_fixture, prepare_resume_points, windows_lifted
 from title_import_resolver import ImportResolver
 from title_unwind_metadata import audit_unwind_metadata
 
@@ -270,6 +271,22 @@ def binding_for(row):
 
 
 CHECKED_BINDINGS = {
+    **{
+        (module, api): (kind, handler, signature, MS_API + reference,
+                        "registered guest image and bounded exception session",
+                        "crates/baremetal-loader/src/native/seh/dispatch.rs")
+        for module, api, kind, handler, signature, reference in (
+            ("api-ms-win-core-errorhandling-l1-1-0.dll", "RaiseException", "RAISE_EXCEPTION",
+             "title_raise_exception_import", "void (DWORD, DWORD, DWORD, const ULONG_PTR *)",
+             "errhandlingapi/nf-errhandlingapi-raiseexception"),
+            ("api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlUnwind", "RTL_UNWIND",
+             "title_rtl_unwind_import", "void (void *, void *, EXCEPTION_RECORD *, void *)",
+             "winnt/nf-winnt-rtlunwind"),
+            ("api-ms-win-core-rtlsupport-l1-1-0.dll", "RtlUnwindEx", "RTL_UNWIND_EX",
+             "title_rtl_unwind_ex_import", "void (void *, void *, EXCEPTION_RECORD *, void *, CONTEXT *, UNWIND_HISTORY_TABLE *)",
+             "winnt/nf-winnt-rtlunwindex"),
+        )
+    },
     ("api-ms-win-crt-runtime-l1-1-0.dll", "_seh_filter_dll"): (
         "SEH_FILTER_DLL", "title_seh_filter_dll_import", "int (unsigned long, EXCEPTION_POINTERS *)",
         "https://learn.microsoft.com/cpp/c-runtime-library/reference/seh-filter-dll-seh-filter-exe",
@@ -374,6 +391,8 @@ def audit_import(row):
             result.update(executionLimit="one registered frame, optional nonvolatile-pointer output must be null; no handler execution or continuation")
         if kind in {"TERMINATE_PROCESS", "ABORT", "TERMINATE"}:
             result.update(executionLimit="owned guest session only; default termination policy, no user signal or C++ terminate-handler registration")
+        if kind in {"RAISE_EXCEPTION", "RTL_UNWIND", "RTL_UNWIND_EX"}:
+            result.update(executionLimit="bounded software exceptions and verified live lifted pads; unsupported dispositions and C++ consolidation stop the session")
     else:
         module, symbol = row["module"].lower(), row["function"]
         if module.startswith("api-ms-win-core-libraryloader-"):
@@ -543,7 +562,7 @@ def plan_metadata(data, current, prior, functions):
     return preferred, image, sections, fixups, slots, exports
 
 
-def image_header(label, plan, functions, bindings, targets, module_name, metadata):
+def image_header(label, plan, functions, bindings, targets, module_name, metadata, resume_points=()):
     preferred, image, sections, fixups, slots, exports = plan
     entry = int(metadata["entryRVA"], 16)
     lifted_entry = entry if entry in functions else 0
@@ -590,13 +609,14 @@ def image_header(label, plan, functions, bindings, targets, module_name, metadat
         array("u32", "functions", list(map(str, functions))) +
         array("u32", "exports", list(map(str, exports))) +
         array("TitleNamedExport", "named_exports", named_exports) +
+        array("TitleResumePoint", "resume_points", [f"{{{owner}u,{pad}u}}" for owner, pad in resume_points]) +
         f"static const TitleImage {label}_image = {{\n"
         f"    &{label}_rt_unit, {label}_bytes, sizeof {label}_bytes, {preferred}ull,\n"
         f"    {label}_sections, {len(sections)}, {label}_fixups, {len(fixups)},\n"
         f"    {label}_imports, {len(slots)}, {label}_functions, {len(functions)}, "
         f"{label}_exports, {len(exports)}, {c_string(module_name)}, "
         f"{label}_named_exports, {len(named_exports)}, {table_rva}u, {table_bytes // 12}u, "
-        f"{lifted_entry}u, {int(metadata['tls'])}\n}};\n"
+        f"{lifted_entry}u, {int(metadata['tls'])}, {label}_resume_points, {len(resume_points)}u\n}};\n"
     )
 
 
@@ -703,6 +723,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         targets = [0] * len(bindings)
         sources = []
         dependency_header = ""
+        dependency_resume = []
         dependency_audit = None
         init_plan = None
         if dependency:
@@ -720,6 +741,10 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             if (scratch / "rt.h").read_bytes() != (scratch / "dependency/rt.h").read_bytes():
                 raise ValueError("Dependency uses a different runtime ABI")
             dep_plan = plan_metadata(dep_data, dep_meta, dep_prior, dep_functions)
+            dependency_resume = prepare_resume_points(
+                [path for path in sources if path.name.startswith("dependency_tu_")],
+                scratch / "dependency_table.c", dep_plan[0],
+            )
             unwind_evidence["dependency"] = audit_unwind_metadata(
                 dep_plan[1], dep_plan[2], dep_meta["exceptionDirectoryRVA"],
                 dep_meta["exceptionDirectoryBytes"], dep_functions
@@ -755,16 +780,37 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                                           liftedSourceSHA256={path.name: aot.digest(path) for path in sources})
             manifest.update(pairDetailsVersion=2, crossBindings=sum(target != 0 for target in targets))
             dependency_header = image_header("dependency", dep_plan, dep_functions, dep_providers,
-                                             [0] * len(dep_bindings), dep_pe.name, dep_meta)
+                                             [0] * len(dep_bindings), dep_pe.name, dep_meta, dependency_resume)
+        primary_resume = prepare_resume_points(sorted(scratch.glob("tu_*.c")), scratch / "table.c", preferred)
+        seh_data, seh_meta, seh_functions, seh_sources = build_fixture(experiment, compiler, scratch, llvm)
+        seh_bindings = [binding_for(row) for row in seh_meta["imports"]]
+        if not all(seh_bindings):
+            raise ValueError("Synthetic exception fixture has an unsupported import")
+        seh_inventory = dict(imports=seh_meta["imports"],
+                             selected=dict(relocations=seh_meta["relocations"], importSlots=len(seh_bindings)))
+        seh_plan = plan_metadata(seh_data, seh_meta, seh_inventory, seh_functions)
+        seh_table = seh_sources[-2]
+        seh_resume = prepare_resume_points(seh_sources[:-2], seh_table, seh_plan[0])
+        if len(seh_resume) < 2:
+            raise ValueError("Synthetic exception fixture lost its lifted landing pads")
+        seh_symbols = re.findall(r"^void ((?:f|pad)_[0-9a-f_]+)\(Cpu \*c\);$",
+                                 seh_table.read_text(encoding="utf-8"), re.MULTILINE)
+        sources.extend(namespace_lifted_sources(seh_sources, seh_symbols, "seh", scratch))
+        seh_header = image_header("seh", seh_plan, seh_functions, seh_bindings,
+                                  [0] * len(seh_bindings), seh_meta["path"], seh_meta, seh_resume)
+        seh_entry = next(row["rva"] for row in seh_meta["exports"] if "seh_guest" in row["names"])
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
         manifest["importsSupported"] = supported
         manifest["runtimeAdapterChecks"] = 1
+        manifest["exceptionDispatchChecks"] = 1
+        manifest["exceptionFixtureSHA256"] = sha256(seh_data).hexdigest()
         manifest["runtimeAdapterSourcesSHA256"] = {
             name: aot.digest(ios.FIXTURES / name) for name in (
                 "title_checked_runtime.h", "title_checked_runtime_probe.h",
                 "title_checked_runtime.rs", "title_checked_alloc.rs",
                 "title_checked_printf.rs", "title_checked_unwind.rs",
                 "title_boundary_scope.h", "title_win64_varargs.h",
+                "title_seh.h", "title_seh_probe.h", "title_seh_guest.s", "title_boundary_stack.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -803,6 +849,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
             "dependencyImports": dependency_audit,
             "initializationPlan": init_plan,
             "exceptionMetadataAudit": unwind_evidence,
+            "liftedLandingPads": {"primary": primary_resume, "dependency": dependency_resume, "fixture": seh_resume},
             "dependencyImportCounts": None if dependency_audit is None else {
                 "discovered": len(dependency_audit),
                 "supported": manifest["dependency"]["importsSupported"],
@@ -819,8 +866,9 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         }, indent=2), encoding="utf-8")
 
         header = f'static const char title_identity[] = "{identity}";\n'
-        header += image_header("primary", plan, functions, planned, targets, pe_path.name, current)
-        header += f"#define TITLE_HAS_DEPENDENCY {int(bool(dependency))}\n" + dependency_header
+        header += image_header("primary", plan, functions, planned, targets, pe_path.name, current, primary_resume)
+        header += f"#define TITLE_HAS_DEPENDENCY {int(bool(dependency))}\n" + dependency_header + seh_header
+        header += f"#define TITLE_SEH_FIXTURE_ENTRY {seh_entry}u\n"
         # Upstream emits primary names unprefixed.
         header = "#define primary_rt_unit rt_unit\n" + header
         (scratch / "title_image.h").write_text(header, encoding="utf-8")
@@ -835,17 +883,39 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         from title_boundary import install_trap_hook
 
         for name in ("title_boundary_scope.h", "title_win64_varargs.h", "title_checked_runtime.h",
-                     "title_checked_runtime_probe.h"):
+                     "title_checked_runtime_probe.h", "title_seh.h", "title_seh_probe.h", "title_boundary_stack.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"
         adapter.write_bytes(b"#define TITLE_CHECKED_RUNTIME\n" + (ios.FIXTURES / adapter.name).read_bytes())
         install_trap_hook(scratch / "rt_host.c", adapter)
+        host_path = scratch / "rt_host.c"
+        host = host_path.read_bytes()
+        resume = b"void rt_resume(const u64 *gpr, const X128 *xmm, u64 rip, u64 ret) {"
+        jump = b"  longjmp(fr->jb, 1);"
+        if host.count(resume) != 1 or host.count(jump) != 1:
+            raise ValueError("Pinned lifted resume signature changed")
+        host_path.write_bytes(host.replace(
+            resume, b"static void title_resume_guard(const u64 *gpr, u64 target);\n"
+            + resume + b"\n  title_resume_guard(gpr, rip);",
+        ).replace(jump, b"#ifdef _WIN32\n" + jump + b"\n#else\n  _longjmp(fr->jb, 1);\n#endif"))
+        rt_header = scratch / "rt.h"
+        rt_body = rt_header.read_bytes()
+        signature = b"u64 entry_rsp; Cpu *cur;"
+        if rt_body.count(signature) != 1:
+            raise ValueError("Pinned lifted frame layout changed")
+        rt_header.write_bytes(rt_body.replace(signature, b"u64 entry_rsp, title_owner; Cpu *cur;"))
+        instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
+        if os.name == "nt":
+            windows_lifted(experiment, scratch, upstream, llvm,
+                           [*sorted(scratch.glob("tu_*.c")), scratch / "table.c", scratch / "rt_unit.c", *sources],
+                           instrumented, identity, bool(dependency))
         archive = build_runtime_archive(experiment, scratch, upstream)
         if dependency:
             experiment.passed("lift", dependencyFunctionCount=len(dep_functions), dependencyStubCount=0)
         return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT, PAIR_DETAILS_EXPORT) if dependency else EXPORTS,
                     additional_sources=sources,
+                    instrumented_sources=instrumented,
                     native_archives=(archive,),
                     archive_providers=("_metalcity_secure_format", "_metalcity_virtual_unwind"),
                     archive_host_symbols=("_posix_memalign", "__Unwind_Resume", "_memmove", "_memcmp"),

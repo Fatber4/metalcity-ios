@@ -39,6 +39,7 @@ enum TitleInspectionDiagnostic {
         let pairDetailsVersion, crossBindings: UInt32?
         let initializationPlan: InitializationPlan?
         let runtimeAdapterChecks: UInt32?
+        let exceptionDispatchChecks: UInt32?
     }
 
     private struct InitializationPlan: Decodable {
@@ -66,7 +67,7 @@ enum TitleInspectionDiagnostic {
                 log.append("\(role) PE entry \(entry), TLS directory \(module.tls), delay imports \(module.delayImportsPresent), exception metadata \(module.exceptionBytes) bytes")
                 if module.tls { log.append("\(role) requires a verified TLS setup and callback path") }
                 if module.delayImportsPresent { log.append("\(role) requires delay-import support") }
-                if module.exceptionBytes > 0 { log.append("\(role) guest exception and unwind execution unverified") }
+                if module.exceptionBytes > 0 { log.append("\(role) title-specific exception handler execution unverified") }
                 log.append("\(role) initializer NOT RUN")
             }
         }
@@ -112,6 +113,7 @@ enum TitleInspectionDiagnostic {
                           }) ?? true,
                           value.dependency.map({ value.abiVersion == 2 && $0.isValid }) ?? true,
                           value.runtimeAdapterChecks.map({ $0 == 1 && value.abiVersion == 2 }) ?? true,
+                          value.exceptionDispatchChecks.map({ $0 == 1 && value.runtimeAdapterChecks == 1 }) ?? true,
                           value.pairDetailsVersion.map({ version in
                               version == 2 && value.dependency?.crossBindings != nil &&
                                   value.crossBindings.map { $0 <= (value.importsSupported ?? 0) } == true
@@ -162,8 +164,19 @@ enum TitleInspectionDiagnostic {
                 let after = MemorySnapshot.current()
                 log.append("Inspection status \(status)")
                 if manifest.runtimeAdapterChecks == 1 {
-                    let result = status == 0 ? "PASS" : (status == 9 ? "FAIL" : "NOT RUN")
+                    let result = status == 0 || status >= 10 ? "PASS" : (status == 9 ? "FAIL" : "NOT RUN")
                     log.append("Synthetic runtime adapter checks \(result) (secure formatting, DLL filter, guest termination and checked frame unwind)")
+                }
+                if manifest.exceptionDispatchChecks == 1 {
+                    if status == 0 {
+                        log.append("Synthetic lifted exception dispatch PASS, 11/11")
+                    } else if status == 10 {
+                        log.append("Synthetic lifted exception dispatch FAIL during fixture registration")
+                    } else if status >= 12 {
+                        log.append("Synthetic lifted exception dispatch FAIL, case \(status - 11)/11")
+                    } else {
+                        log.append("Synthetic lifted exception dispatch NOT RUN")
+                    }
                 }
                 log.append("Primary DLL")
                 if manifest.pairDetailsVersion == 2 {
@@ -226,8 +239,7 @@ enum TitleInspectionDiagnostic {
                         plan.appendReadiness(to: &log)
                         if !cleanupOK || invalid != 0 { log.append("Binding or cleanup verification failed") }
                         if unresolved != 0 { log.append("Unresolved imports block attach: \(unresolved)") }
-                        log.append("Guest stack, CRT lifecycle and failure recovery are unverified for attach")
-                        log.append("Real DLL entry points require cooperative checks and contained runtime traps")
+                        log.append("Real DLL initialization blocked by unguarded lifted memory accesses and unverified CRT rollback")
                     }
                 }
                 let footprint = [before.footprintBytes, after.footprintBytes].compactMap { $0 }.max()
