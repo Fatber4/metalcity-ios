@@ -6,13 +6,14 @@ enum TitleBoundaryDiagnostic {
     private struct Manifest: Decodable {
         let fixture, upstreamRevision: String
         let abiVersion, windowsPassed, images: UInt32
+        let checkedStack: Bool
     }
 
     private enum ManifestError: Error { case invalid }
 
     static func run() -> [String] {
         var result = EmbeddedARM64Library.measure { lines in
-            lines.append("MetalCity controlled DLL initialization v3")
+            lines.append("MetalCity controlled DLL initialization v4")
             lines.append("Runtime process \(ProcessInfo.processInfo.processName)")
             let headroom = MemorySnapshot.current().availableBytes
             let budget = RuntimeMemoryBudget.fixture(headroom: headroom, requestedBlocks: 0)
@@ -34,9 +35,9 @@ enum TitleBoundaryDiagnostic {
                     let value = try JSONDecoder().decode(Manifest.self, from: data)
                     guard value.fixture == "metalcity-lifted-execution-boundary-v2",
                           value.upstreamRevision == "e704259a1e9da89fb20d0daf8e182c8268bab8b3",
-                          value.abiVersion == 2, value.windowsPassed == 9, value.images == 2
+                          value.abiVersion == 2, value.windowsPassed == 9, value.images == 2, value.checkedStack
                     else { throw ManifestError.invalid }
-                    log.append("Synthetic execution boundary provenance PASS, \(value.images) images")
+                    log.append("Synthetic execution boundary provenance PASS, \(value.images) images, checked callback stack")
                 }
             ) { handle, log in
                 guard let entry = EmbeddedARM64Library.symbol(

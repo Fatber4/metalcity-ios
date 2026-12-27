@@ -20,7 +20,7 @@ FRAMEWORK = "MetalCityTitleBoundary"
 INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
 EXPORTS = (b"_metalcity_title_boundary_run_v2",)
 FIXTURE = "metalcity-lifted-execution-boundary-v2"
-APP_MARKER = b"MetalCity controlled DLL initialization v3"
+APP_MARKER = b"MetalCity controlled DLL initialization v4"
 ABI_VERSION = 2
 CASE_COUNT = 9
 INSTRUMENTATION = "-fsanitize-coverage=trace-pc,bb,no-prune"
@@ -95,7 +95,8 @@ def build(output, upstream, llvm):
         defines.update({f"BOUNDARY_{row['function'].upper()}_IAT": row["iatRVA"] for row in meta["imports"]})
         (scratch / "title_boundary_image.h").write_text(
             "".join(f"#define {key} {value}u\n" for key, value in defines.items()), encoding="ascii")
-        for name in ("title_boundary_scope.h", "title_boundary_probe.c", "title_win64_varargs.h"):
+        for name in ("title_boundary_scope.h", "title_boundary_probe.c", "title_win64_varargs.h",
+                     "title_boundary_stack.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         lift_log = experiment.command("lift", "lift-boundary", [compiler, "lift-split", guest, scratch, "64"])
@@ -161,7 +162,7 @@ def build(output, upstream, llvm):
     ios.inspect_macho(ios.read_library(library), expected_install_name=INSTALL_NAME,
                       required_exports=EXPORTS, forbid_initializers=True)
     manifest = dict(fixture=FIXTURE, abiVersion=ABI_VERSION, upstreamRevision=aot.REVISION, windowsPassed=CASE_COUNT,
-                    images=2,
+                    images=2, checkedStack=True,
                     librarySHA256=aot.digest(library), libraryBytes=library.stat().st_size)
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -174,6 +175,7 @@ def package(generic, pair, boundary, output):
         "fixture": FIXTURE, "abiVersion": ABI_VERSION, "upstreamRevision": aot.REVISION,
         "windowsPassed": CASE_COUNT,
         "images": 2,
+        "checkedStack": True,
     }.items()):
         raise ValueError("Boundary provenance mismatch")
     library = boundary / "analysis.dylib"

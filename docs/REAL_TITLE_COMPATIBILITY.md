@@ -334,6 +334,8 @@ The Windows builds prepared 50/63 after module notification policy, 51/63 after 
 
 **LOCALLY VALIDATED** — The 0.4.19 milestone adds a cross-image trap to the synthetic execution test and validates unwind lookup against session-owned image and stack ranges. The private import inventory still identifies nine required slots across termination, secure formatting and exception handling. Real bindings remain at the verified 54/63 baseline.
 
+**LOCALLY VALIDATED** — Windows linked and packaged all 18 inventoried modules. The full-title package retains the static dependency graph and unsigned library identities. Full-title runtime registration, dynamic imports, DLL attach and main entry execution remain pending. [Full-title preparation](FULL_TITLE_AOT.md)
+
 | Dependency order | Integrated behavior and limits |
 | --- | --- |
 | Image registration and thread state | The per-image policy follows BareMetalVI-iOS `native/run.rs::disable_thread_calls`. It accepts a registered DLL handle, rejects static TLS and leaves process notifications enabled. The synthetic lifecycle checks that the opt-out survives repeated calls and is cleared by registry teardown. The prepared pair has no static TLS directory. Guest thread creation, PE TLS initialization, and FLS thread-exit callbacks remain outside the inspection session. |

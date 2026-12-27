@@ -4,7 +4,10 @@ The Windows batch builder reads authorized local PE files and produces an inspec
 
 **DEVICE VERIFIED** — The 0.4.18 build (95) passed iPhoneOS ARM64 header checks for 16 title modules and the shared runtime on iPhone 17. The recorded test covered the installed package preflight. The log did not include an SSD identity result.
 
-**LOCALLY VALIDATED** — The graphics core now lifts all 11,889 functions with zero stubs and links as a 69,384,808-byte ARM64 library. The Windows repair took 2.0 seconds for lifting, 58.2 seconds wall time for eight ARM64 objects, and 0.12 seconds for linking. Static analysis still reports 85 indirect jumps without recovered tables. Runtime target coverage remains unverified. A Windows inspection package with 17 linked modules passed archive integrity and binary digest checks.
+**LOCALLY VALIDATED** — Windows linked and packaged all 18 inventoried modules and the shared runtime, with 682,428,536 unsigned native bytes. The archive passed CRC, Mach-O and packaged binary digest checks. All 18 original PE identities matched on Windows. The Windows archive validation used the existing 0.4.18 generic IPA. The updated 0.4.20 combined diagnostic requires its matching generic CI build.
+
+- The graphics core lifted 11,889 functions with zero stubs and linked as a 69,384,808-byte ARM64 library. Lifting took 2.0 seconds, compilation took 58.2 seconds wall time for eight objects, and linking took 0.12 seconds. Static analysis still reports 85 indirect jumps without recovered tables.
+- The main executable lifted 440,610 functions with zero stubs and linked as a 533,548,400-byte ARM64 library using `-Oz`. The final resumed compile took 19.5 minutes wall time with six workers, including validation and reuse of earlier objects. Total compiler worker time across receipts was 4.13 hours. Linking took 3.88 seconds. The highest compiler-process peak working set recorded in the instrumented receipts was 3,670,913,024 bytes.
 
 ## What the status means
 
@@ -63,12 +66,12 @@ Compiler reports distinguish elapsed compile time from the sum of worker duratio
 
 ## Package and run a single device preflight
 
-After publication, run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs. Download **windows-ios-toolchain** and confirm the build metadata matches the source commit. Extract `MetalCity-generic-unsigned.ipa` to `build/generic-full-title-0.4.19`.
+After publication, run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs. Download **windows-ios-toolchain** and confirm the build metadata matches the source commit. Extract `MetalCity-generic-unsigned.ipa` to `build/generic-full-title-0.4.20`.
 
 ```powershell
-$generic = '.\build\generic-full-title-0.4.19\MetalCity-generic-unsigned.ipa'
+$generic = '.\build\generic-full-title-0.4.20\MetalCity-generic-unsigned.ipa'
 $work = '.\build\title-full\local'
-$ipa = '.\build\title-full\MetalCity-full-title-preflight-unsigned.ipa'
+$ipa = '.\build\title-full\MetalCity-full-title-preflight-0.4.20-unsigned.ipa'
 python .\tools\windows\title_batch.py package $generic $work $ipa
 if ($LASTEXITCODE -ne 0) { throw 'Private full-title packaging failed' }
 python -m zipfile -t $ipa

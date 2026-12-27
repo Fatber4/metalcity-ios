@@ -5,7 +5,11 @@ use std::ops::Range;
 
 fn runtime_function(data: &[u8]) -> RuntimeFunction {
     let word = |offset| u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
-    RuntimeFunction { begin: word(0), end: word(4), unwind: word(8) }
+    RuntimeFunction {
+        begin: word(0),
+        end: word(4),
+        unwind: word(8),
+    }
 }
 
 fn valid_range(entry: &RuntimeFunction, image: &[u8]) -> bool {
@@ -16,7 +20,11 @@ fn validate_chain(image: &[u8], mut entry: RuntimeFunction) -> Option<()> {
     let mut visited = [0; 32];
     for depth in 0..visited.len() {
         let rva = entry.unwind;
-        if rva == 0 || rva % 4 != 0 || visited[..depth].contains(&rva) || !valid_range(&entry, image) {
+        if rva == 0
+            || rva % 4 != 0
+            || visited[..depth].contains(&rva)
+            || !valid_range(&entry, image)
+        {
             return None;
         }
         visited[depth] = rva;
@@ -83,9 +91,14 @@ pub(crate) fn checked_frame(
     if image.len() - pc < 12 * 7 {
         return None;
     }
-    validate_chain(image, RuntimeFunction {
-        begin: entry.begin, end: entry.end, unwind: entry.unwind,
-    })?;
+    validate_chain(
+        image,
+        RuntimeFunction {
+            begin: entry.begin,
+            end: entry.end,
+            unwind: entry.unwind,
+        },
+    )?;
     let low = stack.as_ptr() as usize;
     let high = low + std::mem::size_of_val(stack);
     if !(low..high).contains(&(context.gpr[RSP] as usize)) {
@@ -95,7 +108,16 @@ pub(crate) fn checked_frame(
     let mut candidate = *context;
     // SAFETY: the complete chain and code read window are in immutable
     // image storage, and the walker bounds each stack load to this slice.
-    let result = unsafe { virtual_unwind(kind, base, base + pc, entry, &mut candidate, Some((low, high))) }?;
+    let result = unsafe {
+        virtual_unwind(
+            kind,
+            base,
+            base + pc,
+            entry,
+            &mut candidate,
+            Some((low, high)),
+        )
+    }?;
     if !(low..=high).contains(&(candidate.gpr[RSP] as usize)) {
         return None;
     }
@@ -126,14 +148,22 @@ impl<'a> RegisteredUnwindImage<'a> {
         for bytes in bytes.chunks_exact(12) {
             let entry = runtime_function(bytes);
             if !valid_range(&entry, backing)
-                || !executable.iter().any(|r| r.start <= entry.begin && entry.end <= r.end)
-                || entries.last().is_some_and(|last: &RuntimeFunction| last.end > entry.begin)
+                || !executable
+                    .iter()
+                    .any(|r| r.start <= entry.begin && entry.end <= r.end)
+                || entries
+                    .last()
+                    .is_some_and(|last: &RuntimeFunction| last.end > entry.begin)
             {
                 return None;
             }
             entries.push(entry);
         }
-        Some(Self { backing, executable, entries })
+        Some(Self {
+            backing,
+            executable,
+            entries,
+        })
     }
 
     fn rva(&self, pc: u64) -> Option<u32> {
@@ -143,7 +173,8 @@ impl<'a> RegisteredUnwindImage<'a> {
     }
 
     fn executable_pc(&self, pc: u64) -> bool {
-        self.rva(pc).is_some_and(|rva| self.executable.iter().any(|r| r.contains(&rva)))
+        self.rva(pc)
+            .is_some_and(|rva| self.executable.iter().any(|r| r.contains(&rva)))
     }
 }
 
@@ -156,19 +187,44 @@ pub(crate) fn checked_registered_frame(
     stack: &[u64],
     context: &mut Context,
 ) -> Option<Unwound> {
-    let mut owners = images.iter().filter(|image| image.executable_pc(context.rip));
+    let mut owners = images
+        .iter()
+        .filter(|image| image.executable_pc(context.rip));
     let image = owners.next()?;
     if owners.next().is_some() {
         return None;
     }
     let rva = image.rva(context.rip)?;
     let index = image.entries.partition_point(|entry| entry.end <= rva);
-    let entry = image.entries.get(index)?;
     let mut candidate = *context;
-    let result = checked_frame(kind, image.backing, rva, entry, stack, &mut candidate)?;
-    if images.iter().filter(|entry| entry.executable_pc(candidate.rip)).count() != 1
+    let result = if let Some(entry) = image.entries.get(index).filter(|entry| entry.begin <= rva) {
+        checked_frame(kind, image.backing, rva, entry, stack, &mut candidate)?
+    } else {
+        if kind > 2 {
+            return None;
+        }
+        // A registered PE leaf has no RUNTIME_FUNCTION. Recover the caller
+        // from one aligned slot in the caller-owned guest stack.
+        let frame = candidate.gpr[RSP];
+        let offset = usize::try_from(frame.checked_sub(stack.as_ptr() as u64)?).ok()?;
+        if offset % 8 != 0 {
+            return None;
+        }
+        candidate.rip = *stack.get(offset / 8)?;
+        candidate.gpr[RSP] = frame.checked_add(8)?;
+        Unwound {
+            frame,
+            ..Unwound::default()
+        }
+    };
+    if images
+        .iter()
+        .filter(|entry| entry.executable_pc(candidate.rip))
+        .count()
+        != 1
         || (result.handler != 0
-            && (!image.executable_pc(result.handler as u64) || image.rva(result.handler_data as u64).is_none()))
+            && (!image.executable_pc(result.handler as u64)
+                || image.rva(result.handler_data as u64).is_none()))
     {
         return None;
     }

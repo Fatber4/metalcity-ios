@@ -6,6 +6,7 @@
 #include "title_boundary_scope.h"
 #include "title_boundary_image.h"
 #include "title_win64_varargs.h"
+#include "title_boundary_stack.h"
 
 extern const RtUnit rt_unit;
 extern const RtUnit peer_rt_unit;
@@ -96,6 +97,9 @@ void rt_trap(const char *reason) {
 }
 
 static u64 boundary_invoke(u64 mode) {
+    u64 low = (u64)boundary_stack, high = (u64)(boundary_stack + sizeof boundary_stack);
+    if (!title_boundary_stack_fits(low, high, 0, 0, 1))
+        title_boundary_stop(METALCITY_BOUNDARY_RUNTIME_TRAP, 0);
     Cpu cpu = {0};
     cpu.gs_base = (u64)boundary_teb;
     cpu.r[1] = mode;
@@ -125,6 +129,8 @@ static u32 boundary_clear(void) {
 }
 #else
 static u64 boundary_invoke(u64 mode) {
+    if (!title_boundary_stack_fits((u64)tl_lo, (u64)tl_hi, rt_cur != NULL, rt_cur ? rt_cur->r[4] : 0, 1))
+        title_boundary_stop(METALCITY_BOUNDARY_RUNTIME_TRAP, 0);
     return rt_call_guest((u64)boundary_image + BOUNDARY_ENTRY, &mode, 1, 0, NULL);
 }
 
@@ -195,7 +201,7 @@ __declspec(dllexport)
 int32_t metalcity_title_boundary_run_v2(MetalCityBoundaryReport *report) {
     if (!report || __atomic_test_and_set(&boundary_busy, __ATOMIC_ACQUIRE)) return 1;
     memset(report, 0, sizeof *report);
-    if (boundary_register()) {
+    if (title_boundary_stack_reference() && boundary_register()) {
         report->passed += boundary_check(0, METALCITY_BOUNDARY_RETURNED, 41, 0, &report->returned);
         report->passed += boundary_check(1, METALCITY_BOUNDARY_BUDGET, 0, 0, &report->loop);
         report->passed += boundary_check(2, METALCITY_BOUNDARY_BAD_TARGET, 0, 0, &report->invalidTarget);

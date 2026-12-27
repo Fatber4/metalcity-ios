@@ -27,7 +27,8 @@ class CombinedPackageTests(unittest.TestCase):
                       dependency={"crossBindings": 0}, pairDetailsVersion=2, initializationPlan={"cycle": False})),
                 (boundary_dir, boundary.INSTALL_NAME, boundary.EXPORTS,
                  dict(fixture=boundary.FIXTURE, abiVersion=boundary.ABI_VERSION,
-                      upstreamRevision=aot.REVISION, windowsPassed=boundary.CASE_COUNT, images=2)),
+                      upstreamRevision=aot.REVISION, windowsPassed=boundary.CASE_COUNT,
+                      images=2, checkedStack=True)),
             ):
                 path.mkdir()
                 binary = path / "analysis.dylib"

@@ -45,7 +45,7 @@ Windows recompiles x86-64 code ahead of time and prepares game-specific IPAs loc
 
 The local analyzer traces imports from the entry module and can select a small dependency for bounded AOT. On iPhone 17, the paired diagnostic verified 54 of 63 real import bindings, and the project-owned execution fixture passed 8/8 cases. Real DLL initialization requires the remaining imports and a bounded execution session for the pair. [Local compatibility guide](docs/REAL_TITLE_COMPATIBILITY.md) · [Execution boundary test](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
-The Windows batch builder prepares private PE modules against one ARM64 runtime and can resume optimized compilation from validated generated C. The iPhone 17 passed the 0.4.18 package preflight with 16 linked modules. Windows has since linked the graphics core with the switch-table and scalar rounding fixes. [Full-title AOT preparation](docs/FULL_TITLE_AOT.md)
+The Windows batch builder prepares private PE modules against one ARM64 runtime and can resume optimized compilation from validated generated C. The iPhone 17 passed the 0.4.18 package preflight with 16 linked modules. Windows has since linked and packaged all 18 inventoried modules for inspection, including the graphics core and main executable. [Full-title AOT preparation](docs/FULL_TITLE_AOT.md)
 
 Contributions with synthetic fixtures and reproducible tests are welcome. Use lawfully obtained software for local research and keep proprietary game files, keys, SDK materials, game-derived binaries and signing credentials local. [Roadmap](docs/ROADMAP.md) · [Research summary](PROJECT_SUMMARY.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 

@@ -10,6 +10,8 @@ For the full-title milestone, the same paired and boundary frameworks can be inc
 
 **LOCALLY VALIDATED** — The 0.4.19 fixture binds the trap test through the IAT to a second lifted image. The pinned runtime's explicit `rt_trap` enters the active C supervisor, which clears callback and frame state before the next case. Windows passed all nine cases twice at each of `-O0` and `-Oz`. The bounded unwind lookup tests also cover a checked return PC in a second registered image. The iPhone execution of this revised fixture is pending.
 
+**LOCALLY VALIDATED** — The 0.4.20 runtime preparation checks registered leaf frames, validates both ends of each synthetic callback stack frame, and introduces a bounded adapter for the pinned printf engine. The refreshed Windows pair retained 21/22 supported primary imports, 33/41 supported dependency imports and dependency-first attach order. Real initialization remains blocked on the same nine import slots and the real execution boundary.
+
 **LOCALLY VALIDATED** — The private Windows preparation reproduced the two lifted entry points, 209 DIR64 relocations, 364 function mappings and nine unresolved slots. The checked frame-walker prototype compares a chained record against Windows, restores a synthetic version-2 context, and rejects truncated metadata, cyclic chains, invalid handler addresses and incomplete stack reads without updating the supplied context. The attach fixture distinguishes a DLL returning false from the supervisor ending guest execution. A stop suppresses further guest callbacks and leaves resource release with the supervisor.
 
 The private PE reports show two lifted entries and no static TLS directories or delay imports. The dependency precedes the primary image. Verification found 209 relocations, 364 function mappings and both cross-module targets. The primary has ten chained unwind records. The dependency has two version-2 unwind records. All five language-handler addresses are present in the lifted registry. The original two DLLs, versions and detailed reports stay in the local workspace. Microsoft's public FidelityFX sample loads the graphics API exports explicitly after loading its DLL. Its public SDK documentation does not establish the entry-point requirements of this exact binary. [Microsoft FidelityFX sample](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/Graphics/AMD_FSR/readme.md) · [AMD Xbox documentation](https://gpuopen.com/xbox/)
@@ -25,7 +27,7 @@ Windows runs the lifted C with a small host driver and passed eight cases twice.
 | Group | Evidence and remaining work |
 | --- | --- |
 | Guest termination, three slots | Synthetic handlers return guest exit status to the supervisor. The invalid process handle returns failure with guest last-error 6. The current-process request, abort and default terminate paths never return to their synthetic guest caller. The real runtime still needs integration with complete module, callback, handle and lock ownership on all stop paths. |
-| Secure CRT formatting, one slot | The nested fixture checks raw Win64 arguments. A Windows UCRT reference test checks integer width, floating-point and string arguments, the too-small destination case, invalid format and null format. The pinned `host_posix/ucrt/{format,stdio}.rs` implementation directly dereferences guest strings and consumes an unchecked `VaList`. It still needs bounded string and slot access, output limits, locale and guest invalid-parameter policy before binding. |
+| Secure CRT formatting, one slot | The checked formatter prototype reuses the pinned `host_posix/ucrt/{format,convert}.rs` print engine with bounded Win64 argument slots, string reads, field widths and output. Windows tests cover the existing UCRT reference cases and rejection of missing slots, unterminated strings and oversized fields. The real import still needs a writable guest destination, guest errno and invalid-parameter callbacks, and verification of the title's locale and option flags. |
 | AMD64 unwind and SEH, five slots | Windows runs the exact pinned `native/seh/{context,unwind}.rs` on synthetic frames. A chained frame matches native `RtlVirtualUnwind`. A version-2 fixture checks restored RIP, RSP and RBX plus stack-bound rejection. Real ARM64 integration still needs guest image range validation, validated layout for output records, language-handler dispatch and safe continuation through lifted frames. |
 | Real initialization | Both modules still require an execution session with a bounded stack, guest resource ownership and cooperative checks in their lifted code. The pinned host's `rt_trap` calls host `abort`, including when `rt_resume` cannot find a resumable frame. A production adapter must contain those paths and verify the recorded guest frame and landing pad before resuming. |
 
@@ -35,7 +37,7 @@ Newer [BareMetalVI](https://github.com/BareMetalVI/BareMetalVI/tree/61a69be45fc4
 
 ## Build and package privately
 
-For a combined regression run, manually run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs after publication. Download `MetalCity-generic-unsigned.ipa` and `metalcity-build-metadata.json` from **windows-ios-toolchain** and confirm the commit in the metadata. Use the same run's **title-boundary-windows-evidence** artifact for the two-image fixture, or build it locally. The current packager requires the 0.4.19 controlled-initialization diagnostic.
+For a combined regression run, manually run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs after publication. Download `MetalCity-generic-unsigned.ipa` and `metalcity-build-metadata.json` from **windows-ios-toolchain** and confirm the commit in the metadata. Use the same run's **title-boundary-windows-evidence** artifact for the two-image fixture, or build it locally. Use the generic app from the 0.4.20 milestone.
 
 Run these commands from the repository root with the usual Visual Studio developer environment. The pair directory contains the local inspection build and the boundary directory contains the synthetic build. The final output must be a fresh path under `build/title-inspection`.
 
@@ -43,17 +45,17 @@ Run these commands from the repository root with the usual Visual Studio develop
 $env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
 $env:METALCITY_AOT_UPSTREAM = (Resolve-Path .\.external\research\BareMetalVI-iOS).Path
 $env:CARGO_TARGET_DIR = (Resolve-Path .\build\loader-abi-v3\cargo).Path
-$generic = '.\build\generic-full-title-0.4.19\MetalCity-generic-unsigned.ipa'
-$pair = '.\build\title-inspection\full-title-pair'
-$boundary = '.\build\title-execution\controlled-trap-pair'
-$ipa = '.\build\title-inspection\MetalCity-controlled-initialization-0.4.19-unsigned.ipa'
+$generic = '.\build\generic-full-title-0.4.20\MetalCity-generic-unsigned.ipa'
+$pair = '.\build\title-inspection\full-title-pair-rechecked'
+$boundary = '.\build\title-execution\controlled-trap-pair-0.4.20-final'
+$ipa = '.\build\title-inspection\MetalCity-controlled-initialization-0.4.20-unsigned.ipa'
 python .\tools\windows\title_boundary.py package $generic $pair $boundary $ipa
 if ($LASTEXITCODE -ne 0) { throw 'Private IPA packaging failed' }
 python -m zipfile -t $ipa
 if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
 ~~~
 
-For a fresh local synthetic framework, run `python .\tools\windows\title_boundary.py build .\build\title-execution\controlled-trap-pair` with an unused output directory. Both framework builds and the combined IPA are local artifacts. Preserve the generic input when repackaging.
+For a fresh local synthetic framework, run `python .\tools\windows\title_boundary.py build .\build\title-execution\controlled-trap-pair-0.4.20-final` with an unused output directory. Both framework builds and the combined IPA are local artifacts. Preserve the generic input when repackaging.
 
 ## iPhone test
 

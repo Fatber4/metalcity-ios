@@ -72,6 +72,25 @@ fn checked_registry_walks_across_two_images_and_rejects_foreign_code() {
 }
 
 #[test]
+fn checked_leaf_walk_uses_one_owned_stack_slot() {
+    let (owner, _) = image_with_frame(1, false);
+    let executable = [0x100..0x10d];
+    let image = RegisteredUnwindImage::new(&owner, &executable, 0..0).unwrap();
+    let images = [image];
+    let pc = owner.as_ptr() as usize + 0x105;
+    let return_pc = owner.as_ptr() as u64 + 0x108;
+    let stack = [return_pc, 0, 0, 0, 0, 0, 0, 0];
+    let mut context = context_at(pc, &stack);
+    let frame = context.gpr[RSP];
+    let result = checked_registered_frame(0, &images, &stack, &mut context).unwrap();
+    assert_eq!((result.frame, context.rip, context.gpr[RSP]), (frame, return_pc, frame + 8));
+    let mut context = context_at(pc, &stack);
+    context.gpr[RSP] += 1;
+    assert!(checked_registered_frame(0, &images, &stack, &mut context).is_none());
+    assert_eq!((context.rip, context.gpr[RSP]), (pc as u64, frame + 1));
+}
+
+#[test]
 fn primary_style_chained_frame_matches_native() {
     let (image, entry) = image_with_frame(1, true);
     let base = image.as_ptr() as usize;

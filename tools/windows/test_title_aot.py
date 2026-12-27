@@ -179,6 +179,26 @@ class PinnedToolchainTests(unittest.TestCase):
             install(previous)
             errno()[0] = saved
 
+    def test_pinned_secure_format_uses_checked_guest_ranges(self):
+        from title_secure_format import prepare_printf
+
+        upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
+        aot.verify_upstream(upstream)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prepare_printf(upstream, root / "printf_engine.rs")
+            source, executable = root / "secure_format.rs", root / "secure_format.exe"
+            source.write_text(
+                f"#[path = {json.dumps((ios.FIXTURES / 'title_checked_printf.rs').as_posix())}] mod checked_printf;\n"
+                "mod printf_engine;\n", encoding="utf-8",
+            )
+            linker = os.environ.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")
+            ios.run_tool(["rustc", "+1.98.1", "--edition=2024", "--test",
+                          *(["-C", f"linker={linker}"] if linker else []), source, "-o", executable])
+            completed = subprocess.run([executable], capture_output=True, timeout=15)
+            self.assertEqual(completed.returncode, 0, completed.stdout.decode(errors="replace"))
+            self.assertIn(b"2 passed", completed.stdout)
+
     @unittest.skipUnless(os.name == "nt", "uses native Win64 RtlVirtualUnwind")
     def test_pinned_unwinder_against_synthetic_metadata(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()
@@ -198,7 +218,7 @@ class PinnedToolchainTests(unittest.TestCase):
                           *(["-C", f"linker={linker}"] if linker else []), source, "-o", executable])
             completed = subprocess.run([executable], capture_output=True, timeout=15)
             self.assertEqual(completed.returncode, 0, (completed.stdout + completed.stderr).decode(errors="replace"))
-            self.assertIn(b"7 passed", completed.stdout)
+            self.assertIn(b"8 passed", completed.stdout)
 
     @unittest.skipUnless(os.name == "nt", "uses native Win64 CRT imports")
     def test_title_crt_and_hle_guest_matches_native(self):
