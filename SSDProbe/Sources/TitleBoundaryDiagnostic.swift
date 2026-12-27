@@ -5,14 +5,14 @@ enum TitleBoundaryDiagnostic {
 
     private struct Manifest: Decodable {
         let fixture, upstreamRevision: String
-        let abiVersion, windowsPassed: UInt32
+        let abiVersion, windowsPassed, images: UInt32
     }
 
     private enum ManifestError: Error { case invalid }
 
     static func run() -> [String] {
         var result = EmbeddedARM64Library.measure { lines in
-            lines.append("MetalCity controlled DLL initialization v2")
+            lines.append("MetalCity controlled DLL initialization v3")
             lines.append("Runtime process \(ProcessInfo.processInfo.processName)")
             let headroom = MemorySnapshot.current().availableBytes
             let budget = RuntimeMemoryBudget.fixture(headroom: headroom, requestedBlocks: 0)
@@ -32,15 +32,15 @@ enum TitleBoundaryDiagnostic {
                     let data = try file.read(upToCount: 8193) ?? Data()
                     guard data.count <= 8192 else { throw ManifestError.invalid }
                     let value = try JSONDecoder().decode(Manifest.self, from: data)
-                    guard value.fixture == "metalcity-lifted-execution-boundary-v1",
+                    guard value.fixture == "metalcity-lifted-execution-boundary-v2",
                           value.upstreamRevision == "e704259a1e9da89fb20d0daf8e182c8268bab8b3",
-                          value.abiVersion == 1, value.windowsPassed == 8
+                          value.abiVersion == 2, value.windowsPassed == 9, value.images == 2
                     else { throw ManifestError.invalid }
-                    log.append("Synthetic execution boundary provenance PASS")
+                    log.append("Synthetic execution boundary provenance PASS, \(value.images) images")
                 }
             ) { handle, log in
                 guard let entry = EmbeddedARM64Library.symbol(
-                    "metalcity_title_boundary_run", in: handle, lines: &log
+                    "metalcity_title_boundary_run_v2", in: handle, lines: &log
                 ) else { return }
                 let execute = unsafeBitCast(entry, to: Execute.self)
                 var report = MetalCityBoundaryReport()
@@ -54,6 +54,7 @@ enum TitleBoundaryDiagnostic {
                     ("Guest abort", report.abortCall, 5, 3, 1),
                     ("Guest terminate", report.terminateCall, 6, 3, 1),
                     ("Nested host import and loop", report.nestedLoop, 2, 0, 1),
+                    ("Cross-module illegal instruction trap", report.runtimeTrap, 7, 1, 0),
                     ("Repeat direct call", report.repeated, 1, 41, 0),
                 ]
                 var passed: UInt32 = 0
@@ -64,9 +65,9 @@ enum TitleBoundaryDiagnostic {
                     if ok { passed += 1 }
                     log.append("\(name) \(ok ? "PASS" : "FAIL"), outcome \(value.outcome), status \(value.status), checks \(value.checks), imports \(value.imports)")
                 }
-                let ok = status == 0 && passed == 8 && report.passed == passed &&
+                let ok = status == 0 && passed == UInt32(cases.count) && report.passed == passed &&
                     report.liveAllocations == 0 && report.liveHandles == 0 && report.reserved == 0
-                log.append("Synthetic ARM64 execution boundary \(ok ? "PASS" : "FAIL"), \(passed)/8, status \(status), \(EmbeddedARM64Library.elapsed(since: started))")
+                log.append("Synthetic ARM64 execution boundary \(ok ? "PASS" : "FAIL"), \(passed)/\(cases.count), status \(status), \(EmbeddedARM64Library.elapsed(since: started))")
                 log.append("Synthetic cleanup \(ok ? "PASS" : "CHECK"), \(report.liveAllocations) live allocations, \(report.liveHandles) live handles")
             }
         }

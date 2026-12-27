@@ -17,6 +17,8 @@ boundary_guest:
         je      terminate_case
         cmpl    $6, %ecx
         je      nested
+        cmpl    $7, %ecx
+        je      illegal_instruction
         callq   boundary_helper
 done:
         addq    $88, %rsp
@@ -27,6 +29,9 @@ loop:
 invalid:
         movl    $1, %eax
         callq   *%rax
+        jmp     returned_early
+illegal_instruction:
+        callq   *__imp_boundary_trap(%rip)
         jmp     returned_early
 stop_process:
         movl    $1, %ecx

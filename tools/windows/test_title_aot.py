@@ -198,7 +198,7 @@ class PinnedToolchainTests(unittest.TestCase):
                           *(["-C", f"linker={linker}"] if linker else []), source, "-o", executable])
             completed = subprocess.run([executable], capture_output=True, timeout=15)
             self.assertEqual(completed.returncode, 0, (completed.stdout + completed.stderr).decode(errors="replace"))
-            self.assertIn(b"6 passed", completed.stdout)
+            self.assertIn(b"7 passed", completed.stdout)
 
     @unittest.skipUnless(os.name == "nt", "uses native Win64 CRT imports")
     def test_title_crt_and_hle_guest_matches_native(self):

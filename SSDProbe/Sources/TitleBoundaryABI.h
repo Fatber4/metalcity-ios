@@ -8,7 +8,9 @@ enum {
     METALCITY_BOUNDARY_TERMINATED = 4,
     METALCITY_BOUNDARY_ABORTED = 5,
     METALCITY_BOUNDARY_CPP_TERMINATED = 6,
-    METALCITY_BOUNDARY_CASES = 8
+    METALCITY_BOUNDARY_RUNTIME_TRAP = 7,
+    METALCITY_BOUNDARY_ILLEGAL_INSTRUCTION = 1,
+    METALCITY_BOUNDARY_CASES = 9
 };
 
 typedef struct {
@@ -18,5 +20,6 @@ typedef struct {
 typedef struct {
     MetalCityBoundaryCase returned, loop, invalidTarget, terminateProcess;
     MetalCityBoundaryCase abortCall, terminateCall, nestedLoop, repeated;
+    MetalCityBoundaryCase runtimeTrap;
     uint32_t passed, liveAllocations, liveHandles, reserved;
 } MetalCityBoundaryReport;

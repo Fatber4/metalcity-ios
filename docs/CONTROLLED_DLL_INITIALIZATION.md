@@ -6,6 +6,10 @@ For the full-title milestone, the same paired and boundary frameworks can be inc
 
 **DEVICE VERIFIED** — The iPhone 17 log for build 0.4.16 (93) reports 8/8 synthetic ARM64 cases, 256 checks in each loop, clean teardown and 5.96 GB sampled headroom. It reconfirms 54/63 bindings, with 21/22 for the FidelityFX loader, 33/41 for VCRuntime and 2/2 cross-module bindings. Both real initializers were blocked.
 
+**DEVICE VERIFIED** — Build 0.4.18 (95) repeated the 8/8 synthetic pass and 54/63 real bindings. Cleanup passed, both initializers stayed blocked, and the paired diagnostic reported about 5.95 GiB process headroom.
+
+**LOCALLY VALIDATED** — The 0.4.19 fixture binds the trap test through the IAT to a second lifted image. The pinned runtime's explicit `rt_trap` enters the active C supervisor, which clears callback and frame state before the next case. Windows passed all nine cases twice at each of `-O0` and `-Oz`. The bounded unwind lookup tests also cover a checked return PC in a second registered image. The iPhone execution of this revised fixture is pending.
+
 **LOCALLY VALIDATED** — The private Windows preparation reproduced the two lifted entry points, 209 DIR64 relocations, 364 function mappings and nine unresolved slots. The checked frame-walker prototype compares a chained record against Windows, restores a synthetic version-2 context, and rejects truncated metadata, cyclic chains, invalid handler addresses and incomplete stack reads without updating the supplied context. The attach fixture distinguishes a DLL returning false from the supervisor ending guest execution. A stop suppresses further guest callbacks and leaves resource release with the supervisor.
 
 The private PE reports show two lifted entries and no static TLS directories or delay imports. The dependency precedes the primary image. Verification found 209 relocations, 364 function mappings and both cross-module targets. The primary has ten chained unwind records. The dependency has two version-2 unwind records. All five language-handler addresses are present in the lifted registry. The original two DLLs, versions and detailed reports stay in the local workspace. Microsoft's public FidelityFX sample loads the graphics API exports explicitly after loading its DLL. Its public SDK documentation does not establish the entry-point requirements of this exact binary. [Microsoft FidelityFX sample](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/Graphics/AMD_FSR/readme.md) · [AMD Xbox documentation](https://gpuopen.com/xbox/)
@@ -31,7 +35,7 @@ Newer [BareMetalVI](https://github.com/BareMetalVI/BareMetalVI/tree/61a69be45fc4
 
 ## Build and package privately
 
-For a future combined regression run, manually run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs after publishing the source. Download `MetalCity-generic-unsigned.ipa` and `metalcity-build-metadata.json` from **windows-ios-toolchain** and confirm the commit in the metadata. Use the same run's **title-boundary-windows-evidence** artifact for the synthetic framework, or build it locally. The current packager requires the 0.4.17 diagnostic marker.
+For a combined regression run, manually run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs after publication. Download `MetalCity-generic-unsigned.ipa` and `metalcity-build-metadata.json` from **windows-ios-toolchain** and confirm the commit in the metadata. Use the same run's **title-boundary-windows-evidence** artifact for the two-image fixture, or build it locally. The current packager requires the 0.4.19 controlled-initialization diagnostic.
 
 Run these commands from the repository root with the usual Visual Studio developer environment. The pair directory contains the local inspection build and the boundary directory contains the synthetic build. The final output must be a fresh path under `build/title-inspection`.
 
@@ -39,21 +43,21 @@ Run these commands from the repository root with the usual Visual Studio develop
 $env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
 $env:METALCITY_AOT_UPSTREAM = (Resolve-Path .\.external\research\BareMetalVI-iOS).Path
 $env:CARGO_TARGET_DIR = (Resolve-Path .\build\loader-abi-v3\cargo).Path
-$generic = '.\build\generic-controlled-dll-0.4.17\MetalCity-generic-unsigned.ipa'
-$pair = '.\build\title-inspection\subsystems-runtime-preflight-final'
-$boundary = '.\build\title-execution\controlled-boundary'
-$ipa = '.\build\title-inspection\MetalCity-controlled-initialization-0.4.17-unsigned.ipa'
+$generic = '.\build\generic-full-title-0.4.19\MetalCity-generic-unsigned.ipa'
+$pair = '.\build\title-inspection\full-title-pair'
+$boundary = '.\build\title-execution\controlled-trap-pair'
+$ipa = '.\build\title-inspection\MetalCity-controlled-initialization-0.4.19-unsigned.ipa'
 python .\tools\windows\title_boundary.py package $generic $pair $boundary $ipa
 if ($LASTEXITCODE -ne 0) { throw 'Private IPA packaging failed' }
 python -m zipfile -t $ipa
 if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
 ~~~
 
-For a fresh local synthetic framework, run `python .\tools\windows\title_boundary.py build .\build\title-execution\controlled-boundary` with an unused output directory. Both framework builds and the combined IPA are local artifacts. Preserve the generic input when repackaging.
+For a fresh local synthetic framework, run `python .\tools\windows\title_boundary.py build .\build\title-execution\controlled-trap-pair` with an unused output directory. Both framework builds and the combined IPA are local artifacts. Preserve the generic input when repackaging.
 
 ## iPhone test
 
 1. For a standalone SideStore test, sign and install the combined IPA and open MetalCity from the Home Screen. For a LiveContainer test, import it into the intended signed LiveContainer host and open it from there. Record which method you used. Memory samples describe the running process. See the [signing and memory guide](IOS_MEMORY_SIGNING.md).
 2. Open **Diagnostics → CPU and System APIs → Run controlled DLL initialization diagnostic**. Run it twice without restarting.
-3. Expect the **Synthetic ARM64 execution boundary** to report **8/8 PASS** and zero live allocations or handles. The direct and nested loops should each report 256 checks. The inspection should separately report 54/63, 2/2 cross-module bindings, zero invalid slots and cleanup PASS. Both real initializers should report **BLOCKED**.
+3. Expect the **Synthetic ARM64 execution boundary** to report **9/9 PASS**, including the cross-module illegal-instruction trap and a subsequent direct call. The direct and nested loops should each report 256 checks. The paired inspection should report 54/63, 2/2 cross-module bindings, zero invalid slots and cleanup PASS. Both real initializers should report **BLOCKED**.
 4. Return both complete diagnostic logs, app build, device model and iOS version, signing and launch method, and whether the UI stayed responsive. Keep the packager's output, Windows boundary log, generic build metadata, workflow link and any crash report available for diagnosis. Keep the local proprietary frameworks, IPA and detailed private reports off GitHub.

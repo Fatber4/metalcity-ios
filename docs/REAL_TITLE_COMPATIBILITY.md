@@ -330,6 +330,10 @@ The Windows builds prepared 50/63 after module notification policy, 51/63 after 
 
 **DEVICE VERIFIED** — Build 0.4.16 (93) ran all eight synthetic execution-boundary cases successfully on iPhone 17, then reported 54/63 real bindings with 5.96 GB sampled headroom. Private Windows preparation reproduced that binding plan. The dependency order is VCRuntime followed by the FidelityFX loader. Both real initializers remain blocked. [Controlled initialization and remaining prerequisites](CONTROLLED_DLL_INITIALIZATION.md)
 
+**DEVICE VERIFIED** — Build 0.4.18 (95) passed headers for the 16 prepared title modules and the shared runtime on iPhone 17. The same build reconfirmed 54/63 real bindings, 2/2 cross-module bindings, 8/8 synthetic execution cases and clean teardown, with 5.95 GiB of process headroom in the paired run. Both real initializers remained blocked. The header-check log did not include SSD file hash results.
+
+**LOCALLY VALIDATED** — The 0.4.19 milestone adds a cross-image trap to the synthetic execution test and validates unwind lookup against session-owned image and stack ranges. The private import inventory still identifies nine required slots across termination, secure formatting and exception handling. Real bindings remain at the verified 54/63 baseline.
+
 | Dependency order | Integrated behavior and limits |
 | --- | --- |
 | Image registration and thread state | The per-image policy follows BareMetalVI-iOS `native/run.rs::disable_thread_calls`. It accepts a registered DLL handle, rejects static TLS and leaves process notifications enabled. The synthetic lifecycle checks that the opt-out survives repeated calls and is cleared by registry teardown. The prepared pair has no static TLS directory. Guest thread creation, PE TLS initialization, and FLS thread-exit callbacks remain outside the inspection session. |

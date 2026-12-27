@@ -1,7 +1,7 @@
 // Included by the Windows test alongside the pinned context and frame walker.
 use context::{Context, RBX, RSP};
 use unwind::{RuntimeFunction, virtual_unwind};
-use checked_unwind::checked_frame;
+use checked_unwind::{RegisteredUnwindImage, checked_frame, checked_registered_frame};
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
@@ -42,6 +42,33 @@ fn context_at(pc: usize, stack: &[u64; 8]) -> Context {
     ctx.gpr[RSP] = stack.as_ptr() as u64;
     ctx.rip = pc as u64;
     ctx
+}
+
+#[test]
+fn checked_registry_walks_across_two_images_and_rejects_foreign_code() {
+    let (mut owner, entry) = image_with_frame(1, true);
+    let (caller, _) = image_with_frame(2, false);
+    for (index, word) in [entry.begin, entry.end, entry.unwind].into_iter().enumerate() {
+        let start = 0x300 + index * 4;
+        owner[start..start + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let executable = [0x100..0x10d];
+    let images = [
+        RegisteredUnwindImage::new(&owner, &executable, 0x300..0x30c).unwrap(),
+        RegisteredUnwindImage::new(&caller, &executable, 0..0).unwrap(),
+    ];
+    let pc = owner.as_ptr() as usize + 0x105;
+    let return_pc = caller.as_ptr() as u64 + 0x105;
+    let stack = [0, 0, 0, 0, 0x1234, return_pc, 0, 0];
+    let mut context = context_at(pc, &stack);
+    assert!(checked_registered_frame(0, &images, &stack, &mut context).is_some());
+    assert_eq!((context.rip, context.gpr[RBX]), (return_pc, 0x1234));
+    let invalid = [0, 0, 0, 0, 0x1234, caller.as_ptr() as u64 + 0x200, 0, 0];
+    let mut context = context_at(pc, &invalid);
+    let saved = context;
+    assert!(checked_registered_frame(0, &images, &invalid, &mut context).is_none());
+    assert_eq!((context.rip, context.gpr), (saved.rip, saved.gpr));
+    assert!(RegisteredUnwindImage::new(&owner, &executable, 0x300..0x318).is_none());
 }
 
 #[test]

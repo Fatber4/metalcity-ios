@@ -23,6 +23,14 @@ static void title_boundary_stop(uint32_t outcome, uint32_t status) {
 #endif
 }
 
+/* The pinned host calls this before its fatal trap path. Scope ownership
+ * keeps ordinary host traps outside the guest supervisor. */
+static void title_boundary_runtime_trap(const char *reason) {
+    uint32_t status = reason && !strcmp(reason, "int3/ud2")
+        ? METALCITY_BOUNDARY_ILLEGAL_INSTRUCTION : 0;
+    title_boundary_stop(METALCITY_BOUNDARY_RUNTIME_TRAP, status);
+}
+
 /* Clang instruments only the compiler-generated guest units. The hook
  * has no allocation, lock or callback into the app. */
 void __sanitizer_cov_trace_pc(void) {

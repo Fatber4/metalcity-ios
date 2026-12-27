@@ -576,17 +576,22 @@ def lift_dependency(experiment, scratch, compiler, pe_path, previous, prior):
                                (folder / "table.c").read_text(encoding="utf-8"), re.MULTILINE)
     if not {f"f_{f[2:]}" for f in functions}.issubset(table_symbols):
         raise ValueError("Dependency table omits a discovered function")
-    names = ["IMG", "rt_table", "rt_table_n", "rt_unit", "rt_image_id", *sorted(set(table_symbols))]
-    prefix = "".join(f"#define {name} dependency_{name}\n" for name in names)
     generated = [*units, folder / "table.c", folder / "rt_unit.c"]
     if sum(path.stat().st_size for path in generated) > title_aot.MAX_GENERATED:
         raise ValueError("Dependency generated source exceeds the AOT budget")
+    sources = namespace_lifted_sources(generated, table_symbols, "dependency", scratch)
+    return data, meta, [int(f, 16) for f in functions], sources
+
+
+def namespace_lifted_sources(generated, table_symbols, prefix, scratch):
+    names = ["IMG", "rt_table", "rt_table_n", "rt_unit", "rt_image_id", *sorted(set(table_symbols))]
+    defines = "".join(f"#define {name} {prefix}_{name}\n" for name in names).encode("ascii")
     sources = []
     for path in generated:
-        output = scratch / f"dependency_{path.name}"
-        output.write_bytes(prefix.encode("ascii") + path.read_bytes())
+        output = scratch / f"{prefix}_{path.name}"
+        output.write_bytes(defines + path.read_bytes())
         sources.append(output)
-    return data, meta, [int(f, 16) for f in functions], sources
+    return sources
 
 
 def initialization_plan(primary, dependency):

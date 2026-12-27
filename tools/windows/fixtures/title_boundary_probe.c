@@ -8,11 +8,13 @@
 #include "title_win64_varargs.h"
 
 extern const RtUnit rt_unit;
+extern const RtUnit peer_rt_unit;
 static _Alignas(16) u8 boundary_image[BOUNDARY_IMAGE_BYTES];
+static _Alignas(16) u8 boundary_peer[BOUNDARY_PEER_BYTES];
 static _Alignas(16) u8 boundary_stack[16384], boundary_teb[128];
 static u8 boundary_busy;
 
-enum { boundary_budget = 256, boundary_invalid_token = 9 };
+enum { boundary_budget = 256 };
 
 static void boundary_unresolved(Cpu *cpu, u64 address) {
     (void)cpu;
@@ -70,6 +72,15 @@ static const u32 boundary_slots[] = {
 /* Windows supplies a minimal driver for the exact same lifted C and
  * scope. iOS tests the pinned native RT_MULTI dispatch and cleanup. */
 void rt_dispatch(Cpu *cpu, u64 target) {
+    if (target == (u64)boundary_peer + BOUNDARY_PEER_ENTRY) {
+        for (unsigned i = 0; i < *peer_rt_unit.n; ++i) {
+            if (peer_rt_unit.tab[i].rva == BOUNDARY_PEER_ENTRY && !peer_rt_unit.tab[i].pad) {
+                peer_rt_unit.tab[i].fn(cpu);
+                return;
+            }
+        }
+        rt_trap("missing fixture dependency export");
+    }
     for (unsigned i = 0; i < sizeof boundary_slots / sizeof *boundary_slots; ++i) {
         if (target != (u64)&boundary_slots[i]) continue;
         boundary_handlers[i](cpu);
@@ -80,8 +91,8 @@ void rt_dispatch(Cpu *cpu, u64 target) {
 }
 
 void rt_trap(const char *reason) {
-    (void)reason;
-    title_boundary_stop(METALCITY_BOUNDARY_BAD_TARGET, boundary_invalid_token);
+    title_boundary_runtime_trap(reason);
+    abort();
 }
 
 static u64 boundary_invoke(u64 mode) {
@@ -100,13 +111,16 @@ static u64 boundary_invoke(u64 mode) {
 
 static int boundary_register(void) {
     *rt_unit.img = boundary_image;
+    *peer_rt_unit.img = boundary_peer;
     for (unsigned i = 0; i < sizeof boundary_slots / sizeof *boundary_slots; ++i)
         st64(boundary_image + boundary_slots[i], (u64)&boundary_slots[i]);
+    st64(boundary_image + BOUNDARY_BOUNDARY_TRAP_IAT, (u64)boundary_peer + BOUNDARY_PEER_ENTRY);
     return 1;
 }
 
 static u32 boundary_clear(void) {
     *rt_unit.img = NULL;
+    *peer_rt_unit.img = NULL;
     return 0;
 }
 #else
@@ -115,9 +129,10 @@ static u64 boundary_invoke(u64 mode) {
 }
 
 static int boundary_register(void) {
-    if (*rt_unit.img || images_n() || n_imps || rt_run || rt_cur || rt_cb_top ||
+    if (*rt_unit.img || *peer_rt_unit.img || images_n() || n_imps || rt_run || rt_cur || rt_cb_top ||
         rt_frames || tl_gs || tl_lo || tl_hi) return 0;
     rt_image_add(boundary_image, sizeof boundary_image, &rt_unit);
+    rt_image_add(boundary_peer, sizeof boundary_peer, &peer_rt_unit);
     rt_thread_init(boundary_teb, boundary_stack, boundary_stack + sizeof boundary_stack);
     rt_set_fallback(boundary_unresolved);
     static const char *names[] = {"TerminateProcess", "abort", "terminate", "nested_guest"};
@@ -125,6 +140,7 @@ static int boundary_register(void) {
         RtImport import = {.name = names[i], .raw = boundary_handlers[i]};
         st64(boundary_image + boundary_slots[i], rt_import_bind(&import));
     }
+    st64(boundary_image + BOUNDARY_BOUNDARY_TRAP_IAT, (u64)boundary_peer + BOUNDARY_PEER_ENTRY);
     return 1;
 }
 
@@ -148,6 +164,7 @@ static u32 boundary_clear(void) {
     memset(imps, 0, sizeof imps);
     n_images = n_imps = n_seen = 0;
     *rt_unit.img = NULL;
+    *peer_rt_unit.img = NULL;
     rt_set_fallback(NULL);
     rt_thread_init(NULL, NULL, NULL);
     return images_n() + n_imps;
@@ -175,7 +192,7 @@ static int boundary_check(u64 mode, u32 outcome, u32 status, u32 imports,
 #ifdef _WIN32
 __declspec(dllexport)
 #endif
-int32_t metalcity_title_boundary_run(MetalCityBoundaryReport *report) {
+int32_t metalcity_title_boundary_run_v2(MetalCityBoundaryReport *report) {
     if (!report || __atomic_test_and_set(&boundary_busy, __ATOMIC_ACQUIRE)) return 1;
     memset(report, 0, sizeof *report);
     if (boundary_register()) {
@@ -186,6 +203,8 @@ int32_t metalcity_title_boundary_run(MetalCityBoundaryReport *report) {
         report->passed += boundary_check(4, METALCITY_BOUNDARY_ABORTED, 3, 1, &report->abortCall);
         report->passed += boundary_check(5, METALCITY_BOUNDARY_CPP_TERMINATED, 3, 1, &report->terminateCall);
         report->passed += boundary_check(6, METALCITY_BOUNDARY_BUDGET, 0, 1, &report->nestedLoop);
+        report->passed += boundary_check(7, METALCITY_BOUNDARY_RUNTIME_TRAP,
+                                         METALCITY_BOUNDARY_ILLEGAL_INSTRUCTION, 0, &report->runtimeTrap);
         report->passed += boundary_check(0, METALCITY_BOUNDARY_RETURNED, 41, 0, &report->repeated);
         report->liveAllocations = boundary_clear();
         memset(boundary_stack, 0, sizeof boundary_stack);

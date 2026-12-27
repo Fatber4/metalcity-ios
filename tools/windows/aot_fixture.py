@@ -49,11 +49,10 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def prepare_recompiler(upstream, target):
+def verify_upstream(upstream):
     git = shutil.which("git")
-    cargo = shutil.which("cargo")
-    if not git or not cargo:
-        raise ValueError("Install Git and Rustup with Rust 1.98.1. On Windows use the MSVC Rust toolchain.")
+    if not git:
+        raise ValueError("Install Git to verify the pinned BareMetalVI-iOS source.")
     if not upstream.exists():
         upstream.parent.mkdir(parents=True, exist_ok=True)
         ios.run_tool([git, "clone", "--no-checkout", REPOSITORY, upstream])
@@ -62,6 +61,13 @@ def prepare_recompiler(upstream, target):
     dirty = ios.run_tool([git, "-C", upstream, "status", "--porcelain", "--untracked-files=no"])
     if revision != REVISION or dirty:
         raise ValueError(f"Use a clean checkout of BareMetalVI-iOS {REVISION} via -Upstream. Found {revision}.")
+
+
+def prepare_recompiler(upstream, target):
+    cargo = shutil.which("cargo")
+    if not cargo:
+        raise ValueError("Install Rustup with Rust 1.98.1. On Windows use the MSVC Rust toolchain.")
+    verify_upstream(upstream)
     try:
         ios.run_tool([cargo, f"+{RUST}", "build", "--release", "--locked", "--manifest-path",
                       upstream / "Cargo.toml", "--target-dir", target, "-p", "baremetal-recomp"])

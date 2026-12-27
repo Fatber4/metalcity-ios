@@ -26,7 +26,8 @@ class CombinedPackageTests(unittest.TestCase):
                  dict(schemaVersion=1, abiVersion=2, initializationEnabled=False,
                       dependency={"crossBindings": 0}, pairDetailsVersion=2, initializationPlan={"cycle": False})),
                 (boundary_dir, boundary.INSTALL_NAME, boundary.EXPORTS,
-                 dict(fixture=boundary.FIXTURE, abiVersion=1, upstreamRevision=aot.REVISION, windowsPassed=8)),
+                 dict(fixture=boundary.FIXTURE, abiVersion=boundary.ABI_VERSION,
+                      upstreamRevision=aot.REVISION, windowsPassed=boundary.CASE_COUNT, images=2)),
             ):
                 path.mkdir()
                 binary = path / "analysis.dylib"

@@ -1,0 +1,261 @@
+diff --git a/crates/baremetal-recomp/src/analyze.rs b/crates/baremetal-recomp/src/analyze.rs
+index 516d8b35b3ea0e55197f07db29116bf964fbac0d..4b8a4978cbc207a42e0b8a13c419b6ba5d421d3a 100644
+--- a/crates/baremetal-recomp/src/analyze.rs
++++ b/crates/baremetal-recomp/src/analyze.rs
+@@ -25,6 +25,16 @@ pub struct JumpTable {
+     pub bounded: bool,
+     /// Bytes per entry: the table is `targets.len() * entry_size` bytes of data at `table_rva`.
+     pub entry_size: u32,
++    /// Optional MSVC byte-index table used before the RVA table.
++    pub index_bytes: Option<(u32, u32)>,
++}
++
++impl JumpTable {
++    pub fn data_ranges(&self, base: u64) -> impl Iterator<Item = (u64, u64)> + use<> {
++        std::iter::once((self.table_rva, self.targets.len() as u32 * self.entry_size))
++            .chain(self.index_bytes)
++            .map(move |(rva, size)| (base + u64::from(rva), base + u64::from(rva) + u64::from(size)))
++    }
+ }
+ 
+ /// Decodes one function. Returns instructions and whether decoding hit garbage.
+@@ -66,8 +76,7 @@ pub fn decode_function_ext(img: &Image, f: &Func, data: &[(u64, u64)]) -> (Vec<I
+         let data: Vec<(u64, u64)> = data
+             .iter()
+             .copied()
+-            .chain(tables.iter()
+-            .map(|t| (base + t.table_rva as u64, base + t.table_rva as u64 + (t.targets.len() as u32 * t.entry_size) as u64)))
++            .chain(tables.iter().flat_map(|t| t.data_ranges(base)))
+             .collect();
+         let mut wanted: Vec<u64> = by_ip
+             .values()
+@@ -122,7 +131,7 @@ pub fn decode_function_ext(img: &Image, f: &Func, data: &[(u64, u64)]) -> (Vec<I
+     let own: Vec<(u64, u64)> = find_jump_tables(img, f, &ins_now)
+         .iter()
+         .filter(|t| t.bounded)
+-        .map(|t| (base + t.table_rva as u64, base + t.table_rva as u64 + (t.targets.len() as u32 * t.entry_size) as u64))
++        .flat_map(|t| t.data_ranges(base))
+         .collect();
+     by_ip.retain(|&ip, i| !own.iter().chain(data).any(|&(b, e)| ip < e && ip + i.len() as u64 > b));
+     (by_ip.into_values().collect(), bad)
+@@ -191,7 +200,7 @@ pub fn find_jump_tables_ext(
+                     let lea_rva = (lea.ip_rel_memory_address().wrapping_sub(base)) as u32;
+                     let table_rva = lea_rva.wrapping_add(j.memory_displacement64() as u32);
+                     if seen.insert(table_rva) {
+-                        found.push(((j.ip() - base) as u32, table_rva, lea_rva, Entry::Abs64, None));
++                        found.push(((j.ip() - base) as u32, table_rva, lea_rva, Entry::Abs64, None, None));
+                     }
+                 }
+             }
+@@ -241,18 +250,25 @@ pub fn find_jump_tables_ext(
+         // the function (a compare of something else would cut a real table short, and a missing entry is a trap at
+         // run time, where an extra one is only a label).
+         let ld_at = ins[..n].iter().rposition(|i| i.ip() == ld.ip()).unwrap_or(n);
+-        let bound = match index_bound(ins, ld_at.saturating_sub(40), ld_at, &labels, &mut facts) {
++        let index = index_bound(ins, ld_at.saturating_sub(40), ld_at, &labels, &mut facts)
++            .or_else(|| guarded_index_bound(ins, ld_at, &mut facts));
++        let bound = match index {
+             Some(Bound::Entries(b)) => Some(b),
+             Some(Bound::Bytes { at, entries }) => {
++                if entries > 65536 { continue; }
+                 let bytes = (0..entries).map(|k| read_u32(lea_rva.wrapping_add(at).wrapping_add(k as u32)).map(|w| w & 0xff));
+                 bytes.collect::<Option<Vec<u32>>>().and_then(|b| b.into_iter().max()).map(|m| m as usize + 1)
+             }
+             None => None,
+         }
+         .filter(|b| (1..=65536).contains(b));
++        let index_bytes = match (bound, index) {
++            (Some(_), Some(Bound::Bytes { at, entries })) => Some((lea_rva.wrapping_add(at), entries as u32)),
++            _ => None,
++        };
+         // `movsxd`: offsets from the base; `mov`: RVAs (the base is `__ImageBase`).
+         let entry = if matches!(ld.code(), Code::Mov_r32_rm32 | Code::Mov_r64_rm64) { Entry::Rva32 } else { Entry::Rel32 };
+-        found.push(((j.ip() - base) as u32, table_rva, add_rva, entry, bound));
++        found.push(((j.ip() - base) as u32, table_rva, add_rva, entry, bound, index_bytes));
+     }
+     // A table ends where the function's next table starts: tables sit side by side in .rdata (and MSVC's byte table
+     // right after its offsets), and reading on would take the next one's entries for cases. A range check that
+@@ -261,7 +277,7 @@ pub fn find_jump_tables_ext(
+     // function.
+     let mut starts: Vec<u32> = found.iter().map(|t| t.1).collect();
+     starts.sort_unstable();
+-    for (jmp_rva, table_rva, lea_rva, entry, bound) in found {
++    for (jmp_rva, table_rva, lea_rva, entry, bound, index_bytes) in found {
+         let size = if entry == Entry::Abs64 { 8 } else { 4 };
+         let room = starts.iter().find(|&&s| s > table_rva).map(|&next| ((next - table_rva) / size) as usize);
+         let sized = bound.is_some() || room.is_some();
+@@ -289,7 +305,7 @@ pub fn find_jump_tables_ext(
+             targets.push(t);
+         }
+         if targets.len() >= 2 || (bound.is_some() && !targets.is_empty()) {
+-            out.push(JumpTable { jmp_rva, table_rva, targets, bounded: bound.is_some(), entry_size: size });
++            out.push(JumpTable { jmp_rva, table_rva, targets, bounded: bound.is_some(), entry_size: size, index_bytes });
+         }
+     }
+     out
+@@ -420,6 +436,112 @@ enum Bound {
+     Bytes { at: u32, entries: usize },
+ }
+ 
++/// Follow the register through a small direct CFG when the linear pass loses
++/// the guard at a taken edge or a join. Every predecessor must prove a bound.
++fn guarded_index_bound(ins: &[Instruction], load: usize, facts: &mut InstructionInfoFactory) -> Option<Bound> {
++    let mut branches: HashMap<u64, Vec<usize>> = HashMap::new();
++    for (n, i) in ins.iter().enumerate() {
++        if matches!(i.flow_control(), FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch)
++            && i.op0_kind() == OpKind::NearBranch64
++        {
++            branches.entry(i.near_branch_target()).or_default().push(n);
++        }
++    }
++    let base_register = ins[load].memory_base().full_register();
++    let mut paths = vec![(load, ins[load].memory_index().full_register(), 8, None)];
++    let mut result = None;
++    for _ in 0..256 {
++        let Some((at, register, width, remap)) = paths.pop() else { return result };
++        if at == 0 { return None; }
++        let current = &ins[at];
++        let mut edges = branches.get(&current.ip()).cloned().unwrap_or_default();
++        let previous = &ins[at - 1];
++        if previous.next_ip() == current.ip()
++            && matches!(previous.flow_control(), FlowControl::Next | FlowControl::Call |
++                FlowControl::IndirectCall | FlowControl::ConditionalBranch)
++        {
++            edges.push(at - 1);
++        }
++        if edges.is_empty() { return None; }
++        for from in edges {
++            if from >= at { return None; }
++            let i = &ins[from];
++            let taken = i.near_branch_target() == current.ip();
++            let inclusive = match (taken, i.code()) {
++                (true, Code::Jbe_rel8_64 | Code::Jbe_rel32_64)
++                | (false, Code::Ja_rel8_64 | Code::Ja_rel32_64) => Some(true),
++                (true, Code::Jb_rel8_64 | Code::Jb_rel32_64)
++                | (false, Code::Jae_rel8_64 | Code::Jae_rel32_64) => Some(false),
++                _ => None,
++            };
++            if let Some(inclusive) = inclusive
++                && from > 0 && is_cmp_imm(&ins[from - 1]) && ins[from - 1].next_ip() == i.ip()
++                && !branches.contains_key(&i.ip())
++            {
++                let cmp = &ins[from - 1];
++                let compared = cmp.op0_register();
++                let sign_extended = from >= 2 && ins[from - 2].next_ip() == cmp.ip()
++                    && ins[from - 2].mnemonic() == Mnemonic::Movsxd
++                    && ins[from - 2].op0_register() == register
++                    && !branches.contains_key(&cmp.ip());
++                if cmp.op0_kind() == OpKind::Register && compared.full_register() == register
++                    && (compared.size() == width || (compared.size() == 4 && width == 8 && sign_extended))
++                    && cmp.immediate(1) < 65536
++                {
++                    let entries = cmp.immediate(1) as usize + usize::from(inclusive);
++                    if entries == 0 { return None; }
++                    let next = match remap {
++                        Some(at) => Bound::Bytes { at, entries },
++                        None => Bound::Entries(entries),
++                    };
++                    result = Some(match (result, next) {
++                        (None, next) => next,
++                        (Some(Bound::Entries(n)), Bound::Entries(m)) => Bound::Entries(n.max(m)),
++                        (Some(Bound::Bytes { at, entries: n }), Bound::Bytes { at: other, entries: m })
++                            if at == other => Bound::Bytes { at, entries: n.max(m) },
++                        _ => return None,
++                    });
++                    continue;
++                }
++            }
++            if matches!(i.flow_control(), FlowControl::Call | FlowControl::IndirectCall)
++                && matches!(register, Register::RAX | Register::RCX | Register::RDX |
++                    Register::R8 | Register::R9 | Register::R10 | Register::R11)
++            {
++                return None;
++            }
++            let writes = |i: &Instruction, reg, facts: &mut InstructionInfoFactory| {
++                facts.info(i).used_registers().iter().any(|u| {
++                    u.register().full_register() == reg
++                        && matches!(u.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite)
++                })
++            };
++            if !writes(i, register, facts) {
++                paths.push((from, register, width, remap));
++            } else if i.code() == Code::Cdqe && register == Register::RAX {
++                paths.push((from, register, 4, remap));
++            } else if i.op0_register().full_register() == register && i.op0_register().size() >= width.min(4)
++                && i.op1_kind() == OpKind::Register
++                && matches!(i.mnemonic(), Mnemonic::Mov | Mnemonic::Movsxd)
++            {
++                let source = i.op1_register();
++                paths.push((from, source.full_register(), source.size(), remap));
++            } else if remap.is_none() && i.code() == Code::Movzx_r32_rm8
++                && i.op0_register().full_register() == register && i.memory_index_scale() == 1
++                && i.memory_base().full_register() == base_register
++                && i.memory_index() != Register::None
++                && !ins[from..load].iter().any(|i| writes(i, base_register, facts))
++            {
++                let source = i.memory_index();
++                paths.push((from, source.full_register(), source.size(), Some(i.memory_displacement64() as u32)));
++            } else {
++                return None;
++            }
++        }
++    }
++    None
++}
++
+ /// The range check on the index of the table load `ins[ld_at]`, read forward from `ins[from]`. Each register holds
+ /// a value number: a plain copy (`mov eax, r13d`, `movzx r10d, dl`, `movsxd rax, ecx`, `mov r8d, r8d`) passes it on,
+ /// any other write gives a new one, and `cmp reg, N` followed by `ja` / `jae` bounds the value it compares (by the
+diff --git a/crates/baremetal-recomp/src/lib.rs b/crates/baremetal-recomp/src/lib.rs
+index 5fc36d084944295da09940f6248841dad08934c7..d9aa283ba2261389dd2e9732d340e5417de88ebc 100644
+--- a/crates/baremetal-recomp/src/lib.rs
++++ b/crates/baremetal-recomp/src/lib.rs
+@@ -79,10 +79,10 @@ fn decode_group(img: &Image, f: &Func, parts: &[Func]) -> (Vec<iced_x86::Instruc
+     }
+     // A part's tables can sit in another part: decode again with every table of the group known to be data.
+     let base = img.info.image_base;
+-    let data: Vec<(u64, u64)> = analyze::find_jump_tables(img, f, &first.0)
+-        .iter()
++    let data: Vec<(u64, u64)> = std::iter::once(f).chain(parts)
++        .flat_map(|part| analyze::find_jump_tables(img, part, &first.0))
+         .filter(|t| t.bounded)
+-        .map(|t| (base + t.table_rva as u64, base + t.table_rva as u64 + (t.targets.len() as u32 * t.entry_size) as u64))
++        .flat_map(|t| t.data_ranges(base))
+         .collect();
+     if data.is_empty() { first } else { once(&data) }
+ }
+diff --git a/crates/baremetal-recomp/src/lift.rs b/crates/baremetal-recomp/src/lift.rs
+index 5c185ca7075135be3ce7e3dd99d0eb0a162bd62a..b4aaf78828963a0e92716bb11b84396e5c619aa3 100644
+--- a/crates/baremetal-recomp/src/lift.rs
++++ b/crates/baremetal-recomp/src/lift.rs
+@@ -658,6 +658,17 @@ impl L<'_> {
+                     ty = if dbl { "double" } else { "float" }
+                 ));
+             }
++            M::Roundss | M::Roundsd => {
++                let immediate = i.immediate8();
++                if immediate & 0x0c != 0x08 {
++                    return Err("legacy scalar round requires explicit direction and suppressed precision exception".into());
++                }
++                let double = m == M::Roundsd;
++                let destination = Self::xreg(i, 0)?;
++                let source = self.xscalar(i, 1, double)?;
++                let (lane, helper) = if double { ("g", "rnd_d") } else { ("f", "rnd_f") };
++                self.emit(&format!("{destination}.{lane}[0] = {helper}({source}, {immediate});"));
++            }
+             M::Cvtsi2ss | M::Cvtsi2sd => {
+                 let bits = if i.op1_kind() == OpKind::Register {
+                     gpr(i.op1_register())?.1
+@@ -1228,7 +1239,12 @@ pub fn reachable(f: &FuncIn) -> std::collections::HashSet<u64> {
+     work.extend(f.extra.iter().map(|&(b, _)| b));
+     while let Some(ip) = work.pop() {
+         let Some(&k) = at.get(&ip) else { continue };
++        let mut next = ip;
+         for i in &f.ins[k..] {
++            if i.ip() != next {
++                break;
++            }
++            next = i.next_ip();
+             if !seen.insert(i.ip()) {
+                 break;
+             }

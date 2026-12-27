@@ -7,6 +7,8 @@ enum FullTitleDiagnostic {
             let path, stage, inputSHA256: String
             let entryRVA, file: String?
             let lifted, stubbed: Int?
+            let localDependencies: [String]?
+            let initializationReady, executionReady: Bool?
         }
 
         struct Binary: Decodable {
@@ -23,12 +25,18 @@ enum FullTitleDiagnostic {
             let attachOrder, cycles, tlsModules, delayLoadModules, exceptionModules: [String]
         }
 
+        struct RuntimeABI: Decodable {
+            let mode, library, unitExport: String
+            let liveRegistrationVerified: Bool
+        }
+
         let schemaVersion: Int
         let executionEnabled: Bool
         let upstreamRevision: String
         let modules: [Module]
         let binaries: [Binary]
         let startup: Startup
+        let runtimeABI: RuntimeABI?
     }
 
     private enum ValidationError: Error { case manifest, binary }
@@ -60,6 +68,8 @@ enum FullTitleDiagnostic {
         guard commands.count == commandBytes else { throw ValidationError.binary }
         var offset = 0
         var platform: UInt32?
+        var installName: String?
+        var dependencies: [String] = []
         for _ in 0..<commandCount {
             guard offset <= commands.count - 8 else { throw ValidationError.binary }
             let command = word(commands, offset)
@@ -70,9 +80,31 @@ enum FullTitleDiagnostic {
                 guard length >= 24, platform == nil else { throw ValidationError.binary }
                 platform = word(commands, offset + 8)
             }
+            if command == 0xd || command == 0xc {
+                guard length >= 24 else { throw ValidationError.binary }
+                let nameOffset = Int(word(commands, offset + 8))
+                let end = offset + length
+                guard (24..<length).contains(nameOffset) else { throw ValidationError.binary }
+                let nameBytes = commands[(offset + nameOffset)..<end]
+                guard let terminator = nameBytes.firstIndex(of: 0),
+                      let value = String(bytes: nameBytes.prefix(upTo: terminator), encoding: .utf8)
+                else { throw ValidationError.binary }
+                if command == 0xd {
+                    guard installName == nil else { throw ValidationError.binary }
+                    installName = value
+                } else {
+                    dependencies.append(value)
+                }
+            }
+            if [0x80000018, 0x8000001f, 0x20, 0x80000023].contains(command) {
+                throw ValidationError.binary
+            }
             offset += length
         }
-        guard platform == 2, offset == commandBytes else { throw ValidationError.binary }
+        let expected = ["/usr/lib/libSystem.B.dylib"] + (name == "librt.dylib" ? [] : ["@rpath/librt.dylib"])
+        guard platform == 2, offset == commandBytes, installName == "@rpath/" + name,
+              dependencies.sorted() == expected.sorted()
+        else { throw ValidationError.binary }
         return UInt64(size)
     }
 
@@ -144,8 +176,15 @@ enum FullTitleDiagnostic {
                   moduleFiles.count + 1 == binaryFiles.count,
                   Set(binaryFiles) == Set(moduleFiles + ["librt.dylib"]),
                   manifest.modules.allSatisfy({ $0.file == nil || ($0.stage == "linked" && $0.stubbed == 0) }),
+                  manifest.modules.allSatisfy({ ($0.localDependencies ?? []).allSatisfy(paths.contains) }),
+                  manifest.modules.allSatisfy({ $0.initializationReady != true && $0.executionReady != true }),
                   paths.contains(startup.entry), startup.attachOrder.allSatisfy(paths.contains)
             else { throw ValidationError.manifest }
+            if let abi = manifest.runtimeABI {
+                guard abi.mode == "RT_MULTI", abi.library == "librt.dylib", abi.unitExport == "_rt_unit",
+                      !abi.liveRegistrationVerified
+                else { throw ValidationError.manifest }
+            }
             let frameworks = bundle.appendingPathComponent("Frameworks")
             var installedBytes: UInt64 = 0
             for binary in manifest.binaries {
@@ -153,6 +192,7 @@ enum FullTitleDiagnostic {
                 installedBytes += bytes
                 log.append("\(binary.file) iPhoneOS ARM64 header PASS, \(bytes) installed bytes, \(binary.bytes) unsigned bytes")
             }
+            log.append("Shared runtime install names and native library dependencies PASS")
             let memory = MemorySnapshot.current()
             log.append("Title discovered, \(manifest.modules.count) modules, \(startup.reachableCount) statically reachable")
             log.append("Entry \(startup.entry), RVA \(startup.entryRVA ?? "unavailable")")

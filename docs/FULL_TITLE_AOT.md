@@ -2,6 +2,10 @@
 
 The Windows batch builder reads authorized local PE files and produces an inspection package for MetalCity iOS 0.4.18 or later. It discovers modules recursively, starts with the paired DLLs and CRT dependencies, and attempts the selected executable after the DLLs. Each library links against the same pinned `librt.dylib`. The app can validate the installed ARM64 headers and compare the original PEs against their recorded hashes directly on the external SSD.
 
+**DEVICE VERIFIED** — The 0.4.18 build (95) passed iPhoneOS ARM64 header checks for 16 title modules and the shared runtime on iPhone 17. The recorded test covered the installed package preflight. The log did not include an SSD identity result.
+
+**LOCALLY VALIDATED** — The graphics core now lifts all 11,889 functions with zero stubs and links as a 69,384,808-byte ARM64 library. The Windows repair took 2.0 seconds for lifting, 58.2 seconds wall time for eight ARM64 objects, and 0.12 seconds for linking. Static analysis still reports 85 indirect jumps without recovered tables. Runtime target coverage remains unverified. A Windows inspection package with 17 linked modules passed archive integrity and binary digest checks.
+
 ## What the status means
 
 | Report | Evidence |
@@ -30,6 +34,10 @@ The pinned BareMetalVI-iOS main revision is `e704259a1e9da89fb20d0daf8e182c8268b
 
 The pinned source and generated runtime are GPL-3.0-or-later. Preserve upstream copyright and source information. Keep original PEs, generated title code and libraries, build reports and private IPAs local. CI runs the batch only against project-owned synthetic PE fixtures.
 
+The [source patch](../tools/windows/patches/baremetalvi-switch-tables.patch) extends the pinned decoder's existing switch-table analysis. It follows proven direct edges through MSVC range guards, excludes the bounded byte-remap tables from instruction discovery, and passes table data ranges across chained function parts. It also lowers legacy `ROUNDSS` and `ROUNDSD` with explicit direction and suppressed precision exceptions through the existing rounding helpers, preserving the destination's upper lanes. Guest MXCSR state, other rounding encodings and live GPU execution remain outside this repair. The Windows fixture compares guarded switch and scalar outputs against native x64 execution.
+
+The iOS fork's public main and builder refs still point to the revisions above. The inspected original BareMetalVI revision retains the linear switch-index pass, a raw formatter `VaList` and fatal paths in its exception dispatcher. MetalCity keeps the existing pin for this milestone. [Original BareMetalVI source at the reviewed revision](https://github.com/BareMetalVI/BareMetalVI/tree/cbf1ea055c0b4e7ab1ff295371aeb97364271fcb)
+
 ## Build on Windows
 
 Open an x64 Visual Studio Developer PowerShell with a Windows SDK and use LLVM 21.1.8 and Rust 1.98.1. Supply the actual authorized title directory and the relative path of its main EXE.
@@ -44,12 +52,21 @@ python .\tools\windows\title_batch.py build $title $work --entry 'game_scarlett_
 
 `--optimization z` asks Clang to optimize for size. The unoptimized inspection pass exceeded the 1 GiB per-library packaging limit before completing the main module. Build configurations use separate native-code caches. Lower `--jobs` if concurrent clang processes strain RAM. For lift coverage alone, use `--lift-only` with a separate output directory so its report remains separate from the linked build. Use the same tool versions and build command after an interruption. Every completed object is checked against its source and header hashes and its own output digest before reuse. A failed module yields a nonzero exit after the remaining eligible modules have been attempted. Review `batch-report.json`, the inventory directory and the per-module logs under the same output root.
 
-## Package and run a single device preflight
-
-After publication, run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs. Download **windows-ios-toolchain** and confirm the build metadata matches the source commit. Extract `MetalCity-generic-unsigned.ipa` to `build/generic-full-title-0.4.18`.
+For an existing batch, reuse the recorded main lift and repair the graphics DLL independently. The offline recompilation checks the generated files, the recorded compiler configuration and the previously linked runtime before accepting cached inputs. The repair rechecks the original PE hash and uses a separate patched checkout. It writes one atomic receipt tied to the same runtime hash. Packaging verifies the repaired library against this receipt and retains the other linked modules.
 
 ```powershell
-$generic = '.\build\generic-full-title-0.4.18\MetalCity-generic-unsigned.ipa'
+python .\tools\windows\title_batch.py recompile-cached $work --module 'game_scarlett_master.exe' --optimization z --jobs 5 --tool-timeout 2400
+python .\tools\windows\title_batch.py repair-module $title $work --module 'D3D12\D3D12Core.dll' --optimization 0 --jobs 2
+```
+
+Compiler reports distinguish elapsed compile time from the sum of worker durations, which includes durations from reused objects. Windows schedules fewer workers when available memory drops and records available RAM and per-process peak working set when available.
+
+## Package and run a single device preflight
+
+After publication, run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs. Download **windows-ios-toolchain** and confirm the build metadata matches the source commit. Extract `MetalCity-generic-unsigned.ipa` to `build/generic-full-title-0.4.19`.
+
+```powershell
+$generic = '.\build\generic-full-title-0.4.19\MetalCity-generic-unsigned.ipa'
 $work = '.\build\title-full\local'
 $ipa = '.\build\title-full\MetalCity-full-title-preflight-unsigned.ipa'
 python .\tools\windows\title_batch.py package $generic $work $ipa

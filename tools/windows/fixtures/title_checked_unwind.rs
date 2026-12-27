@@ -1,6 +1,7 @@
 //! Validate the inputs consumed by the pinned AMD64 frame walker.
 use crate::context::{Context, RSP};
 use crate::unwind::{RuntimeFunction, Unwound, virtual_unwind};
+use std::ops::Range;
 
 fn runtime_function(data: &[u8]) -> RuntimeFunction {
     let word = |offset| u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
@@ -96,6 +97,79 @@ pub(crate) fn checked_frame(
     // image storage, and the walker bounds each stack load to this slice.
     let result = unsafe { virtual_unwind(kind, base, base + pc, entry, &mut candidate, Some((low, high))) }?;
     if !(low..=high).contains(&(candidate.gpr[RSP] as usize)) {
+        return None;
+    }
+    *context = candidate;
+    Some(result)
+}
+
+/// A session-owned PE image and its validated exception directory. The caller
+/// lends mapped backing and executable ranges for the entire lookup and unwind.
+pub(crate) struct RegisteredUnwindImage<'a> {
+    backing: &'a [u8],
+    executable: &'a [Range<u32>],
+    entries: Vec<RuntimeFunction>,
+}
+
+impl<'a> RegisteredUnwindImage<'a> {
+    pub(crate) fn new(
+        backing: &'a [u8],
+        executable: &'a [Range<u32>],
+        directory: Range<usize>,
+    ) -> Option<Self> {
+        let bytes = backing.get(directory.clone())?;
+        if directory.start % 4 != 0 || bytes.len() % 12 != 0 || bytes.len() / 12 > 1_000_000 {
+            return None;
+        }
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(bytes.len() / 12).ok()?;
+        for bytes in bytes.chunks_exact(12) {
+            let entry = runtime_function(bytes);
+            if !valid_range(&entry, backing)
+                || !executable.iter().any(|r| r.start <= entry.begin && entry.end <= r.end)
+                || entries.last().is_some_and(|last: &RuntimeFunction| last.end > entry.begin)
+            {
+                return None;
+            }
+            entries.push(entry);
+        }
+        Some(Self { backing, executable, entries })
+    }
+
+    fn rva(&self, pc: u64) -> Option<u32> {
+        let offset = pc.checked_sub(self.backing.as_ptr() as u64)?;
+        (offset < self.backing.len() as u64).then_some(())?;
+        u32::try_from(offset).ok()
+    }
+
+    fn executable_pc(&self, pc: u64) -> bool {
+        self.rva(pc).is_some_and(|rva| self.executable.iter().any(|r| r.contains(&rva)))
+    }
+}
+
+/// Walk one frame from the current registered PC. Both the return PC and any
+/// returned language handler must be in the supplied executable ranges. This
+/// function leaves language-handler dispatch and continuation to its caller.
+pub(crate) fn checked_registered_frame(
+    kind: u32,
+    images: &[RegisteredUnwindImage<'_>],
+    stack: &[u64],
+    context: &mut Context,
+) -> Option<Unwound> {
+    let mut owners = images.iter().filter(|image| image.executable_pc(context.rip));
+    let image = owners.next()?;
+    if owners.next().is_some() {
+        return None;
+    }
+    let rva = image.rva(context.rip)?;
+    let index = image.entries.partition_point(|entry| entry.end <= rva);
+    let entry = image.entries.get(index)?;
+    let mut candidate = *context;
+    let result = checked_frame(kind, image.backing, rva, entry, stack, &mut candidate)?;
+    if images.iter().filter(|entry| entry.executable_pc(candidate.rip)).count() != 1
+        || (result.handler != 0
+            && (!image.executable_pc(result.handler as u64) || image.rva(result.handler_data as u64).is_none()))
+    {
         return None;
     }
     *context = candidate;
