@@ -86,7 +86,7 @@ def has_regular_export(trie, name):
 
 
 def inspect_macho(data, *, library=True, expected_install_name=INSTALL_NAME, required_exports=(EXPORT,),
-                  forbid_initializers=False):
+                  forbid_initializers=False, expected_dependencies=(SYSTEM_LIBRARY,)):
     if len(data) < 32:
         raise ValueError("Truncated Mach-O header")
     magic, cpu, subtype, kind, count, size, _, _ = struct.unpack_from("<8I", data)
@@ -152,8 +152,8 @@ def inspect_macho(data, *, library=True, expected_install_name=INSTALL_NAME, req
     if library:
         if target[1] != MINIMUM_OS or install_name != expected_install_name:
             raise ValueError(f"Expected iOS 17.0.0 minimum OS and install name {expected_install_name}")
-        if dependencies != [(0xC, SYSTEM_LIBRARY)]:
-            raise ValueError(f"Expected only the required {SYSTEM_LIBRARY} dependency")
+        if sorted(dependencies) != sorted((0xC, name) for name in expected_dependencies):
+            raise ValueError(f"Expected only the required Mach-O dependencies {expected_dependencies}")
         start, length = export or legacy_export or (0, 0)
         if start < end or not length or start + length > len(data):
             raise ValueError("Missing or invalid Mach-O export trie")

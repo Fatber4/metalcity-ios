@@ -85,6 +85,9 @@ struct LauncherView: View {
                             LabeledContent("Preparation", value: preparationStatus)
                             Label("Game launch unavailable", systemImage: "hammer")
                         }
+                    } else if FullTitleDiagnostic.isPackaged() {
+                        LabeledContent("Preparation", value: "Full-title AOT inspection")
+                        Label("Game launch unavailable", systemImage: "hammer")
                     } else {
                         Label("Generic build - game launch unavailable", systemImage: "hammer")
                         Text("This app has no prepared game modules. See the project guide for local IPA repacking with your game executables.")

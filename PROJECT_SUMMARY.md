@@ -69,6 +69,8 @@ The 0.4.9 paired DLL diagnostic passed twice on iPhone 17 with 8/22 primary and 
 
 The iPhone 17 passed all eight synthetic execution-boundary cases and confirmed 54/63 paired bindings, zero invalid bindings and clean teardown. The initialization preflight reports attach order, memory headroom and remaining prerequisites. Real initializer calls still require nine imports and a bounded execution session for the real pair. The Game Library uses measured headroom to choose a cache size for the prepared SSD fixture. [Paired runtime subsystem integration](docs/REAL_TITLE_COMPATIBILITY.md#paired-runtime-subsystem-integration)
 
+Full-title preparation uses the pinned Windows lifter, cached per-unit compilation and one shared RT_MULTI library. The resulting private manifest captures the ordinary import graph and the selected entry point. The iPhone can check signed headers and original PE identities in place on the SSD. AOT preparation and startup readiness are tracked separately. [Full-title preparation guide](docs/FULL_TITLE_AOT.md)
+
 Windows runs eight synthetic lifted execution cases that exercise cooperative loop budgets, invalid dispatch and guest-only termination. The corresponding ARM64 framework awaits signed device execution. [Controlled initialization diagnostic](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
 ## Launcher and diagnostics

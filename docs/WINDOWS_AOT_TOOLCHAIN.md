@@ -1,5 +1,7 @@
 # Windows-to-iOS ARM64 toolchain proof
 
+The [full-title Windows batch guide](FULL_TITLE_AOT.md) covers resumable compilation and local packaging of multiple libraries around one shared runtime.
+
 The controlled title diagnostic uses the same local framework packager and a generic unsigned IPA from the matching device build. The packager checks the unsigned framework digest and requires the ABI 2 entry point marker in the app. [Private Windows packaging and SideStore acceptance](REAL_TITLE_COMPATIBILITY.md#typed-import-verification)
 
 The expanded system provider framework retains the ABI 2 entry point, so an existing ABI 2 generic IPA can run the binding check. Use a generic IPA built from the system imports branch to test the updated app's diagnostics and build version.

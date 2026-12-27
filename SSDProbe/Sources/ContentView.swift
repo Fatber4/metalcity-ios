@@ -49,6 +49,7 @@ struct DiagnosticsView: View {
     @State private var isRunningXboxClock = false
     @State private var xboxClockReport = "Not run yet"
     @State private var pickingGuestSSD = false
+    @State private var pickingFullTitle = false
     @State private var guestSSDTask: Task<[String], Never>?
     @State private var guestSSDReport = "Not run yet"
     @State private var pendingStream: MetalCityStreamConfig?
@@ -298,6 +299,17 @@ struct DiagnosticsView: View {
                         runTitleInspection(checkInitialization: true)
                     }
                     .disabled(isRunningCPUFramework)
+                    Button("Check full-title AOT preparation") {
+                        runFullTitlePreflight()
+                    }
+                    .disabled(isRunningCPUFramework)
+                    if FullTitleDiagnostic.isPackaged() {
+                        Button("Check preparation against SSD executables") {
+                            pickingFullTitle = true
+                            showingFolderPicker = true
+                        }
+                        .disabled(isRunningCPUFramework || showingFolderPicker)
+                    }
                     Button("Run controlled DLL initialization diagnostic") {
                         isRunningAOTMultiModule = true
                         Task {
@@ -458,6 +470,11 @@ struct DiagnosticsView: View {
                     log("Picker returned folder URL: \(folderURL.lastPathComponent)")
                     showingFolderPicker = false
                     selectedName = folderURL.lastPathComponent
+                    if pickingFullTitle {
+                        pickingFullTitle = false
+                        runFullTitlePreflight(folder: folderURL)
+                        return
+                    }
                     if pickingGuestSSD {
                         pickingGuestSSD = false
                         let config = pendingStream
@@ -474,6 +491,7 @@ struct DiagnosticsView: View {
                 onCancel: {
                     log("Picker cancellation callback received")
                     showingFolderPicker = false
+                    pickingFullTitle = false
                     if pickingGuestSSD {
                         pickingGuestSSD = false
                         pendingStream = nil
@@ -503,6 +521,18 @@ struct DiagnosticsView: View {
             }.value
             aotMultiModuleReport = report.joined(separator: "\n")
             for line in report { log("Title inspection \(line)") }
+            isRunningAOTMultiModule = false
+        }
+    }
+
+    private func runFullTitlePreflight(folder: URL? = nil) {
+        isRunningAOTMultiModule = true
+        Task {
+            let report = await Task.detached(priority: .userInitiated) {
+                FullTitleDiagnostic.run(folder: folder)
+            }.value
+            aotMultiModuleReport = report.joined(separator: "\n")
+            for line in report { log("Full-title AOT: \(line)") }
             isRunningAOTMultiModule = false
         }
     }

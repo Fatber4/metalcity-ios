@@ -1,5 +1,7 @@
 # Controlled DLL initialization diagnostic
 
+For the full-title milestone, the same paired and boundary frameworks can be included alongside the [full-title preparation preflight](FULL_TITLE_AOT.md) in one private IPA.
+
 ## Status
 
 **DEVICE VERIFIED** — The iPhone 17 log for build 0.4.16 (93) reports 8/8 synthetic ARM64 cases, 256 checks in each loop, clean teardown and 5.96 GB sampled headroom. It reconfirms 54/63 bindings, with 21/22 for the FidelityFX loader, 33/41 for VCRuntime and 2/2 cross-module bindings. Both real initializers were blocked.

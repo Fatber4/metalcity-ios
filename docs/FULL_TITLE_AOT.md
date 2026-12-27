@@ -1,0 +1,72 @@
+# Full-title AOT preparation
+
+The Windows batch builder reads authorized local PE files and produces an inspection package for MetalCity iOS 0.4.18 or later. It discovers modules recursively, starts with the paired DLLs and CRT dependencies, and attempts the selected executable after the DLLs. Each library links against the same pinned `librt.dylib`. The app can validate the installed ARM64 headers and compare the original PEs against their recorded hashes directly on the external SSD.
+
+## What the status means
+
+| Report | Evidence |
+|---|---|
+| Discovered | The PE inventory identified a local x86-64 module. |
+| Lifted | The pinned lifter generated C and reported its function and stub counts. |
+| Compiled | Clang produced all expected ARM64 objects. |
+| Linked | The native linker resolved dependencies and the Mach-O parser checked platform, exports, install name and the shared runtime dependency. |
+| Packaged | The unsigned IPA contains the linked, stub-free module and passed CRC and digest checks. |
+| Ready for inspection | The app checked the installed iPhoneOS ARM64 headers. The optional SSD check compares original PE identities. |
+| Runtime and startup readiness | Real registration, runtime bindings, DLL attach and entry-point execution remain pending for the full set. |
+
+The private report counts import slots and unique DLL-symbol pairs separately. A local named or ordinal export and its forwarder chain are static candidates. An existing bounded provider or an upstream symbol match is recorded separately from an actual binding. The ordinary-import graph derives a tentative dependency-first attach order and reports cycles, TLS, delay imports, exception metadata and reachable PE image bytes. The image total is a lower bound. It excludes stacks, runtime structures, code residency, GPU resources and asset caches. The device report compares that lower bound and the launcher reserve to measured process headroom.
+
+## Reused upstream components
+
+The pinned BareMetalVI-iOS main revision is `e704259a1e9da89fb20d0daf8e182c8268bab8b3`. The public builder branch at `8fae463987308694404b700b709eaab1ffd088b1` has identical trees or files for the inspected lifter, iOS packager, loader, HLE, platform, runtime and boot paths. The original BareMetalVI repository remains a reference. There is no demonstrated gain from changing the current pin. [Pinned iOS fork](https://github.com/Zapre/BareMetalVI-iOS/tree/e704259a1e9da89fb20d0daf8e182c8268bab8b3) · [Builder branch](https://github.com/Zapre/BareMetalVI-iOS/tree/8fae463987308694404b700b709eaab1ffd088b1) · [Original BareMetalVI](https://github.com/BareMetalVI/BareMetalVI)
+
+| Upstream source | Integration |
+|---|---|
+| `tools/lift-win/lift_win.py`, `rebuild.py`, `check/lift_check.rs` | Reuse the `lift-split` compiler, generated `rt_unit` records, SDK-free sysroot, system link interfaces and shared-library build layout. MetalCity uses per-input hashes and atomic per-unit build receipts so it can resume and isolate failures. It lifts the original input with the optional title patches disabled. |
+| `crates/baremetal-recomp/src/rt_host.c`, `baremetal-rt/src/lib.rs::attach_unit` | Use the complete `RT_MULTI` host once. Each module has its own `rt_unit` and an explicit `@rpath/librt.dylib` dependency. The future host can pass the private manifest's actual library locations to `attach_unit`. |
+| `baremetal-loader/src/native/{image,dll,run}.rs`, `baremetal-platform` | Reuse candidates for rebasing and mapping, recursive DLL mapping and attach, stacks and synchronization. MetalCity still needs a session boundary that owns these resources and can release them after a guest stop. |
+| `baremetal-hle/src/{launch,runtime,registry}.rs`, `apps/baremetal-ios/src/{boot,lift}.rs` | Upstream composes mapping, import fallback, title mounts, configuration and a guest thread. Its launch path permits stubbed imports and assumes its own application data layout. MetalCity's inspected HLE providers remain gated while a compatible session layer is developed. |
+| `tools/ios/package`, `docs/ios.md` | The fork reports 18 libraries at 561 MiB for one tuned build. That result uses its lift configuration. MetalCity keeps the generic IPA independent and adds checked native code locally before signing. |
+
+The pinned source and generated runtime are GPL-3.0-or-later. Preserve upstream copyright and source information. Keep original PEs, generated title code and libraries, build reports and private IPAs local. CI runs the batch only against project-owned synthetic PE fixtures.
+
+## Build on Windows
+
+Open an x64 Visual Studio Developer PowerShell with a Windows SDK and use LLVM 21.1.8 and Rust 1.98.1. Supply the actual authorized title directory and the relative path of its main EXE.
+
+```powershell
+$env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
+$env:METALCITY_AOT_UPSTREAM = (Resolve-Path .\.external\research\BareMetalVI-iOS).Path
+$title = 'E:\YourAuthorizedTitleFolder'
+$work = '.\build\title-full\local'
+python .\tools\windows\title_batch.py build $title $work --entry 'game_scarlett_master.exe' --jobs 4 --optimization z
+```
+
+`--optimization z` asks Clang to optimize for size. The unoptimized inspection pass exceeded the 1 GiB per-library packaging limit before completing the main module. Build configurations use separate native-code caches. Lower `--jobs` if concurrent clang processes strain RAM. For lift coverage alone, use `--lift-only` with a separate output directory so its report remains separate from the linked build. Use the same tool versions and build command after an interruption. Every completed object is checked against its source and header hashes and its own output digest before reuse. A failed module yields a nonzero exit after the remaining eligible modules have been attempted. Review `batch-report.json`, the inventory directory and the per-module logs under the same output root.
+
+## Package and run a single device preflight
+
+After publication, run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs. Download **windows-ios-toolchain** and confirm the build metadata matches the source commit. Extract `MetalCity-generic-unsigned.ipa` to `build/generic-full-title-0.4.18`.
+
+```powershell
+$generic = '.\build\generic-full-title-0.4.18\MetalCity-generic-unsigned.ipa'
+$work = '.\build\title-full\local'
+$ipa = '.\build\title-full\MetalCity-full-title-preflight-unsigned.ipa'
+python .\tools\windows\title_batch.py package $generic $work $ipa
+if ($LASTEXITCODE -ne 0) { throw 'Private full-title packaging failed' }
+python -m zipfile -t $ipa
+if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
+```
+
+For a combined run with the existing paired and synthetic boundary diagnostics, first produce the local paired IPA using the [controlled initialization procedure](CONTROLLED_DLL_INITIALIZATION.md) with the same generic app and the run's **title-boundary-windows-evidence** artifact. Use that unsigned paired IPA as the `$generic` input above. All real runtime bundles and the final IPA stay private.
+
+1. Sign the app and nested native code, then install the combined IPA. Record the device, iOS version, app build, signing and launch method. Flat dylib handling through the selected signer is part of this test.
+2. Connect the SSD. Open **Diagnostics → CPU and System APIs → Check preparation against SSD executables** and select the title root. This checks packaged headers and reads original PE files in bounded chunks. No assets are copied. For an app-only package check, tap **Check full-title AOT preparation** instead.
+3. Expect the module and entry status, import counts, tentative attach order, original PE match count and sampled memory. Runtime execution should remain pending. Run the existing controlled initialization diagnostic if the combined IPA includes its two frameworks.
+4. Return the complete preflight log, app build, signing method, headroom and the name of any mismatched or missing module. Keep title-specific report files and the IPA local.
+
+## Remaining runtime integration
+
+The paired diagnostic remains at 54/63 bound. Synthetic guest termination works inside its own supervisor. The full runtime still needs a single owned guest session with a bounded stack, recoverable runtime traps, complete terminations and cleanup, checked secure CRT formatting, and AMD64 exception dispatch and continuation. Both real initializers and the main entry point remain gated.
+
+For graphics, the fork's `baremetal-hle/src/modules/d3d12x.rs` is the HLE boundary. `baremetal-metal/src/residency.rs` provides a reference for Metal residency and command retirement. Integrate GPU addresses, descriptors and resource lifetime behind that boundary while preserving MetalCity's device shader converter and internal cache. The fork's `modules/gpk/packed.rs` reads its pack format. MetalCity's existing security-scoped SSD streaming path should supply file reads through a storage adapter before integrating an asset backend with that runtime.

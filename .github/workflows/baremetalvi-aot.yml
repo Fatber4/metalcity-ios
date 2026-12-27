@@ -98,6 +98,8 @@ jobs:
           .\tools\windows\build-aot-fixture.ps1 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
           python -m unittest discover -s tools/windows -p test_title_aot.py -v 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/windows -p test_title_batch.py -v 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/windows/upstream_runtime.py build build/windows-upstream-runtime 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/windows/title_boundary.py build build/windows-title-boundary 2>&1 | Tee-Object -FilePath aot-windows-ci.log -Append
