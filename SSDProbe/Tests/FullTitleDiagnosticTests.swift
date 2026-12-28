@@ -39,7 +39,8 @@ final class FullTitleDiagnosticTests: XCTestCase {
         try header(platform: 2, name: "libgame.exe.dylib", linksRuntime: true).write(to: module)
         let lines = FullTitleDiagnostic.run(bundle: bundle)
         XCTAssertEqual(lines.filter { $0.contains("ARM64 header PASS") }.count, 2)
-        XCTAssertTrue(lines.contains { $0.contains("entry-point execution pending") })
+        XCTAssertTrue(lines.contains("Main executable entry is gated in the preparation diagnostic."),
+                      lines.joined(separator: "\n"))
     }
 
     private func header(platform: UInt32, name: String, linksRuntime: Bool) -> Data {
