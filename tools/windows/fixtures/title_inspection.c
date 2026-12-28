@@ -200,11 +200,15 @@ static int title_resume_point(u64 owner, u64 target) {
 }
 
 #ifdef TITLE_CHECKED_RUNTIME
+#include "title_tls_session.h"
+static _Thread_local TitleTlsThread *title_session_tls;
 #include "title_seh.h"
 #endif
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
 #ifdef TITLE_CHECKED_RUNTIME
+    if (title_session_tls && title_session_teb && title_session_teb == tl_gs &&
+        title_tls_access(title_session_tls, ptr, width, required, forbidden)) return 1;
     if (title_session_teb && title_session_teb == tl_gs &&
         !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
         title_seh_storage(ptr, width)) return 1;
@@ -585,6 +589,10 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
     int memory = title_check_memory_fixture(&guest);
     if (memory) {
         status = 30 + memory;
+        goto cleanup;
+    }
+    if (!title_check_tls_fixture(&guest)) {
+        status = 40;
         goto cleanup;
     }
 #if TITLE_HAS_DEPENDENCY && TITLE_ATTACH_ELIGIBLE

@@ -32,6 +32,7 @@ class PE:
         self.image_size = self.unpack("<I", opt + 56)[0]
         self.entry = self.unpack("<I", opt + 16)[0]
         self.headers = self.unpack("<I", opt + 60)[0]
+        self.stack_reserve, self.stack_commit = self.unpack("<QQ", opt + 72)
         n = self.unpack("<I", opt + 108)[0]
         if n > 16 or 112 + n * 8 > opt_size:
             raise ValueError("Invalid directory count")
@@ -82,6 +83,95 @@ class PE:
 
     def directory(self, index):
         return self.dirs[index] if index < len(self.dirs) else (0, 0)
+
+    def contains_section(self, rva, size, required, forbidden=0):
+        return any(
+            section["rva"] <= rva and rva + size <= min(
+                self.image_size, section["rva"] + max(section["rawSize"], section["virtualSize"]))
+            and section["flags"] & required == required and not section["flags"] & forbidden
+            for section in self.sections
+        )
+
+    def tls_plan(self):
+        directory, size = self.directory(9)
+        if not directory and not size:
+            return None
+        if not directory or size < 40 or not self.contains_section(directory, 40, 0x40000000):
+            raise ValueError("Invalid PE32+ TLS directory")
+        start, end, index, callbacks, zero, characteristics = self.at("<QQQQII", directory)
+        if bool(start) != bool(end) or start > end:
+            raise ValueError("Invalid static TLS template bounds")
+        template_rva = start - self.base if start else 0
+        template_bytes = end - start
+        index_rva = index - self.base
+        if index_rva % 4 or not self.contains_section(index_rva, 4, 0x80000000, 0x20000000):
+            raise ValueError("TLS index is outside writable guest data")
+        if start and not self.contains_section(template_rva, max(template_bytes, 1), 0x40000000):
+            raise ValueError("Static TLS template is outside readable guest data")
+        encoded_alignment = (characteristics >> 20) & 15
+        if encoded_alignment == 15 or characteristics & ~(15 << 20):
+            raise ValueError("Unsupported TLS alignment or characteristics")
+        callback_rvas = []
+        if callbacks:
+            callback_rva = callbacks - self.base
+            if callback_rva % 8:
+                raise ValueError("Unaligned TLS callback array")
+            for _ in range(256):
+                if not self.contains_section(callback_rva, 8, 0x40000000, 0x20000000):
+                    raise ValueError("TLS callback slot is outside readable guest data")
+                pointer, = self.at("<Q", callback_rva)
+                if not pointer:
+                    break
+                target = pointer - self.base
+                if not self.contains_section(target, 1, 0x20000000, 0x80000000):
+                    raise ValueError("TLS callback target is outside executable guest code")
+                callback_rvas.append(target)
+                callback_rva += 8
+            else:
+                raise ValueError("Unterminated TLS callback array")
+        return dict(templateRVA=template_rva, templateBytes=template_bytes, zeroFillBytes=zero,
+                    indexRVA=index_rva, alignment=(1 << (encoded_alignment - 1)) if encoded_alignment else 16,
+                    callbackRVAs=callback_rvas)
+
+    def delay_imports(self):
+        directory, size = self.directory(13)
+        if not directory and not size:
+            return []
+        if not directory or not 32 <= size <= self.image_size - directory:
+            raise ValueError("Invalid delay import directory")
+        imports = []
+        for i in range(min(size // 32, 4096)):
+            descriptor = self.at("<8I", directory + i * 32)
+            if not any(descriptor):
+                return imports
+            flags, name, _, iat, names, _, _, _ = descriptor
+            if flags != 1 or not name or not iat or not names:
+                raise ValueError("Unsupported delay import VA or incomplete descriptor")
+            module = self.string(name)
+            for j in range(MAX_ITEMS):
+                value, = self.at("<Q", names + 8 * j)
+                if not value:
+                    break
+                if value >> 63 and value & 0x7fff_ffff_ffff_0000:
+                    raise ValueError("Invalid delay ordinal import encoding")
+                slot = iat + 8 * j
+                self.offset(slot, 8)
+                symbol = "#" + str(value & 65535) if value >> 63 else self.string(value + 2)
+                imports.append(dict(module=module, function=symbol, iatRVA=slot))
+                if len(imports) > MAX_ITEMS:
+                    raise ValueError("Delay import limit exceeded")
+            else:
+                raise ValueError("Unterminated delay import thunk")
+        raise ValueError("Unterminated delay import directory")
+
+    def startup_metadata(self):
+        result = dict(stackReserve=self.stack_reserve, stackCommit=self.stack_commit)
+        for name, read in (("tlsPlan", self.tls_plan), ("delayImports", self.delay_imports)):
+            try:
+                result[name] = read()
+            except ValueError as error:
+                result[name + "Error"] = str(error)
+        return result
 
     def inventory(self):
         imports, exports, relocations = [], [], collections.Counter()
@@ -238,10 +328,11 @@ def dependency_report(modules, entry_module=None):
     }
 
 
-def inspect_module(path, identity):
+def inspect_module(path, identity, *, startup_details=False):
     canonical_module(PureWindowsPath(identity).name)
     with path.open("rb") as stream:
-        return dict(PE(stream, path.stat().st_size).inventory(), path=identity)
+        pe = PE(stream, path.stat().st_size)
+        return dict(pe.inventory(), path=identity, **(pe.startup_metadata() if startup_details else {}))
 
 
 def digest(path):

@@ -87,6 +87,35 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### 0.4.24 Windows startup audit
+
+The local auditor rechecked the original PE hashes and all 18 cached ARM64 libraries. The ordinary import graph reaches eight modules with 1,186 slots, 792 unique import pairs and no cycles. The graph tracks strongly connected groups and local forwarder chains. Delay imports are inspected separately, and runtime loading has yet to be observed.
+
+| Module in dependency order | Ordinary slots | Slots without a bounded provider or local export candidate | Lifecycle evidence |
+| --- | ---: | ---: | --- |
+| VCRuntime140 | 41 | 0 | iPhone attach and detach verified with FidelityFX. Windows also verified the CRT pair |
+| Bink2Scarlett | 60 | 29 | Blocked by XMem and file providers |
+| VCRuntime140_1 | 34 | 0 | Windows attach and detach verified with VCRuntime140 |
+| MSVCP140 | 187 | 130 | Blocked by CRT and API-set providers such as realloc |
+| XboxBvhBuilder | 57 | 16 | Static TLS template validated. Graphics and XMem providers pending |
+| FidelityFX loader | 22 | 0 | iPhone and Windows attach and detach verified with VCRuntime140 |
+| libHttpClient.GDK | 198 | 122 | Static TLS template validated. CRT file and other providers pending |
+| Main executable | 587 | 339 | Static TLS template and two callback addresses validated. Entry unattempted |
+
+The other ten cached modules are outside ordinary startup reachability. Their runtime loading and initialization remain unverified. The private audit retains each import row, including its module and ordinal or name, forwarder resolution and the candidate classification. Across the reachable graph there are 235 bounded-provider candidates, 315 local export candidates, 456 unverified API-set slots, 174 unresolved slots, and 6 upstream-symbol candidates. The whole-graph live binding count is zero. The observed 75/75 and 63/63 bindings belong to separate paired sessions.
+
+The reuse audit adapted the per-thread TLS layout from `baremetal-loader/src/native/teb.rs` and the dependency-first lifecycle and reverse rollback from `native/run.rs`. MetalCity keeps the TLS vector and blocks in its checked region registry. Two synthetic contexts exercised process and thread notifications, isolation, and rollback on Windows. The real TLS index locations and callback targets are recorded in the private audit. Live title TLS index writes, main-process state, thread creation and real TLS callback dispatch are still pending. The main PE requests a 1 MiB stack reserve and 4 KiB initial commit.
+
+The checked lift audit transformed 289/289 units for the eight reachable modules, including all 280 executable units. Windows cross-compiled nine guarded objects for the seven DLLs and checked their memory and budget symbols. Those objects are private build evidence. Full-title libraries in the inspection IPA come from the cached batch and require a shared checked runtime before execution. The paired diagnostics continue to use their own checked ARM64 framework.
+
+Static main imports identify `D3D12ConfigureVirtualMemoryX`, `D3D12SerializeVersionedRootSignature`, and `D3D12XboxCreateDevice` from `d3d12_xs.dll`. The upstream `modules/d3d12x.rs` device entry delegates to the GPU backend and registers the XMem allocator and page mapper. The graphics core PE is outside the static main dependency closure. Live graphics setup needs a checked resource allocator, descriptor and queue lifetimes, and a bridge to MetalCity's existing shader converter and cache. Keep these imports unresolved until those services are connected.
+
+The executable also imports `CreateFileW`, `ReadFile`, and `SetFilePointerEx`. SSD identity reads stay bounded and security scoped. Live startup file calls need a Win64 path and handle adapter over the existing SSD service. Dynamic loading requires the module lifecycle from upstream `launch.rs::load_late` to be tied to the checked registry and thread state.
+
+### Combined 0.4.24 diagnostic
+
+Use the [private packaging and iPhone instructions](CONTROLLED_DLL_INITIALIZATION.md#combined-startup-diagnostic-0424). The combined log reports the SSD identities, dependency and import candidates, guarded objects, static TLS plans, and the live CRT pair as separate stages. Full-title registration and executable entry stay gated.
+
 The iPhone 17 verified 63/63 pair bindings on 0.4.22. Windows verified the 0.4.23 pair's guarded attach and detach. The 18 cached title modules still require their own checked execution path. Full-title preflight groups imports for dynamic library resolution, thread and work creation, and graphics API entry points across the 18 prepared modules. The retained batch data supplies individual unresolved imports. Live title-wide binding, guest memory guards, TLS, and execution of the title-specific handlers and entry points still gate startup.
 
 The refreshed Windows archive matched all 18 original PE identities. Its reachable graph contains eight modules and 1,186 ordinary IAT slots. The static inventory identifies 235 bounded provider candidates, 315 local export candidates, 6 upstream symbol candidates requiring integration, 456 unverified API-set slots and 174 other unresolved slots. Across all 18 modules, it identifies 28 dynamic library resolution slots, 9 thread or work creation slots and 5 graphics API entry slots. The full-title preflight has performed no live IAT writes. Windows verified packaging with the existing 0.4.21 app shell. The combined controlled attach report requires the 0.4.23 app.

@@ -71,6 +71,8 @@ The iPhone 17 passed all eight synthetic execution-boundary cases and confirmed 
 
 Full-title preparation uses the pinned Windows lifter, cached per-unit compilation and one shared RT_MULTI library. The 0.4.18 device preflight passed header checks for 16 modules and the shared runtime. Windows subsequently linked all 18 inventoried modules and verified the complete inspection archive against its binary digests. The private manifest captures the selected entry point, static dependencies, relocation counts, TLS and exception metadata. Runtime registration and startup remain pending. [Full-title preparation guide](docs/FULL_TITLE_AOT.md)
 
+On iPhone 17, 0.4.23 (100) bound 63/63 imports and ran real VCRuntime and FidelityFX attach and detach with zero live resources after cleanup. The 0.4.24 Windows run checked 75/75 imports and attached and detached VCRuntime140_1 in a separate pair with VCRuntime. The full-title audit validated three static TLS plans and identified two callbacks on the main executable. The combined device diagnostic runs the SSD identity preflight and the selected paired lifecycle in one pass. [Controlled initialization guide](docs/CONTROLLED_DLL_INITIALIZATION.md)
+
 Windows runs eight synthetic lifted execution cases that exercise cooperative loop budgets, invalid dispatch and guest-only termination. The corresponding ARM64 framework awaits signed device execution. [Controlled initialization diagnostic](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
 ## Launcher and diagnostics

@@ -803,11 +803,13 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                                   [0] * len(seh_bindings), seh_meta["path"], seh_meta, seh_resume)
         seh_entry = next(row["rva"] for row in seh_meta["exports"] if "seh_guest" in row["names"])
         memory_entry = next(row["rva"] for row in seh_meta["exports"] if "memory_guest" in row["names"])
+        tls_entry = next(row["rva"] for row in seh_meta["exports"] if "tls_probe" in row["names"])
+        tls_callback = next(row["rva"] for row in seh_meta["exports"] if "tls_fixture_callback" in row["names"])
         instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
         manifest["liftedMemoryInstrumentation"] = instrument_units(instrumented)
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
         attach_eligible = bool(
-            dependency and pe_path.name.lower() == "amd_fidelityfx_loader_xbox.dll"
+            dependency and pe_path.name.lower() in {"amd_fidelityfx_loader_xbox.dll", "vcruntime140_1.dll"}
             and dep_pe.name.lower() == "vcruntime140.dll"
             and init_plan["order"] == ["dependency", "primary"]
             and all(module["entryPointLifted"] and not module["tls"] and not module["delayImportsPresent"]
@@ -817,10 +819,12 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         )
         if attach_eligible:
             manifest["controlledAttachVersion"] = 1
+            manifest["attachModuleNames"] = {"primary": pe_path.name, "dependency": dep_pe.name}
         manifest["importsSupported"] = supported
         manifest["runtimeAdapterChecks"] = 1
         manifest["exceptionDispatchChecks"] = 1
         manifest["memoryRollbackChecks"] = 9
+        manifest["staticTLSFixtureVersion"] = 1
         manifest["exceptionFixtureSHA256"] = sha256(seh_data).hexdigest()
         manifest["runtimeAdapterSourcesSHA256"] = {
             name: aot.digest(ios.FIXTURES / name) for name in (
@@ -830,6 +834,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                 "title_boundary_scope.h", "title_win64_varargs.h",
                 "title_seh.h", "title_seh_probe.h", "title_seh_guest.s", "title_boundary_stack.h",
                 "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
+                "title_tls_session.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -889,6 +894,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         header += f"#define TITLE_HAS_DEPENDENCY {int(bool(dependency))}\n" + dependency_header + seh_header
         header += f"#define TITLE_SEH_FIXTURE_ENTRY {seh_entry}u\n"
         header += f"#define TITLE_MEMORY_FIXTURE_ENTRY {memory_entry}u\n"
+        header += f"#define TITLE_TLS_FIXTURE_ENTRY {tls_entry}u\n"
+        header += f"#define TITLE_TLS_FIXTURE_CALLBACK {tls_callback}u\n"
         header += f"#define TITLE_ATTACH_ELIGIBLE {int(attach_eligible)}\n"
         # Upstream emits primary names unprefixed.
         header = "#define primary_rt_unit rt_unit\n" + header
@@ -905,7 +912,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
 
         for name in ("title_boundary_scope.h", "title_win64_varargs.h", "title_checked_runtime.h",
                      "title_checked_runtime_probe.h", "title_seh.h", "title_seh_probe.h", "title_boundary_stack.h",
-                     "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h"):
+                     "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
+                     "title_tls_session.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"

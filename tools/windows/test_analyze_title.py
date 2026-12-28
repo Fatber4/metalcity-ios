@@ -29,6 +29,44 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(resolver.resolve("xbox.dll", "GetTickCount64")["status"], "missing module")
         self.assertEqual(resolver.resolve("a.dll", "#12")["status"], "missing module")
 
+    def test_tls_validates_initialized_data_index_and_callback_code(self):
+        pe = object.__new__(PE)
+        pe.base, pe.image_size, pe.headers = 0x140000000, 0x3000, 0
+        pe.dirs = [(0, 0)] * 9 + [(0x1000, 40)]
+        pe.sections = [
+            {"rva": 0x1000, "rawSize": 512, "rawOffset": 0, "virtualSize": 512, "flags": 0xc0000000},
+            {"rva": 0x2000, "rawSize": 512, "rawOffset": 512, "virtualSize": 512, "flags": 0x60000000},
+        ]
+        data = bytearray(1024)
+        pe.size = len(data)
+        struct.pack_into("<QQQQII", data, 0, pe.base + 0x1030, pe.base + 0x1038, pe.base + 0x1040,
+                         pe.base + 0x1050, 16, 5 << 20)
+        struct.pack_into("<QQ", data, 0x50, pe.base + 0x2008, 0)
+        pe.stream = io.BytesIO(data)
+        self.assertEqual(pe.tls_plan(), dict(templateRVA=0x1030, templateBytes=8, zeroFillBytes=16,
+                                            indexRVA=0x1040, alignment=16, callbackRVAs=[0x2008]))
+        struct.pack_into("<Q", data, 0x50, pe.base + 0x1010)
+        pe.stream = io.BytesIO(data)
+        with self.assertRaisesRegex(ValueError, "callback target"):
+            pe.tls_plan()
+
+    def test_delay_thunks_keep_ordinals_and_slots(self):
+        pe = object.__new__(PE)
+        pe.image_size, pe.headers = 0x2000, 0
+        pe.dirs = [(0, 0)] * 13 + [(0x1000, 64)]
+        pe.sections = [{"rva": 0x1000, "rawSize": 512, "rawOffset": 0}]
+        data = bytearray(512)
+        pe.size = len(data)
+        struct.pack_into("<8I", data, 0, 1, 0x1040, 0, 0x1050, 0x1070, 0, 0, 0)
+        data[0x40:0x49] = b"demo.dll\0"
+        struct.pack_into("<QQQ", data, 0x70, 0x8000000000000032, 0x1090, 0)
+        data[0x92:0x97] = b"Open\0"
+        pe.stream = io.BytesIO(data)
+        self.assertEqual(pe.delay_imports(), [
+            dict(module="demo.dll", function="#50", iatRVA=0x1050),
+            dict(module="demo.dll", function="Open", iatRVA=0x1058),
+        ])
+
 
 class DependencyTests(unittest.TestCase):
     @staticmethod

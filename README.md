@@ -23,7 +23,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Upstream runtime diagnostic | Synthetic RT_MULTI execution verified on iPhone |
 | Controlled title DLL inspection | iPhone 17 verified image registration, relocation, import inspection and function mapping for one locally prepared DLL |
 | Typed title imports | iPhone 17 verified 63/63 bindings and 11/11 synthetic exception cases on 0.4.22 |
-| Controlled real DLL initialization | Windows verified VCRuntime and FidelityFX attach and detach with the 0.4.23 lifted diagnostic. iPhone execution is pending |
+| Controlled real DLL initialization | iPhone 17 verified VCRuntime and FidelityFX attach and detach on 0.4.23. The 0.4.24 Windows diagnostic also initialized VCRuntime140_1 |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |
@@ -46,7 +46,7 @@ Windows recompiles x86-64 code ahead of time and prepares game-specific IPAs loc
 
 The local analyzer traces imports from the entry module and can select a small dependency for bounded AOT. The iPhone 17 verified all 63 imports for the prepared pair. The Windows lifted runtime passed the checked guest memory and rollback fixture and initialized both DLLs in dependency order. A private paired IPA exposes the same attempt from Diagnostics. [Local compatibility guide](docs/REAL_TITLE_COMPATIBILITY.md) · [Controlled initialization test](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
-The Windows batch builder prepares private PE modules against one ARM64 runtime and can resume optimized compilation from validated generated C. The iPhone 17 passed the 0.4.18 package preflight with 16 linked modules. Windows has since linked and packaged all 18 inventoried modules for inspection, including the graphics core and main executable. [Full-title AOT preparation](docs/FULL_TITLE_AOT.md)
+The Windows batch builder prepares private PE modules against one ARM64 runtime and can resume optimized compilation from validated generated C. The full-title audit verified 18 linked libraries, traced eight statically reachable modules, and compiled guarded ARM64 objects for their seven DLLs. The main executable's guarded sources have been audited. Live title-wide binding and linking the shared checked runtime remain prerequisites for entry execution. [Full-title AOT preparation](docs/FULL_TITLE_AOT.md)
 
 Contributions with synthetic fixtures and reproducible tests are welcome. Use lawfully obtained software for local research and keep proprietary game files, keys, SDK materials, game-derived binaries and signing credentials local. [Roadmap](docs/ROADMAP.md) · [Research summary](PROJECT_SUMMARY.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 

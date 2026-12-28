@@ -11,12 +11,19 @@ import zipfile
 import aot_fixture as aot
 import ios_toolchain as ios
 import title_batch as batch
+from title_startup_audit import audit
 
 from test_ios_toolchain import sample_macho
 from analyze_title import inspect_module
 
 
 class BatchTests(unittest.TestCase):
+    def test_dependency_groups_hold_cycles_together_and_precede_dependents(self):
+        edges = {"entry.exe": ["a.dll", "solo.dll"], "a.dll": ["b.dll"], "b.dll": ["a.dll", "c.dll"],
+                 "c.dll": [], "solo.dll": [], "unreachable.dll": []}
+        self.assertEqual(batch.dependency_groups("entry.exe", edges),
+                         [["c.dll"], ["a.dll", "b.dll"], ["solo.dll"], ["entry.exe"]])
+
     def test_graph_keeps_slots_and_unique_pairs_separate(self):
         executable = {"path": "game.exe", "architecture": "x86-64", "entryRVA": "0x1000",
                       "imageSize": 8192, "tls": False, "delayImportsPresent": False,
@@ -147,17 +154,19 @@ for scalar, double in ((0x3f800001, 0xbfe0000000000000), (0x80000000, 0x7ff00000
             with self.assertRaisesRegex(ValueError, "differs from its lift receipt"):
                 batch.recompile_cached(output, "game.exe", upstream, llvm, 2, "z", 60)
             generic, destination = root / "generic.ipa", root / "prepared.ipa"
-            for marker in (b"", batch.MARKER):
+            proof = root / "audit"
+            audit(guest, output, proof)
+            for marker in (b"", batch.MARKER, batch.MARKER + batch.STARTUP_MARKER):
                 with zipfile.ZipFile(generic, "w") as archive:
                     archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
                         "CFBundleIdentifier": "dev.metalcity.ssdprobe", "CFBundleExecutable": "SSDProbe",
                     }))
                     archive.writestr(f"{ios.APP}/SSDProbe", sample_macho(library=False) + marker)
-                if not marker:
+                if batch.STARTUP_MARKER not in marker:
                     with self.assertRaisesRegex(ValueError, "generic IPA"):
-                        batch.package(generic, output, destination)
+                        batch.package(generic, output, destination, proof / "startup-audit.json")
                 else:
-                    batch.package(generic, output, destination)
+                    batch.package(generic, output, destination, proof / "startup-audit.json")
             with zipfile.ZipFile(destination) as archive:
                 self.assertIsNone(archive.testzip())
                 manifest = json.loads(archive.read(f"{ios.APP}/{batch.MANIFEST}"))
@@ -167,6 +176,7 @@ for scalar, double in ((0x3f800001, 0xbfe0000000000000), (0x80000000, 0x7ff00000
                 self.assertEqual({row["path"] for row in manifest["modules"]}, {"game.exe", "control.dll"})
                 self.assertTrue(all(not row["initializationReady"] and not row["executionReady"]
                                     for row in manifest["modules"]))
+                self.assertTrue(all("startupAudit" in row for row in manifest["modules"]))
                 self.assertEqual({row["file"] for row in manifest["binaries"]},
                                  {"libgame.exe.dylib", "libcontrol.dll.dylib", "librt.dylib"})
             with binaries[0].open("ab") as stream:

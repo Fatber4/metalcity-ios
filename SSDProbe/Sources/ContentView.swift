@@ -50,6 +50,7 @@ struct DiagnosticsView: View {
     @State private var xboxClockReport = "Not run yet"
     @State private var pickingGuestSSD = false
     @State private var pickingFullTitle = false
+    @State private var includePairedInitialization = false
     @State private var guestSSDTask: Task<[String], Never>?
     @State private var guestSSDReport = "Not run yet"
     @State private var pendingStream: MetalCityStreamConfig?
@@ -305,6 +306,13 @@ struct DiagnosticsView: View {
                     .disabled(isRunningCPUFramework)
                     if FullTitleDiagnostic.isPackaged() {
                         Button("Check preparation against SSD executables") {
+                            includePairedInitialization = false
+                            pickingFullTitle = true
+                            showingFolderPicker = true
+                        }
+                        .disabled(isRunningCPUFramework || showingFolderPicker)
+                        Button("Run combined startup diagnostic") {
+                            includePairedInitialization = true
                             pickingFullTitle = true
                             showingFolderPicker = true
                         }
@@ -472,7 +480,9 @@ struct DiagnosticsView: View {
                     selectedName = folderURL.lastPathComponent
                     if pickingFullTitle {
                         pickingFullTitle = false
-                        runFullTitlePreflight(folder: folderURL)
+                        let includePair = includePairedInitialization
+                        includePairedInitialization = false
+                        runFullTitlePreflight(folder: folderURL, includePair: includePair)
                         return
                     }
                     if pickingGuestSSD {
@@ -492,6 +502,7 @@ struct DiagnosticsView: View {
                     log("Picker cancellation callback received")
                     showingFolderPicker = false
                     pickingFullTitle = false
+                    includePairedInitialization = false
                     if pickingGuestSSD {
                         pickingGuestSSD = false
                         pendingStream = nil
@@ -525,11 +536,11 @@ struct DiagnosticsView: View {
         }
     }
 
-    private func runFullTitlePreflight(folder: URL? = nil) {
+    private func runFullTitlePreflight(folder: URL? = nil, includePair: Bool = false) {
         isRunningAOTMultiModule = true
         Task {
             let report = await Task.detached(priority: .userInitiated) {
-                FullTitleDiagnostic.run(folder: folder)
+                FullTitleDiagnostic.run(folder: folder, includePair: includePair)
             }.value
             aotMultiModuleReport = report.joined(separator: "\n")
             for line in report { log("Full-title AOT: \(line)") }

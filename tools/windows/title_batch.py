@@ -25,6 +25,7 @@ from title_inspection import binding_for
 
 PRIVATE = aot.ROOT / "build/title-full"
 MARKER = b"MetalCity full title preparation v1"
+STARTUP_MARKER = b"MetalCity combined startup diagnostic v1"
 MANIFEST = "MetalCityFullTitle.json"
 RUNTIME = "librt.dylib"
 MAX_BINARY = 1024 * 1024 * 1024
@@ -163,30 +164,18 @@ def readiness(modules, graph, upstream_names=()):
         edges[path] = sorted({target for slot in slots for target in slot["resolution"]["paths"]
                               if target != path})
 
-    attach_order, active, finished, cycles = [], set(), set(), set()
-
-    def visit(path):
-        if path in active:
-            cycles.add(path)
-        if path in finished or path in active:
-            return
-        active.add(path)
-        for target in edges[path]:
-            visit(target)
-        active.remove(path)
-        finished.add(path)
-        if path != graph["entry"]:
-            attach_order.append(path)
-
-    visit(graph["entry"])
-    reachable = sorted(finished)
+    groups = dependency_groups(graph["entry"], edges)
+    reachable = sorted(path for group in groups for path in group)
+    cycles = [group for group in groups if len(group) > 1]
+    attach_order = [path for group in groups for path in group if path != graph["entry"]]
     unique = {(slot["module"].casefold(), slot["function"])
               for path in reachable for slot in imports[path]}
     counts = Counter(slot["classification"] for path in reachable for slot in imports[path])
     return {
         "entry": graph["entry"], "entryRVA": by_path[graph["entry"]]["entryRVA"],
         "reachableCount": len(reachable), "graphTruncated": graph["truncated"],
-        "attachOrder": attach_order, "cycles": sorted(cycles),
+        "attachOrder": attach_order, "cycles": sorted(path for group in cycles for path in group),
+        "dependencyGroups": groups, "cycleGroups": cycles,
         "guestImageBytes": sum(by_path[path]["imageSize"] for path in reachable),
         "importSlots": sum(len(imports[path]) for path in reachable),
         "uniqueImports": len(unique),
@@ -202,6 +191,34 @@ def readiness(modules, graph, upstream_names=()):
         "exceptionModules": [path for path in reachable if by_path[path]["exceptionDirectoryBytes"]],
         "edges": edges, "imports": imports,
     }
+
+
+def dependency_groups(entry, edges):
+    """Return strongly connected groups in dependency-first order."""
+    numbers, low_links, stack, active, groups = {}, {}, [], set(), []
+
+    def visit(path):
+        numbers[path] = low_links[path] = len(numbers)
+        stack.append(path)
+        active.add(path)
+        for target in edges[path]:
+            if target not in numbers:
+                visit(target)
+                low_links[path] = min(low_links[path], low_links[target])
+            elif target in active:
+                low_links[path] = min(low_links[path], numbers[target])
+        if low_links[path] == numbers[path]:
+            group = []
+            while True:
+                item = stack.pop()
+                active.remove(item)
+                group.append(item)
+                if item == path:
+                    break
+            groups.append(sorted(group))
+
+    visit(entry)
+    return groups
 
 
 def module_startup_plan(row, reachable, slots, dependencies, packaged):
@@ -665,7 +682,7 @@ def build(root, output, entry, upstream, llvm, jobs, optimization, timeout, lift
     return all(not row.get("error") for row in report["modules"])
 
 
-def package(generic, output, destination):
+def package(generic, output, destination, startup_audit=None):
     if destination.exists() or not destination.parent.is_dir():
         raise ValueError("Choose a fresh IPA path inside an existing private directory")
     report = json.loads((output / "batch-report.json").read_text(encoding="utf-8"))
@@ -687,6 +704,14 @@ def package(generic, output, destination):
                      {"entry": previous_plan["entry"], "truncated": previous_plan["graphTruncated"]},
                      upstream_names)
     reachable = set(plan["attachOrder"]) | {plan["entry"]}
+    audit_modules = {}
+    if startup_audit is not None:
+        audit = json.loads(startup_audit.read_text(encoding="utf-8"))
+        audit_modules = audit["modules"]
+        if (audit["schemaVersion"] != 1 or audit["upstreamRevision"] != aot.REVISION or
+                audit["entry"] != plan["entry"] or audit["dependencyGroups"] != plan["dependencyGroups"] or
+                set(audit_modules) != {row["path"] for row in report["modules"]}):
+            raise ValueError("Startup audit differs from the private batch")
     inputs = []
 
     def add(info, binary_path, *, is_runtime=False):
@@ -723,6 +748,23 @@ def package(generic, output, destination):
                          pe, row["path"] in reachable, plan["imports"][row["path"]],
                          plan["edges"][row["path"]], packaged),
                      "initializationReady": False, "executionReady": False})
+        if startup_audit is not None:
+            audited = audit_modules[row["path"]]
+            if audited["inputSHA256"] != pe["sha256"] or audited["linked"] != packaged:
+                raise ValueError("Startup audit module identity differs from the batch")
+            guards = audited.get("guardedSources")
+            rows[-1]["startupAudit"] = {
+                "tlsPlan": audited.get("tlsPlan"),
+                "tlsError": audited.get("tlsPlanError"),
+                "delaySlots": len(audited["delayImports"]),
+                "delayError": audited.get("delayImportsError"),
+                "stackReserve": audited["stackReserve"], "stackCommit": audited["stackCommit"],
+                "guardedUnits": None if guards is None else {
+                    "total": guards.get("totalUnits", 0), "transformed": guards.get("transformedUnits", 0),
+                    "compiled": guards.get("compiledObjects", 0), "issues": len(guards["errors"]),
+                },
+                "services": audited["services"],
+            }
     if len(inputs) < 2:
         raise ValueError("No complete lifted module is available for inspection")
     manifest = {
@@ -749,6 +791,8 @@ def package(generic, output, destination):
             executable = ios.validate_app(original, entries)
             if MARKER not in executable:
                 raise ValueError("Use the generic IPA with the full-title preparation diagnostic")
+            if startup_audit is not None and STARTUP_MARKER not in executable:
+                raise ValueError("Use the generic IPA with the combined startup diagnostic")
             occupied = {name.casefold() for name in entries}
             if occupied.intersection(names):
                 raise ValueError("This IPA already contains a batch manifest or conflicting library")
@@ -809,12 +853,14 @@ def main():
     package_parser = commands.add_parser("package")
     for arg in ("generic", "output", "destination"):
         package_parser.add_argument(arg, type=Path)
+    package_parser.add_argument("--startup-audit", type=Path)
     args = parser.parse_args()
     try:
         output = private(args.output)
         if args.command == "package":
             with workspace_lock(output):
-                package(args.generic.resolve(), output, private(args.destination))
+                package(args.generic.resolve(), output, private(args.destination),
+                        private(args.startup_audit) if args.startup_audit else None)
         else:
             if not 1 <= args.jobs <= 16 or args.tool_timeout < 1:
                 raise ValueError("Use 1–16 compiler jobs and a positive tool timeout")

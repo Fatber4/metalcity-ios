@@ -264,6 +264,28 @@ memory_clean:
         retq
         .seh_endproc
 
+        .globl tls_probe
+tls_probe:
+        movq    %gs:0x58, %rax
+        movq    (%rax), %rax
+        movl    (%rax), %edx
+        addl    4(%rax), %edx
+        movl    %ecx, 4(%rax)
+        movl    %edx, %eax
+        retq
+
+        .globl tls_fixture_callback
+tls_fixture_callback:
+        cmpw    $0x5a4d, (%rcx)
+        jne     tls_callback_return
+        testq   %r8, %r8
+        jne     tls_callback_return
+        movq    %gs:0x58, %rax
+        movq    (%rax), %rax
+        movl    %edx, 4(%rax)
+tls_callback_return:
+        retq
+
         .data
 seh_mode:       .long 0
 seh_cleanups:   .long 0

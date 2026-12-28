@@ -42,6 +42,8 @@ enum TitleInspectionDiagnostic {
         let runtimeAdapterChecks: UInt32?
         let exceptionDispatchChecks: UInt32?
         let memoryRollbackChecks, controlledAttachVersion: UInt32?
+        let staticTLSFixtureVersion: UInt32?
+        let attachModuleNames: [String: String]?
     }
 
     private struct InitializationPlan: Decodable {
@@ -115,6 +117,7 @@ enum TitleInspectionDiagnostic {
                           value.runtimeAdapterChecks.map({ $0 == 1 && value.abiVersion == 2 }) ?? true,
                           value.exceptionDispatchChecks.map({ $0 == 1 && value.runtimeAdapterChecks == 1 }) ?? true,
                           value.memoryRollbackChecks.map({ $0 == 9 && value.exceptionDispatchChecks == 1 }) ?? true,
+                          value.staticTLSFixtureVersion.map({ $0 == 1 && value.memoryRollbackChecks == 9 }) ?? true,
                           value.controlledAttachVersion.map({ $0 == 1 && value.memoryRollbackChecks == 9 &&
                               value.pairDetailsVersion == 2 && value.initializationPlan?.order == ["dependency", "primary"]
                           }) ?? true,
@@ -197,13 +200,17 @@ enum TitleInspectionDiagnostic {
                     }
                 }
                 if manifest.memoryRollbackChecks == 9 {
-                    if status == 0 {
+                    if status == 0 || status == 40 {
                         log.append("Checked lifted memory and CRT rollback PASS, 9/9")
                     } else if (31...39).contains(status) {
                         log.append("Checked lifted memory and CRT rollback FAIL, case \(status - 30)/9")
                     } else {
                         log.append("Checked lifted memory and CRT rollback NOT RUN")
                     }
+                }
+                if manifest.staticTLSFixtureVersion == 1 {
+                    let result = status == 0 ? "PASS" : (status == 40 ? "FAIL" : "NOT RUN")
+                    log.append("Synthetic static TLS setup, notifications, thread isolation and rollback \(result)")
                 }
                 log.append("Primary DLL")
                 if manifest.pairDetailsVersion == 2 {
@@ -265,7 +272,7 @@ enum TitleInspectionDiagnostic {
                         if !cleanupOK || invalid != 0 { log.append("Binding or cleanup verification failed") }
                         if unresolved != 0 { log.append("Unresolved imports block attach: \(unresolved)") }
                         if attempt {
-                            appendAttach(attach, to: &log)
+                            appendAttach(attach, names: manifest.attachModuleNames, to: &log)
                         } else {
                             log.append("Both real DLL initializers NOT RUN")
                             if !allowAttach { log.append("Synthetic execution boundary must pass before attach") }
@@ -281,14 +288,17 @@ enum TitleInspectionDiagnostic {
         }
     }
 
-    private static func appendAttach(_ report: MetalCityTitleAttachReport, to log: inout [String]) {
+    private static func appendAttach(_ report: MetalCityTitleAttachReport, names: [String: String]?,
+                                     to log: inout [String]) {
         log.append("MetalCity controlled real attach v1")
         if report.benchmarkReads != 0 {
             log.append("Registered header read benchmark, \(report.benchmarkReads) reads, reference \(report.benchmarkRawNs) ns, checked \(report.benchmarkCheckedNs) ns")
         }
         if report.eligibility == 0 { log.append("Native prerequisites blocked real DLL attach") }
-        let stages = [("VCRuntime attach", report.dependencyAttach), ("FidelityFX attach", report.primaryAttach),
-                      ("FidelityFX detach", report.primaryDetach), ("VCRuntime detach", report.dependencyDetach)]
+        let dependency = names?["dependency"] ?? "VCRuntime"
+        let primary = names?["primary"] ?? "FidelityFX"
+        let stages = [("\(dependency) attach", report.dependencyAttach), ("\(primary) attach", report.primaryAttach),
+                      ("\(primary) detach", report.primaryDetach), ("\(dependency) detach", report.dependencyDetach)]
         for (name, stage) in stages {
             guard stage.outcome != 0 else {
                 log.append("\(name) NOT RUN")

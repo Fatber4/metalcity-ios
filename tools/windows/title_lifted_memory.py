@@ -14,10 +14,15 @@ GUEST_OPERAND = re.compile(r"(?:\(u8\*\)r[67]|p)")
 
 
 def instrument_unit(path, unit):
-    source = path.read_text(encoding="utf-8")
+    guarded, counts = instrument_source(path.read_text(encoding="utf-8"), unit, path.name)
+    path.write_text(guarded, encoding="utf-8")
+    return counts
+
+
+def instrument_source(source, unit, name):
     marker = '#include "rt.h"'
     if source.count(marker) != 1:
-        raise ValueError(f"{path.name}: unexpected pinned lift header")
+        raise ValueError(f"{name}: unexpected pinned lift header")
     counts = Counter()
     helpers = {}
 
@@ -50,10 +55,10 @@ def instrument_unit(path, unit):
     # their original names to preserve the pinned atomic fence macros.
     source = COPY.sub(copy, source)
     source, counts["cacheLineZero"] = ZERO.subn("TITLE_ZERO_CACHE_LINE(r0 & ~63ull)", source)
-    for line in source.splitlines():
-        remaining = RAW_BULK.findall(ATOMIC.sub("", line))
-        if any(call != "__atomic_thread_fence(" for call in remaining):
-            raise ValueError(f"{path.name}: unclassified raw lifted memory operation")
+    remaining = RAW_BULK.finditer(ATOMIC.sub("", source))
+    for call in remaining:
+        if call[0] != "__atomic_thread_fence(":
+            raise ValueError(f"{name}: unclassified raw lifted memory operation {call[0]}")
     source = ATOMIC.sub(atomic, source)
     wrappers = [
         f"#define TITLE_LIFTED_UNIT {unit}", '#include "title_lifted_memory.h"',
@@ -66,8 +71,7 @@ def instrument_unit(path, unit):
         wrappers.append(
             f"#define title_checked_{name}(p{args}) {name}(TITLE_POINTER(p, {width}, {access}, {align}){args})"
         )
-    path.write_text(source.replace(marker, marker + "\n" + "\n".join(wrappers)), encoding="utf-8")
-    return counts
+    return source.replace(marker, marker + "\n" + "\n".join(wrappers)), counts
 
 
 def instrument_units(paths):

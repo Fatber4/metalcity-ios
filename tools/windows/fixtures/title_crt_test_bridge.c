@@ -126,6 +126,22 @@ static enum TitleAttachResult call_initializer(void *raw, unsigned module, enum 
         ? TITLE_ACCEPTED : TITLE_REJECTED;
 }
 
+typedef struct {
+    unsigned trace;
+    int busy, stop;
+} TitleMultiAttachFixture;
+
+static enum TitleAttachResult call_multimodule_initializer(void *raw, unsigned module,
+                                                            enum TitleAttachReason reason) {
+    TitleMultiAttachFixture *test = raw;
+    if (!test->busy) return TITLE_STOPPED;
+    if (module == 1) return TITLE_ACCEPTED; /* An image without a PE entry. */
+    test->trace = test->trace * 10 + module + 1 + 4 * reason;
+    if (module == 3 && reason == TITLE_PROCESS_ATTACH) return TITLE_REJECTED;
+    if (test->stop && reason == TITLE_PROCESS_DETACH) return TITLE_STOPPED;
+    return TITLE_ACCEPTED;
+}
+
 __declspec(dllexport) unsigned title_attach_sequence_test(void) {
     TitleAttachFixture test = {.failModule = -1};
     if (!title_attach_pair(&test.pair, call_initializer, &test) ||
@@ -152,5 +168,13 @@ __declspec(dllexport) unsigned title_attach_sequence_test(void) {
         title_detach_pair(&test.pair, call_initializer, &test) ||
         test.trace != 342 || test.pair.busy ||
         test.pair.state[0] != TITLE_UNLOADED || test.pair.state[1] != TITLE_UNLOADED) return 6;
+    for (int stop = 0; stop < 2; ++stop) {
+        TitleMultiAttachFixture multi = {.stop = stop};
+        enum TitleAttachState states[] = {TITLE_BOUND, TITLE_BOUND, TITLE_BOUND, TITLE_BOUND};
+        if (title_attach_sequence(states, 4, &multi.busy, call_multimodule_initializer, &multi) ||
+            multi.busy || multi.trace != (stop ? 5783 : 57831) ||
+            states[0] != TITLE_UNLOADED || states[1] != TITLE_UNLOADED ||
+            states[2] != TITLE_UNLOADED || states[3] != TITLE_FAILED) return 7;
+    }
     return 0;
 }

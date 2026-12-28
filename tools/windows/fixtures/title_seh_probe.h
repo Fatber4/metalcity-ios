@@ -139,3 +139,55 @@ static int title_check_memory_fixture(TitleThreadContext *guest) {
     free(stack);
     return failure;
 }
+
+static int title_check_tls_fixture(TitleThreadContext *guest) {
+    TitleThreadContext peer = {0};
+    TitleTlsThread thread = {0}, sibling = {0};
+    u8 *stack = malloc(TITLE_DIAGNOSTIC_STACK_BYTES);
+    if (!stack) return 0;
+    /* A fixed four-byte image prefix covers copied bytes, alignment and
+     * the zero tail. The fixture returns the first two 32-bit words. */
+    const TitleTlsTemplate fixture = {*primary_image.unit->img, 4, 4, 64};
+    const TitleTlsTemplate malformed[] = {fixture, {NULL, 4, 4, 64}};
+    u32 initial = ld32(fixture.initial);
+    title_teb_initialize(peer.teb, title_process_id(), 2);
+    int ok = !title_tls_install(&thread, guest->teb, malformed, 2) &&
+             !thread.count && !ld64(guest->teb + TITLE_TLS_TEB_VECTOR) &&
+             title_tls_install(&thread, guest->teb, &fixture, 1) &&
+             title_tls_install(&sibling, peer.teb, &fixture, 1);
+    static const u32 arguments[] = {19, 3, 0};
+    const u32 expected[] = {initial + 1, initial + 2, initial + 19};
+    for (unsigned i = 0; ok && i < sizeof arguments / sizeof *arguments; ++i) {
+        TitleThreadContext *active = i == 1 ? &peer : guest;
+        title_session_tls = i == 1 ? &sibling : &thread;
+        title_session_teb = active->teb;
+        title_session_context = active;
+        memset(stack, 0, TITLE_DIAGNOSTIC_STACK_BYTES);
+        rt_thread_init(active->teb, stack, stack + TITLE_DIAGNOSTIC_STACK_BYTES);
+        MetalCityBoundaryCase result;
+        if (i < 2) {
+            u64 image = (u64)*seh_image.unit->img;
+            TitleMemoryProbe notify = {image + TITLE_TLS_FIXTURE_CALLBACK, {image, i + 1, 0}, 3};
+            ok = !ld32((const u8 *)title_session_tls->vector[0] + 4) &&
+                 title_boundary_run(title_memory_probe_call, &notify, 512, &result) &&
+                 result.outcome == METALCITY_BOUNDARY_RETURNED;
+            title_reset_lifted_thread();
+            if (!ok) break;
+        }
+        TitleMemoryProbe call = {
+            (u64)*seh_image.unit->img + TITLE_TLS_FIXTURE_ENTRY, {arguments[i]}, 1
+        };
+        ok = title_boundary_run(title_memory_probe_call, &call, 512, &result) &&
+             result.outcome == METALCITY_BOUNDARY_RETURNED && result.status == expected[i] &&
+             thread.vector[0] != sibling.vector[0] && !(title_session_tls->vector[0] & 63);
+        title_reset_lifted_thread();
+    }
+    title_session_tls = NULL;
+    title_session_teb = guest->teb;
+    title_session_context = guest;
+    rt_thread_init(guest->teb, NULL, NULL);
+    title_tls_release(&sibling, peer.teb);
+    title_tls_release(&thread, guest->teb);
+    free(stack);
+    return ok && !thread.count && !sibling.count;
+}

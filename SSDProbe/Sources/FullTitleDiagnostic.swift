@@ -11,12 +11,32 @@ enum FullTitleDiagnostic {
                 let runtimeRequests: [String: Int]?
             }
 
+            struct StartupAudit: Decodable {
+                struct TLS: Decodable {
+                    let templateBytes, zeroFillBytes, alignment: Int
+                    let callbackRVAs: [UInt32]
+                }
+                struct GuardedUnits: Decodable {
+                    let total, transformed, compiled, issues: Int
+                }
+                struct Service: Decodable {
+                    let module, function: String
+                }
+                let tlsPlan: TLS?
+                let tlsError, delayError: String?
+                let delaySlots: Int
+                let stackReserve, stackCommit: UInt64
+                let guardedUnits: GuardedUnits?
+                let services: [String: [Service]]
+            }
+
             let path, stage, inputSHA256: String
             let entryRVA, file: String?
             let lifted, stubbed: Int?
             let localDependencies: [String]?
             let initializationReady, executionReady: Bool?
             let startupReadiness: Readiness?
+            let startupAudit: StartupAudit?
         }
 
         struct Binary: Decodable {
@@ -31,6 +51,7 @@ enum FullTitleDiagnostic {
             let guestImageBytes: UInt64
             let graphTruncated: Bool
             let attachOrder, cycles, tlsModules, delayLoadModules, exceptionModules: [String]
+            let cycleGroups: [[String]]?
         }
 
         struct RuntimeABI: Decodable {
@@ -120,9 +141,9 @@ enum FullTitleDiagnostic {
         FileManager.default.fileExists(atPath: bundle.appendingPathComponent("MetalCityFullTitle.json").path)
     }
 
-    private static func verifyInputs(_ modules: [Manifest.Module], folder: URL) -> [String] {
+    private static func verifyInputs(_ modules: [Manifest.Module], folder: URL) -> (lines: [String], verified: Bool) {
         guard folder.startAccessingSecurityScopedResource() else {
-            return ["SSD PE identity blocked. Reauthorize the title folder."]
+            return (["SSD PE identity blocked. Reauthorize the title folder."], false)
         }
         defer { folder.stopAccessingSecurityScopedResource() }
         let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
@@ -158,11 +179,13 @@ enum FullTitleDiagnostic {
                 return "SSD PE identity \(module.path) unavailable"
             }
         }
-        return lines + ["Original SSD PE identity \(matches)/\(modules.count) matched"]
+        return (lines + ["Original SSD PE identity \(matches)/\(modules.count) matched"], matches == modules.count)
     }
 
-    static func run(bundle: URL = Bundle.main.bundleURL, folder: URL? = nil) -> [String] {
+    static func run(bundle: URL = Bundle.main.bundleURL, folder: URL? = nil, includePair: Bool = false) -> [String] {
+        let started = ContinuousClock.now
         var log = ["MetalCity full title preparation v1"]
+        if includePair { log.append("MetalCity combined startup diagnostic v1") }
         let url = bundle.appendingPathComponent("MetalCityFullTitle.json")
         guard FileManager.default.fileExists(atPath: url.path) else {
             return log + ["No full-title preparation manifest. Package the private Windows batch before signing."]
@@ -220,9 +243,31 @@ enum FullTitleDiagnostic {
                         log.append("  Startup blocked: \(blocker)")
                     }
                 }
+                if let audit = module.startupAudit {
+                    if let units = audit.guardedUnits {
+                        log.append("  Guarded source units \(units.transformed)/\(units.total), ARM64 objects \(units.compiled), issues \(units.issues)")
+                    }
+                    if let tls = audit.tlsPlan {
+                        log.append("  Static TLS plan validated, template \(tls.templateBytes) bytes, zero fill \(tls.zeroFillBytes) bytes, alignment \(tls.alignment), \(tls.callbackRVAs.count) callbacks")
+                    }
+                    if let error = audit.tlsError { log.append("  Static TLS metadata blocked. \(error)") }
+                    if let error = audit.delayError { log.append("  Delay import metadata blocked. \(error)") }
+                    if audit.delaySlots > 0 { log.append("  Delay import slots \(audit.delaySlots)") }
+                    if module.path == startup.entry {
+                        log.append("  Requested initial stack reserve \(audit.stackReserve), commit \(audit.stackCommit) bytes")
+                        for group in ["graphics", "storage", "threads", "dynamicLoading"] {
+                            if let first = audit.services[group]?.first {
+                                log.append("  Static \(group) import candidate \(first.module)!\(first.function)")
+                            }
+                        }
+                    }
+                }
             }
             log.append("Ordinary import slots \(startup.importSlots), unique pairs \(startup.uniqueImports), static export candidates \(startup.staticCrossModuleCandidates)")
-            log.append("Static attach order \(startup.attachOrder.joined(separator: " → "))")
+            log.append("Static dependency order \(startup.attachOrder.joined(separator: " → "))")
+            for cycle in startup.cycleGroups ?? [] {
+                log.append("Dependency cycle \(cycle.joined(separator: ", "))")
+            }
             log.append("TLS \(startup.tlsModules.count), delay loads \(startup.delayLoadModules.count), exception metadata \(startup.exceptionModules.count), dependency cycles \(startup.cycles.count), graph truncated \(startup.graphTruncated)")
             let budget = RuntimeMemoryBudget.plan(
                 headroom: memory.availableBytes, workload: .init(cpuBytes: startup.guestImageBytes), requestedBlocks: 0
@@ -231,11 +276,22 @@ enum FullTitleDiagnostic {
             log.append("Process footprint \(memory.footprintBytes.map { String($0) } ?? "unavailable") bytes")
             if let blocker = budget.blocker { log.append(blocker.rawValue) }
             if let folder {
-                log.append(contentsOf: verifyInputs(manifest.modules, folder: folder))
+                let verification = verifyInputs(manifest.modules, folder: folder)
+                log.append(contentsOf: verification.lines)
+                if includePair && verification.verified {
+                    log.append(contentsOf: TitleBoundaryDiagnostic.run())
+                } else if includePair {
+                    log.append("Paired initialization skipped after SSD identity failure")
+                }
             }
-            log.append("Modules ready for inspection. Live registration, import binding, initialization and entry-point execution pending.")
+            log.append("Full-title guest modules registered 0, imports bound 0, TLS callbacks executed 0, DLLs attached 0, DLLs detached 0")
+            log.append("Main executable entry pending. Full-title execution requires live import resolution and a linked checked runtime.")
         } catch {
             log.append("Full-title preflight failed. \(error.localizedDescription)")
+        }
+        if includePair {
+            let after = MemorySnapshot.current()
+            log.append("Combined elapsed \(EmbeddedARM64Library.elapsed(since: started)), final footprint \(RDNA2CompilerDiagnostic.format(after.footprintBytes)), process headroom \(after.availableBytes) bytes")
         }
         return log
     }

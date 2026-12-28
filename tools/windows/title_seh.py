@@ -52,6 +52,7 @@ def build_fixture(experiment, compiler, scratch, llvm):
     ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                   ios.FIXTURES / "title_seh_guest.s", "-o", obj])
     ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/timestamp:0", "/export:seh_guest", "/export:memory_guest",
+                  "/export:tls_probe", "/export:tls_fixture_callback",
                   f"/out:{pe}", obj, *libraries])
     # A separate process contains a failed native exception test.
     experiment.command("lift", "native-seh-reference", [sys.executable, __file__, pe])
@@ -145,7 +146,7 @@ def windows_lifted_reference(path, identity, export):
         status = run(identity.encode("ascii"), *outputs)
         if status:
             raise ValueError(f"Windows lifted exception diagnostic failed with inspection status {status}")
-    print("Lifted Windows exception diagnostic passed 11/11 and memory/rollback passed 9/9, twice.")
+    print("Lifted Windows exception 11/11, memory/rollback 9/9 and static TLS isolation passed twice.")
 
 
 def windows_attach_reference(path, identity):

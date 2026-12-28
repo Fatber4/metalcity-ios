@@ -16,7 +16,11 @@ For the full-title milestone, the same paired and boundary frameworks can be inc
 
 **DEVICE VERIFIED** — The 0.4.22 (99) iPhone 17 log confirms 9/9 boundary cases, 11/11 lifted exception cases, all 63 bindings, both cross-module targets and clean teardown. Sampled process headroom was 5.95 GiB. Real entry points were skipped in that build.
 
-**LOCALLY VALIDATED** — The 0.4.23 Windows lifted runtime passed 9/9 checked memory and rollback cases twice. VCRuntime and FidelityFX each returned 1 on attach in two consecutive executions. The pair detached in reverse order with zero live allocations or runtime slots. VCRuntime attach used seven imports, 93 checkpoints and 77 memory checks. FidelityFX used ten imports, 216 checkpoints and 167 memory checks. The Windows toolchain also linked and inspected the unsigned iPhoneOS ARM64 framework. The combined iPhone result is pending.
+**LOCALLY VALIDATED** — The 0.4.23 Windows lifted runtime passed 9/9 checked memory and rollback cases twice. VCRuntime and FidelityFX each returned 1 on attach in two consecutive executions. The pair detached in reverse order with zero live allocations or runtime slots. VCRuntime attach used seven imports, 93 checkpoints and 77 memory checks. FidelityFX used ten imports, 216 checkpoints and 167 memory checks. The Windows toolchain also linked and inspected the unsigned iPhoneOS ARM64 framework.
+
+**DEVICE VERIFIED** — On iPhone 17, 0.4.23 (100) bound all 63 slots and both cross-module targets. VCRuntime and FidelityFX each returned 1 on attach and detach. Cleanup reported zero live resources, 49.4 MB footprint and 5.95 GiB process headroom. The measured attach calls took 5.5 and 11.46 microseconds.
+
+**LOCALLY VALIDATED** — On 0.4.24, Windows bound 75/75 imports in the VCRuntime and VCRuntime140_1 pair, including all four cross-module targets. Both DLLs returned 1 on attach and detach in two runs. Cleanup reported zero live allocations and slots. The original VCRuntime and FidelityFX pair also passed the updated Windows diagnostic.
 
 The private PE reports show two lifted entries and no static TLS directories or delay imports. The dependency precedes the primary image. Verification found 209 relocations, 364 function mappings and both cross-module targets. The primary has ten chained unwind records. The dependency has two version-2 unwind records. All five language-handler addresses are present in the lifted registry. The original two DLLs, versions and detailed reports stay in the local workspace. Microsoft's public FidelityFX sample loads the graphics API exports explicitly after loading its DLL. Its public SDK documentation does not establish the entry-point requirements of this exact binary. [Microsoft FidelityFX sample](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/Graphics/AMD_FSR/readme.md) · [AMD Xbox documentation](https://gpuopen.com/xbox/)
 
@@ -84,3 +88,28 @@ To rebuild the paired framework, run `python .\tools\windows\title_inspection.py
 2. With the SSD connected, run **Diagnostics → CPU and System APIs → Check preparation against SSD executables** and select the title folder. Expect 18 matched PE identities, plus the module dependency and startup reports.
 3. Run **Run controlled DLL initialization diagnostic** twice without restarting. Expect **9/9** for the execution boundary, **11/11** for exception dispatch, **9/9** for checked memory and rollback, **63/63** imports and **2/2** cross-module targets. Check each real attach and detach line. In the Windows reference, both attaches returned 1 and cleanup reported zero live resources. On iPhone, retain any stop reason, checkpoint count and generated-source location.
 4. Return the SSD preflight log, both initialization logs, app build, device model and iOS version, signing and launch method, and the workflow link. Keep the local proprietary frameworks, IPA and detailed private reports off GitHub.
+
+## Combined startup diagnostic (0.4.24)
+
+After publication, run **BareMetalVI AOT Subsystem CI** on `feature/controlled-initialization` with default inputs. Download **windows-ios-toolchain** and extract the generic IPA and build metadata to `build/generic-full-title-0.4.24`.
+
+The Windows audit and CRT pair are already prepared in the local build directories below. The audit can be reproduced from the original SSD folder and the cached build with `python .\tools\windows\title_startup_audit.py $title .\build\title-full\local $freshAudit --compile-dlls`. The optional compile step builds guarded objects for the reachable DLLs. The main executable receives a source audit.
+
+~~~powershell
+$generic = '.\build\generic-full-title-0.4.24\MetalCity-generic-unsigned.ipa'
+$pair = '.\build\title-inspection\startup-crt-family-0.4.24'
+$boundary = '.\build\title-execution\controlled-trap-pair-0.4.20-final'
+$paired = '.\build\title-inspection\MetalCity-startup-pair-0.4.24-unsigned.ipa'
+$audit = '.\build\title-full\startup-audit-0.4.24\startup-audit.json'
+$ipa = '.\build\title-full\MetalCity-combined-startup-0.4.24-unsigned.ipa'
+python .\tools\windows\title_boundary.py package $generic $pair $boundary $paired
+if ($LASTEXITCODE -ne 0) { throw 'Paired packaging failed' }
+python .\tools\windows\title_batch.py package $paired .\build\title-full\local $ipa --startup-audit $audit
+if ($LASTEXITCODE -ne 0) { throw 'Full-title packaging failed' }
+python -m zipfile -t $ipa
+if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
+~~~
+
+Sign and install the final IPA, connect the SSD, and run **Diagnostics → CPU and System APIs → Run combined startup diagnostic**. Select the title folder. A passing run reports **18/18** SSD PE identities, **9/9** ARM64 boundary cases, **11/11** exception cases, **9/9** checked-memory and rollback cases, synthetic TLS PASS, **75/75** paired imports, and **4/4** cross-module targets. Check that both CRT DLLs return 1 for attach and detach and cleanup reaches zero. The full-title log reports zero live registrations and a gated main entry.
+
+Send the complete combined log, workflow link, device and iOS version, and signing and launch method. Keep the package and private audit on the local machine.
