@@ -30,6 +30,7 @@ PAIR_DETAILS_EXPORT = b"_metalcity_verify_title_dependency_v2"
 ATTACH_EXPORT = b"_metalcity_attempt_title_attach_v1"
 GROUP_EXPORT = b"_metalcity_attempt_title_group_v1"
 PROCESS_EXPORT = b"_metalcity_attempt_title_process_v1"
+STORAGE_EXPORT = b"_metalcity_attempt_title_process_v2"
 GROUP_MAX_LIBRARY = 128 * 1024 * 1024
 RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
 INITIALIZATION_REPORT_MARKER = b"MetalCity DLL initialization readiness v1"
@@ -325,6 +326,45 @@ for contract, symbol, kind, handler, signature, doc, policy, source in (
 def binding_for(row):
     key = row["module"].lower(), row["function"]
     return BINDINGS.get(key) or CHECKED_BINDINGS.get(key)
+
+
+STARTUP_FILE_BINDINGS = {}
+for symbol, kind, handler, contract, signature in (
+    ("CreateFileA", "CREATE_FILE_A", "create_file_a", None, "HANDLE (LPCSTR, DWORD, DWORD, void *, DWORD, DWORD, HANDLE)"),
+    ("CreateFileW", "CREATE_FILE_W", "create_file_w", "file-l1-1-0", "HANDLE (LPCWSTR, DWORD, DWORD, void *, DWORD, DWORD, HANDLE)"),
+    ("CreateFile2", "CREATE_FILE_2", "create_file_2", "file-l1-2-0", "HANDLE (LPCWSTR, DWORD, DWORD, DWORD, const void *)"),
+    ("ReadFile", "READ_FILE", "read_file", "file-l1-1-0", "BOOL (HANDLE, void *, DWORD, DWORD *, void *)"),
+    ("CloseHandle", "CLOSE_FILE", "close_file", "handle-l1-1-0", "BOOL (HANDLE)"),
+    ("GetFileSizeEx", "FILE_SIZE_EX", "file_size_ex", "file-l1-1-0", "BOOL (HANDLE, int64_t *)"),
+    ("SetFilePointer", "FILE_SEEK", "file_seek", None, "DWORD (HANDLE, LONG, LONG *, DWORD)"),
+    ("SetFilePointerEx", "FILE_SEEK_EX", "file_seek_ex", "file-l1-1-0", "BOOL (HANDLE, int64_t, int64_t *, DWORD)"),
+):
+    api = "handleapi" if symbol == "CloseHandle" else "fileapi"
+    binding = (kind, f"title_{handler}_import", signature, MS_API + f"{api}/nf-{api}-{symbol.lower()}",
+               "synchronous read-only access to the selected root, checked guest pointers and owned file handles",
+               f"{POSIX}/files.rs::{symbol}")
+    STARTUP_FILE_BINDINGS["kernel32.dll", symbol] = binding
+    if contract:
+        STARTUP_FILE_BINDINGS[f"api-ms-win-core-{contract}.dll", symbol] = binding
+
+for symbol, kind, handler, signature in (
+    ("XMemAllocDefault", "XMEM_ALLOC_DEFAULT", "alloc_default", "void *(size_t, uint64_t)"),
+    ("XMemFreeDefault", "XMEM_FREE_DEFAULT", "free_default", "void (void *, uint64_t)"),
+    ("XMemIsToolsMemAvailable", "XMEM_TOOLS_AVAILABLE", "tools_available", "BOOL (void)"),
+):
+    BINDINGS["xmem.dll", symbol] = (kind, f"title_xmem_{handler}_import", signature,
+        "https://github.com/Zapre/BareMetalVI-iOS/tree/e704259a1e9da89fb20d0daf8e182c8268bab8b3",
+        "bounded default CPU heap, matching attributes and retail tools-memory status",
+        f"crates/baremetal-hle/src/modules/xmem.rs::{symbol}")
+for symbol, suffix, signature in (
+    ("InitializeCriticalSection", "BASIC", "void (LPCRITICAL_SECTION)"),
+    ("InitializeCriticalSectionAndSpinCount", "SPIN", "BOOL (LPCRITICAL_SECTION, DWORD)"),
+):
+    binding = (f"CRITICAL_INIT_{suffix}", f"title_critical_init_{suffix.lower()}_import", signature,
+               MS_API + f"synchapi/nf-synchapi-{symbol.lower()}", "registered guest critical section and host lock",
+               f"{POSIX}/sync.rs::{symbol}")
+    BINDINGS["api-ms-win-core-synch-l1-1-0.dll", symbol] = binding
+    BINDINGS["kernel32.dll", symbol] = binding
 
 
 CHECKED_BINDINGS = {
@@ -885,7 +925,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         if startup_batch:
             from title_group_plan import build_group
 
-            group_header, group_sources, group_modules, unresolved_groups = build_group(
+            group_header, group_sources, group_modules, unresolved_groups, slots_by_module = build_group(
                 experiment, scratch, compiler, *startup_batch,
                 (dict(current, path=pe_path.name), functions, primary_resume),
                 (dict(dep_meta, path=dep_pe.name), dep_functions, dependency_resume),
@@ -897,11 +937,14 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
             missing_slots = sum(module["staticUnresolved"] for module in group_modules)
             if missing_slots != sum(row["slots"] for rows in unresolved_groups.values() for row in rows):
                 raise ValueError("Unresolved startup groups do not reconcile to the binding plan")
+            unique_unresolved = {(slot["provider"].lower(), slot["symbol"])
+                                 for slots in slots_by_module.values() for slot in slots if slot["status"] == "unresolved"}
             (output / "startup-import-coverage.json").write_text(json.dumps({
                 "modules": group_modules, "unresolvedSlots": missing_slots, "groups": unresolved_groups,
+                "uniqueUnresolvedImports": len(unique_unresolved), "slotsByModule": slots_by_module,
             }, indent=2) + "\n", encoding="utf-8")
             if include_executable:
-                manifest["startupProcessVersion"] = 1
+                manifest["startupProcessVersion"] = 2
         instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
         manifest["liftedMemoryInstrumentation"] = instrument_units(instrumented)
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
@@ -932,7 +975,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "title_seh.h", "title_seh_probe.h", "title_seh_guest.s", "title_boundary_stack.h",
                 "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                 "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
-                "title_process_image.h", "title_process_state.h",
+                "title_process_image.h", "title_process_state.h", "title_file_imports.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -1013,7 +1056,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                      "title_checked_runtime_probe.h", "title_seh.h", "title_seh_probe.h", "title_boundary_stack.h",
                      "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                      "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
-                     "title_process_image.h", "title_process_state.h"):
+                     "title_process_image.h", "title_process_state.h", "title_file_imports.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"
@@ -1077,7 +1120,9 @@ def inspection_exports(manifest):
         exports += (PAIR_DETAILS_EXPORT,)
     if manifest.get("controlledAttachVersion") == 1:
         exports += (ATTACH_EXPORT,)
-    if manifest.get("startupProcessVersion") == 1:
+    if manifest.get("startupProcessVersion") == 2:
+        exports += (STORAGE_EXPORT,)
+    elif manifest.get("startupProcessVersion") == 1:
         exports += (PROCESS_EXPORT,)
     elif manifest.get("startupModules"):
         exports += (GROUP_EXPORT,)
@@ -1099,13 +1144,14 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
         raise ValueError("Prepare a paired framework with the detailed dependency interface")
     if (require_initialization_report or require_memory_report) and not manifest.get("initializationPlan"):
         raise ValueError("Prepare a paired framework with initialization metadata")
-    maximum = GROUP_MAX_LIBRARY if GROUP_EXPORT in exports or PROCESS_EXPORT in exports else ios.MAX_LIBRARY
+    maximum = GROUP_MAX_LIBRARY if any(symbol in exports for symbol in (GROUP_EXPORT, PROCESS_EXPORT, STORAGE_EXPORT)) else ios.MAX_LIBRARY
     ios.inspect_macho(ios.read_library(library, maximum), expected_install_name=INSTALL_NAME,
                       required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
                        maximum_library=maximum,
-                       required_app_marker=(PROCESS_EXPORT[1:] if PROCESS_EXPORT in exports else
+                       required_app_marker=(STORAGE_EXPORT[1:] if STORAGE_EXPORT in exports else
+                                            PROCESS_EXPORT[1:] if PROCESS_EXPORT in exports else
                                             GROUP_EXPORT[1:] if GROUP_EXPORT in exports else
                                             ATTACH_EXPORT[1:] if ATTACH_EXPORT in exports else
                                             INITIALIZATION_MEMORY_MARKER if require_memory_report else

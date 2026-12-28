@@ -24,7 +24,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Controlled title DLL inspection | iPhone 17 verified image registration, relocation, import inspection and function mapping for one locally prepared DLL |
 | Typed title imports | iPhone 17 verified 63/63 bindings and 11/11 synthetic exception cases on 0.4.22 |
 | Controlled real DLL initialization | iPhone 17 verified VCRuntime and FidelityFX attach and detach on 0.4.23. The 0.4.24 Windows diagnostic also initialized VCRuntime140_1 |
-| Shared guarded process preflight | On 0.4.26, Windows mapped the main executable and seven DLLs in one session, bound 595/1,186 imports, and initialized three DLLs. The checked ARM64 framework linked on Windows. Device verification is pending |
+| Shared guarded process preflight | On 0.4.27, Windows mapped the main executable and seven DLLs, bound 620/1,186 imports, and initialized three DLLs. The checked runtime includes read-only SSD file services. Device verification is pending |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |
@@ -47,7 +47,7 @@ Windows recompiles x86-64 code ahead of time and prepares game-specific IPAs loc
 
 The local analyzer traces imports from the entry module and can select a small dependency for bounded AOT. The iPhone 17 verified all 63 imports for the prepared pair. The Windows lifted runtime passed the checked guest memory and rollback fixture and initialized both DLLs in dependency order. A private paired IPA exposes the same attempt from Diagnostics. [Local compatibility guide](docs/REAL_TITLE_COMPATIBILITY.md) · [Controlled initialization test](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
-The Windows batch builder prepares private PE modules against one ARM64 runtime and can resume optimized compilation from validated generated C. The guarded process preflight maps the original executable supplied from the SSD, applies relocations, sets up the first guest thread and verifies live import bindings. The checked ARM64 build contains the executable entry and two TLS callback roots. Complete checked executable coverage and additional runtime services are required before the entry can run. [Full-title AOT preparation](docs/FULL_TITLE_AOT.md#shared-guarded-process-preflight-0426)
+The Windows batch builder prepares private PE modules against one ARM64 runtime and can resume optimized compilation from validated generated C. The guarded process preflight maps the original executable supplied from the SSD, applies relocations, sets up the first guest thread and verifies live import bindings. It includes a bounded SSD read probe and tracks guest file calls separately. The executable entry still requires the complete checked lift and additional providers. [Full-title AOT preparation](docs/FULL_TITLE_AOT.md#shared-startup-services-0427)
 
 Contributions with synthetic fixtures and reproducible tests are welcome. Use lawfully obtained software for local research and keep proprietary game files, keys, SDK materials, game-derived binaries and signing credentials local. [Roadmap](docs/ROADMAP.md) · [Research summary](PROJECT_SUMMARY.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 

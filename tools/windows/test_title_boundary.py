@@ -21,14 +21,14 @@ class CombinedPackageTests(unittest.TestCase):
             root = Path(temporary)
             manifest = {
                 "schemaVersion": 1, "abiVersion": 2, "initializationEnabled": False,
-                "startupProcessVersion": 1,
+                "startupProcessVersion": 2,
             }
             binary = root / "analysis.dylib"
             binary.write_bytes(sample_macho(install_name=inspection.INSTALL_NAME,
-                                            export=inspection.EXPORTS + (inspection.PROCESS_EXPORT,)))
+                                            export=inspection.EXPORTS + (inspection.STORAGE_EXPORT,)))
             manifest.update(librarySHA256=aot.digest(binary), libraryBytes=binary.stat().st_size)
             (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            for marker in (inspection.GROUP_EXPORT, inspection.PROCESS_EXPORT):
+            for marker in (inspection.PROCESS_EXPORT, inspection.STORAGE_EXPORT):
                 source, output = root / "generic.ipa", root / "result.ipa"
                 with zipfile.ZipFile(source, "w") as archive:
                     archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
@@ -38,7 +38,7 @@ class CombinedPackageTests(unittest.TestCase):
                     app.create_system = 3
                     app.external_attr = (stat.S_IFREG | 0o755) << 16
                     archive.writestr(app, sample_macho(library=False) + b"\0" + marker[1:])
-                if marker == inspection.GROUP_EXPORT:
+                if marker == inspection.PROCESS_EXPORT:
                     with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
                         inspection.package(source, root, output)
                     self.assertFalse(output.exists())

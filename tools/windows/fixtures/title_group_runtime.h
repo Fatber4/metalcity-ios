@@ -18,6 +18,46 @@ typedef struct {
     u32 stackBytes;
 } TitleGroupSession;
 
+#if TITLE_PROCESS_ENABLED
+static void title_group_storage_probe(TitleGroupSession *session) {
+    MetalCityTitleStorageReport *report = title_files->report;
+    u8 *stack = session->stack;
+    memset(stack, 0, 512);
+    rt_thread_init(session->guest->teb, stack, stack + session->stackBytes);
+    st64(session->guest->teb + 8, (u64)tl_hi);
+    st64(session->guest->teb + 16, (u64)tl_lo);
+    Cpu cpu = {.gs_base = (u64)session->guest->teb};
+    cpu.r[4] = (u64)stack;
+    u8 *name = stack + 64, *data = stack + 320, *count = stack + 384;
+    size_t width = strlen(groupmain_image.name) + 1;
+    if (width <= 256) {
+        memcpy(name, groupmain_image.name, width);
+        cpu.r[1] = (u64)name;
+        cpu.r[2] = 0x80000000u;
+        st64(stack + 40, 3);
+        title_create_file_a_import(&cpu);
+        if (cpu.r[0] != UINT64_MAX) {
+            u64 handle = cpu.r[0];
+            cpu.r[1] = handle;
+            cpu.r[2] = (u64)data;
+            cpu.r[8] = 64;
+            cpu.r[9] = (u64)count;
+            st64(stack + 40, 0);
+            title_read_file_import(&cpu);
+            int matched = cpu.r[0] && ld32(count) == 64 && !memcmp(data, title_process_input, 64);
+            title_close_file_import(&cpu);
+            report->storageProbePassed = matched && cpu.r[0];
+        }
+    }
+    report->storageProbeError = report->storageProbePassed ? 0 : (report->fileError ? report->fileError : 30);
+    report->filesOpened = 0;
+    report->filesClosed = 0;
+    report->fileReads = 0;
+    report->fileError = 0;
+    rt_thread_init(session->guest->teb, NULL, NULL);
+}
+#endif
+
 static int title_group_invoke(TitleGroupSession *session, const TitleImage *image, u32 rva,
                               unsigned reason, int executable, MetalCityTitleAttachStage *stage) {
     memset(session->stack, 0, session->stackBytes);
@@ -196,6 +236,13 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
             status = 5;
             goto cleanup;
         }
+#if TITLE_PROCESS_ENABLED
+        title_group_storage_probe(&session);
+        if (!title_files->report->storageProbePassed) {
+            status = 7;
+            goto cleanup;
+        }
+#endif
         enum TitleAttachState states[TITLE_MODULE_LIMIT] = {0};
         int transitioning = 0;
         int attached = !selected || title_attach_sequence(states, selected, &transitioning, title_group_transition, &session);
@@ -231,6 +278,7 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
     status = 0;
 cleanup:
     title_group_callable = 0;
+    title_files_finish();
     title_session_tls = NULL;
     title_tls_release(&tls, guest.teb);
     title_process_clear(&guest);
@@ -252,14 +300,19 @@ done:
 }
 
 #if TITLE_PROCESS_ENABLED
-int32_t metalcity_attempt_title_process_v1(const char *identity, MetalCityTitleProcessReport *report,
-                                           MetalCityTitleGroupModule *rows, u32 capacity,
-                                           const uint8_t *input, size_t length) {
-    if (!report || !input || length != TITLE_MAIN_FILE_BYTES || title_process_input) return 1;
+int32_t metalcity_attempt_title_process_v2(const char *identity, MetalCityTitleStorageReport *report,
+                                          MetalCityTitleGroupModule *rows, u32 capacity,
+                                          const uint8_t *input, size_t length,
+                                          const MetalCityTitleFileHost *host) {
+    if (!report || !input || length != TITLE_MAIN_FILE_BYTES || title_process_input || title_files ||
+        !host || !host->open || !host->read || !host->close) return 1;
     memset(report, 0, sizeof *report);
+    TitleFileSession files = {.host = host, .report = report, .nextHandle = 0x4d430000};
+    title_files = &files;
     title_process_input = input;
     title_process_input_size = length;
-    int32_t result = title_run_group(identity, &report->group, rows, capacity, report);
+    int32_t result = title_run_group(identity, &report->process.group, rows, capacity, &report->process);
+    title_files = NULL;
     title_process_input = NULL;
     title_process_input_size = 0;
     return result;

@@ -77,6 +77,8 @@ In 0.4.25, the Windows shared runtime registered and relocated all seven reachab
 
 In 0.4.26, the checked Windows reference registered all eight reachable images. The main executable contributed 598,282 relocations, 271/587 live bindings and a third static TLS block. The combined session bound 595/1,186 imports and ran the same three DLL lifecycles twice with zero live resources at teardown. The Windows toolchain linked a 20.5 MiB ARM64 framework containing three guarded main executable roots. Execution of those roots and iPhone verification are pending. [Process preflight results](docs/FULL_TITLE_AOT.md#shared-guarded-process-preflight-0426)
 
+In 0.4.27, the shared process binds 620/1,186 imports, including 281/587 for the main executable. The runtime exposes read-only SSD file handles, default CPU XMem allocations and two critical-section initialization variants. Bink still needs the main executable's XMem hooks. Windows repeated the three DLL lifecycles, and the executable entry and real TLS callbacks remain gated. [Shared startup services](docs/FULL_TITLE_AOT.md#shared-startup-services-0427)
+
 Windows runs eight synthetic lifted execution cases that exercise cooperative loop budgets, invalid dispatch and guest-only termination. The corresponding ARM64 framework awaits signed device execution. [Controlled initialization diagnostic](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
 ## Launcher and diagnostics

@@ -33,6 +33,31 @@ def module(path, code=4096, image=32768, tls=False):
 
 
 class AnalysisTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "uses the Windows file host")
+    def test_startup_file_host_confirms_descriptor_and_detects_changes(self):
+        from title_group_reference import file_host
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            path = root / "fixture.bin"
+            path.write_bytes(b"fixture")
+            host, live = file_host(root)
+            size = ctypes.c_uint64()
+            self.assertEqual(host.open(None, 0, b"fixture.bin", ctypes.byref(size)), 0)
+            try:
+                data = ctypes.create_string_buffer(3)
+                actual = ctypes.c_uint32()
+                self.assertEqual(size.value, 7)
+                self.assertEqual(host.read(None, 0, 4, data, 3, ctypes.byref(actual)), 0)
+                self.assertEqual(data.raw, b"ure")
+                with path.open("ab") as stream:
+                    stream.write(b"more")
+                self.assertEqual(host.read(None, 0, 0, data, 3, ctypes.byref(actual)), 30)
+            finally:
+                self.assertEqual(host.close(None, 0), 0)
+            self.assertFalse(live)
+            self.assertEqual(host.open(None, 1, b"NUL.txt", ctypes.byref(size)), 5)
+
     def test_executable_layout_checks_virtual_extent_and_raw_file_range(self):
         executable = SimpleNamespace(headers=512, size=8192, image_size=16384, sections=[
             dict(rva=4096, rawOffset=512, rawSize=3072, virtualSize=4096, flags=0x60000000),
@@ -399,6 +424,7 @@ class PinnedToolchainTests(unittest.TestCase):
             obj, library = output / "handlers.obj", output / "handlers.dll"
             ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
                           "-fno-stack-protector", "-I", upstream / "crates/baremetal-recomp/src",
+                          "-I", aot.ROOT / "SSDProbe/Sources",
                           "-isystem", upstream / "tools/ios/sysroot/usr/include",
                           "-c", ios.FIXTURES / "title_system_imports_test.c", "-o", obj])
             ios.run_tool([linker, "/dll", f"/out:{library}", obj,
@@ -436,6 +462,8 @@ class PinnedToolchainTests(unittest.TestCase):
                 startup = (ctypes.c_uint64 * 32)()
                 native_startup(startup)
                 process_test = compiled.title_process_state_test
+                self.assertEqual(compiled.title_startup_storage_test(), 0)
+                self.assertEqual(compiled.title_xmem_heap_test(), 0)
                 process_test.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
                 process_test.restype = ctypes.c_uint32
                 self.assertEqual(process_test(native_pid(ctypes.c_void_p(-1)), startup[0] & 0xFFFFFFFF), 0)

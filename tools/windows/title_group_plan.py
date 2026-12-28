@@ -9,12 +9,14 @@ from title_startup_audit import contained, open_inventory, service_slots, source
 from title_seh import prepare_resume_points
 
 
-def resolve_startup_imports(slots, resolver, order, modules):
-    from title_inspection import binding_for
+def resolve_startup_imports(slots, resolver, order, modules, *, storage=False):
+    from title_inspection import STARTUP_FILE_BINDINGS, binding_for
 
-    bindings, targets, indices, missing = [], [], [], []
+    bindings, targets, indices, missing, details = [], [], [], [], []
     for slot in slots:
         binding = binding_for(slot)
+        if storage and not binding:
+            binding = STARTUP_FILE_BINDINGS.get((slot["module"].lower(), slot["function"]))
         target, provider = 0, 0
         resolution = resolver.resolve(slot["module"], slot["function"])
         if resolution["status"] == "local export candidate" and resolution["target"] in modules:
@@ -25,10 +27,21 @@ def resolve_startup_imports(slots, resolver, order, modules):
                 target, provider, binding = rva, order.index(resolution["target"]) + 1, None
         if not binding and not target:
             missing.append(slot)
+        item = {"provider": slot["module"], "symbol": slot["function"], "iatRVA": slot["iatRVA"]}
+        if binding:
+            item.update(status="bounded host provider", adapter=binding[0], limits=binding[4])
+        elif target:
+            item.update(status="registered local export", target=order[provider - 1], targetRVA=target)
+        else:
+            reason = resolution["status"]
+            if slot["module"].lower() == "xmem.dll" and slot["function"] in {"XMemAlloc", "XMemFree"}:
+                reason = "requires checked title allocation hooks"
+            item.update(status="unresolved", reason=reason)
+        details.append(item)
         bindings.append(binding)
         targets.append(target)
         indices.append(provider)
-    return bindings, targets, indices, missing
+    return bindings, targets, indices, missing, details
 
 
 def build_group(experiment, scratch, compiler, root, batch, primary, dependency, runtime_header,
@@ -98,10 +111,12 @@ def build_group(experiment, scratch, compiler, root, batch, primary, dependency,
     resolver = ImportResolver(list(inventory.values()))
     audit = []
     unresolved = {}
+    slot_details = {}
     descriptors = []
     for path in order:
         name, meta, functions, resume, plan = modules[path]
-        bindings, targets, indices, missing = resolve_startup_imports(meta["imports"], resolver, order, modules)
+        bindings, targets, indices, missing, details = resolve_startup_imports(meta["imports"], resolver, order, modules,
+                                                                             storage=include_executable)
         edges = report["readiness"]["edges"][path]
         mask = sum(1 << order.index(target) for target in edges)
         headers.append(image_header(name, plan, functions, bindings, targets,
@@ -126,11 +141,12 @@ def build_group(experiment, scratch, compiler, root, batch, primary, dependency,
             "imageBytes": meta["imageSize"], "entryRVA": meta["entryRVA"],
         })
         unresolved[path] = missing
+        slot_details[path] = details
     image_names = [module[0] for module in modules.values()]
     if include_executable:
         from title_executable import build_main
 
-        main_header, main_sources, main_audit, main_plan, main_missing = build_main(
+        main_header, main_sources, main_audit, main_plan, main_missing, main_details = build_main(
             scratch, root, batch, report, inventory, order, modules, runtime_header
         )
         headers.extend([main_header, "#define TITLE_PROCESS_ENABLED 1\n"])
@@ -139,6 +155,7 @@ def build_group(experiment, scratch, compiler, root, batch, primary, dependency,
         audit.append(main_audit)
         descriptors.append(main_plan)
         unresolved[entry] = main_missing
+        slot_details[entry] = main_details
     headers.append("#define TITLE_GROUP_ENABLED 1\n")
     headers.append("static const TitleImage *const startup_images[] = {" +
                    ", ".join("&" + name + "_image" for name in image_names) + "};\n")
@@ -148,4 +165,4 @@ def build_group(experiment, scratch, compiler, root, batch, primary, dependency,
                "ordinaryImports": [dict(slot, classification="unresolved in checked session") for slot in slots]}
         for path, slots in unresolved.items()
     })
-    return "".join(headers), sources, audit, categories
+    return "".join(headers), sources, audit, categories, slot_details

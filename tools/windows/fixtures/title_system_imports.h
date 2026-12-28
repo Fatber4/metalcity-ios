@@ -91,6 +91,19 @@ enum TitleImportKind {
     TITLE_IMPORT_GET_PROCESS_ID,
     TITLE_IMPORT_MODULE_FILENAME_A,
     TITLE_IMPORT_FILETIME_PRECISE,
+    TITLE_IMPORT_XMEM_ALLOC_DEFAULT,
+    TITLE_IMPORT_XMEM_FREE_DEFAULT,
+    TITLE_IMPORT_XMEM_TOOLS_AVAILABLE,
+    TITLE_IMPORT_CRITICAL_INIT_BASIC,
+    TITLE_IMPORT_CRITICAL_INIT_SPIN,
+    TITLE_IMPORT_CREATE_FILE_A,
+    TITLE_IMPORT_CREATE_FILE_W,
+    TITLE_IMPORT_CREATE_FILE_2,
+    TITLE_IMPORT_READ_FILE,
+    TITLE_IMPORT_CLOSE_FILE,
+    TITLE_IMPORT_FILE_SIZE_EX,
+    TITLE_IMPORT_FILE_SEEK,
+    TITLE_IMPORT_FILE_SEEK_EX,
     TITLE_IMPORT_LIMIT
 };
 
@@ -253,12 +266,12 @@ static void title_get_process_id_import(Cpu *cpu) {
 #endif
 
 enum { TITLE_HEAP_SLOTS = 64, TITLE_HEAP_BUDGET = 1024 * 1024, TITLE_STRING_LIMIT = 65536 };
-static struct { u8 *pointer; u32 bytes; } title_heap[TITLE_HEAP_SLOTS];
+static struct { u8 *pointer; u8 *backing; u32 bytes, charged; u64 attributes; } title_heap[TITLE_HEAP_SLOTS];
 static u32 title_heap_bytes;
 
 static void title_heap_clear(void) {
     for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i) {
-        if (title_heap[i].pointer) title_host_release(title_heap[i].pointer);
+        if (title_heap[i].backing) title_host_release(title_heap[i].backing);
     }
     memset(title_heap, 0, sizeof title_heap);
     title_heap_bytes = 0;
@@ -277,26 +290,65 @@ static int title_access(u64 ptr, u32 width, u32 required, u32 forbidden) {
 
 /* The pinned UCRT uses Win64 size_t and turns zero-sized requests into
  * one-byte host allocations. This diagnostic bounds ownership and capacity. */
-static u64 title_heap_allocate(u64 bytes, int zero) {
+static u64 title_heap_allocate_owned(u64 bytes, int zero, u32 alignment, u64 attributes) {
     if (!bytes) bytes = 1;
-    if (bytes <= TITLE_HEAP_BUDGET - title_heap_bytes) {
+    u32 padding = alignment > 16 ? alignment - 1 : 0;
+    if (padding <= TITLE_HEAP_BUDGET - title_heap_bytes && bytes <= TITLE_HEAP_BUDGET - title_heap_bytes - padding) {
         for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i) {
             if (title_heap[i].pointer) continue;
-            u8 *pointer = title_host_allocate((u32)bytes);
-            if (!pointer) break;
-            if ((u64)pointer % 16) {
-                title_host_release(pointer);
+            u32 charged = (u32)bytes + padding;
+            u8 *backing = title_host_allocate(charged);
+            if (!backing) break;
+            if ((u64)backing % 16) {
+                title_host_release(backing);
                 break;
             }
+            u8 *pointer = (u8 *)(((u64)backing + padding) & ~((u64)alignment - 1));
             if (zero) memset(pointer, 0, (size_t)bytes);
             title_heap[i].pointer = pointer;
+            title_heap[i].backing = backing;
             title_heap[i].bytes = (u32)bytes;
-            title_heap_bytes += (u32)bytes;
+            title_heap[i].charged = charged;
+            title_heap[i].attributes = attributes;
+            title_heap_bytes += charged;
             return (u64)pointer;
         }
     }
     return 0;
 }
+
+static u64 title_heap_allocate(u64 bytes, int zero) {
+    return title_heap_allocate_owned(bytes, zero, 16, UINT64_MAX);
+}
+
+static int title_heap_free_owned(u64 address, u64 attributes) {
+    if (!address) return 1;
+    for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i) {
+        if ((u64)title_heap[i].pointer != address || title_heap[i].attributes != attributes) continue;
+        title_host_release(title_heap[i].backing);
+        title_heap_bytes -= title_heap[i].charged;
+        memset(&title_heap[i], 0, sizeof title_heap[i]);
+        return 1;
+    }
+    return 0;
+}
+
+/* The console layout follows BareMetalVI-iOS modules/xmem.rs. Host-owned
+ * metadata keeps the allocation header outside guest-addressable memory. */
+static void title_xmem_alloc_default_import(Cpu *cpu) {
+    u64 attributes = cpu->r[2];
+    unsigned log_alignment = (unsigned)(attributes >> 24 & 31);
+    cpu->r[0] = 0;
+    if ((attributes >> 29) || (attributes >> 16 & 255) == 128 || log_alignment > 16) return;
+    cpu->r[0] = title_heap_allocate_owned(cpu->r[1], 0, 1u << (log_alignment < 4 ? 4 : log_alignment), attributes);
+}
+
+static void title_xmem_free_default_import(Cpu *cpu) {
+    if (cpu->r[1] && (cpu->r[2] == UINT64_MAX || !title_heap_free_owned(cpu->r[1], cpu->r[2])))
+        rt_trap("XMemFreeDefault: unsupported or unowned allocation");
+}
+
+static void title_xmem_tools_available_import(Cpu *cpu) { cpu->r[0] = 0; }
 
 static void title_malloc_import(Cpu *cpu) {
     cpu->r[0] = title_heap_allocate(cpu->r[1], 0);
@@ -312,17 +364,7 @@ static void title_calloc_import(Cpu *cpu) {
 }
 
 static void title_free_import(Cpu *cpu) {
-    u64 address = cpu->r[1];
-    if (!address) return;
-    for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i) {
-        if ((u64)title_heap[i].pointer != address) continue;
-        title_host_release(title_heap[i].pointer);
-        title_heap_bytes -= title_heap[i].bytes;
-        title_heap[i].pointer = NULL;
-        title_heap[i].bytes = 0;
-        return;
-    }
-    /* Reject foreign, interior and already-freed pointers. */
+    title_heap_free_owned(cpu->r[1], UINT64_MAX);
 }
 
 static void title_realloc_import(Cpu *cpu) {
@@ -336,7 +378,7 @@ static void title_realloc_import(Cpu *cpu) {
         return;
     }
     for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i) {
-        if ((u64)title_heap[i].pointer != address) continue;
+        if ((u64)title_heap[i].pointer != address || title_heap[i].attributes != UINT64_MAX) continue;
         if (!bytes) {
             title_free_import(cpu);
             return;
@@ -346,9 +388,11 @@ static void title_realloc_import(Cpu *cpu) {
             u8 *replacement = title_host_allocate((u32)bytes);
             if (replacement && !((u64)replacement % 16)) {
                 memcpy(replacement, title_heap[i].pointer, (size_t)(bytes < old ? bytes : old));
-                title_host_release(title_heap[i].pointer);
+                title_host_release(title_heap[i].backing);
                 title_heap[i].pointer = replacement;
+                title_heap[i].backing = replacement;
                 title_heap[i].bytes = (u32)bytes;
+                title_heap[i].charged = (u32)bytes;
                 title_heap_bytes = title_heap_bytes - old + (u32)bytes;
                 cpu->r[0] = (u64)replacement;
                 return;
@@ -584,6 +628,7 @@ static void title_processor_feature_import(Cpu *cpu) {
 #include "title_exception_filters.h"
 #include "title_fls_imports.h"
 #include "title_critical_imports.h"
+#include "title_file_imports.h"
 #endif
 
 #ifdef TITLE_CHECKED_RUNTIME
@@ -736,6 +781,19 @@ static const struct {
     [TITLE_IMPORT_ENCODE_POINTER] = {"api-ms-win-core-util-l1-1-0.dll!EncodePointer", title_encode_pointer_import},
     [TITLE_IMPORT_DECODE_POINTER] = {"api-ms-win-core-util-l1-1-0.dll!DecodePointer", title_decode_pointer_import},
 #ifdef TITLE_MODULE_SERVICES
+    [TITLE_IMPORT_CREATE_FILE_A] = {"CreateFileA", title_create_file_a_import},
+    [TITLE_IMPORT_CREATE_FILE_W] = {"CreateFileW", title_create_file_w_import},
+    [TITLE_IMPORT_CREATE_FILE_2] = {"CreateFile2", title_create_file_2_import},
+    [TITLE_IMPORT_READ_FILE] = {"ReadFile", title_read_file_import},
+    [TITLE_IMPORT_CLOSE_FILE] = {"CloseHandle", title_close_file_import},
+    [TITLE_IMPORT_FILE_SIZE_EX] = {"GetFileSizeEx", title_file_size_ex_import},
+    [TITLE_IMPORT_FILE_SEEK] = {"SetFilePointer", title_file_seek_import},
+    [TITLE_IMPORT_FILE_SEEK_EX] = {"SetFilePointerEx", title_file_seek_ex_import},
+    [TITLE_IMPORT_XMEM_ALLOC_DEFAULT] = {"xmem.dll!XMemAllocDefault", title_xmem_alloc_default_import},
+    [TITLE_IMPORT_XMEM_FREE_DEFAULT] = {"xmem.dll!XMemFreeDefault", title_xmem_free_default_import},
+    [TITLE_IMPORT_XMEM_TOOLS_AVAILABLE] = {"xmem.dll!XMemIsToolsMemAvailable", title_xmem_tools_available_import},
+    [TITLE_IMPORT_CRITICAL_INIT_BASIC] = {"InitializeCriticalSection", title_critical_init_basic_import},
+    [TITLE_IMPORT_CRITICAL_INIT_SPIN] = {"InitializeCriticalSectionAndSpinCount", title_critical_init_spin_import},
     [TITLE_IMPORT_COMMAND_LINE_A] = {"api-ms-win-core-processenvironment-l1-1-0.dll!GetCommandLineA", title_command_line_a_import},
     [TITLE_IMPORT_COMMAND_LINE_W] = {"api-ms-win-core-processenvironment-l1-1-0.dll!GetCommandLineW", title_command_line_w_import},
     [TITLE_IMPORT_STARTUP_INFO_W] = {"api-ms-win-core-processthreads-l1-1-0.dll!GetStartupInfoW", title_startup_info_w_import},

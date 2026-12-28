@@ -3,6 +3,9 @@ import ctypes
 import hashlib
 import json
 import mmap
+import os
+from pathlib import Path, PureWindowsPath
+import stat
 
 
 def fields(kind, names):
@@ -42,6 +45,96 @@ class PairDetails(ctypes.Structure):
 
 class ProcessReport(ctypes.Structure):
     _fields_ = [("group", Report)] + fields(ctypes.c_uint32, "entryBlocker entryAttempted processContextReady reserved")
+
+
+class StorageReport(ctypes.Structure):
+    _fields_ = [("process", ProcessReport)] + fields(ctypes.c_uint32,
+        "filesOpened filesClosed fileReads fileError storageProbePassed storageProbeError")
+
+
+OpenFile = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p,
+                           ctypes.POINTER(ctypes.c_uint64))
+ReadFile = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint64,
+                           ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))
+CloseFile = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32)
+
+
+class FileHost(ctypes.Structure):
+    _fields_ = [("context", ctypes.c_void_p), ("open", OpenFile), ("read", ReadFile), ("close", CloseFile)]
+
+
+def file_host(root):
+    files = {}
+    windows_reserved = getattr(os.path, "isreserved", None)
+
+    def identity(info):
+        # Windows pathname and descriptor stat can expose different time fields.
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    def regular(path):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise PermissionError(path)
+        return identity(info)
+
+    @OpenFile
+    def open_file(_, index, name, size):
+        basename = name.decode("ascii")
+        path = root / basename
+        reserved = windows_reserved(basename) if windows_reserved else PureWindowsPath(basename).is_reserved()
+        if path.parent != root or reserved or index in files:
+            return 5
+        try:
+            before = regular(path)
+            descriptor = os.open(path, os.O_RDONLY | os.O_BINARY)
+            confirmed = False
+            try:
+                confirmed = identity(os.fstat(descriptor)) == before == regular(path)
+            finally:
+                if not confirmed:
+                    os.close(descriptor)
+            if not confirmed:
+                return 30
+            size[0] = before[2]
+            files[index] = path, descriptor, before
+            return 0
+        except FileNotFoundError:
+            return 2
+        except PermissionError:
+            return 5
+        except OSError:
+            return 30
+
+    @ReadFile
+    def read_file(_, index, offset, target, length, actual):
+        if index not in files:
+            return 6
+        path, descriptor, original = files[index]
+        try:
+            if regular(path) != original or identity(os.fstat(descriptor)) != original:
+                return 30
+            os.lseek(descriptor, offset, os.SEEK_SET)
+            data = os.read(descriptor, length)
+            if regular(path) != original or identity(os.fstat(descriptor)) != original:
+                return 30
+            ctypes.memmove(target, data, len(data))
+            actual[0] = len(data)
+            return 0
+        except OSError:
+            return 30
+
+    @CloseFile
+    def close_file(_, index):
+        if index not in files:
+            return 6
+        _, descriptor, _ = files.pop(index)
+        try:
+            os.close(descriptor)
+            return 0
+        except OSError:
+            return 30
+
+    return FileHost(None, open_file, read_file, close_file), files
 
 
 class ProcessMemory(ctypes.Structure):
@@ -93,26 +186,32 @@ def run_group(path, identity, names):
 def run_process(path, identity, main_path, expected, plan):
     names = [entry["name"] for entry in plan]
     library = ctypes.WinDLL(str(path))
-    run = library.metalcity_attempt_title_process_v1
-    run.argtypes = [ctypes.c_char_p, ctypes.POINTER(ProcessReport), ctypes.POINTER(Module), ctypes.c_uint32,
-                    ctypes.c_void_p, ctypes.c_size_t]
+    run = library.metalcity_attempt_title_process_v2
+    run.argtypes = [ctypes.c_char_p, ctypes.POINTER(StorageReport), ctypes.POINTER(Module), ctypes.c_uint32,
+                    ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(FileHost)]
     run.restype = ctypes.c_int32
+    host, files = file_host(Path(main_path).resolve().parent)
     with open(main_path, "rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_COPY) as data:
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError("Mapped executable identity differs from the native plan")
         input_region = (ctypes.c_ubyte * len(data)).from_buffer(data)
         try:
             for _ in range(2):
-                report, modules = ProcessReport(), (Module * len(names))()
+                storage, modules = StorageReport(), (Module * len(names))()
                 before = memory_snapshot()
-                status = run(identity.encode("ascii"), ctypes.byref(report), modules, len(names),
-                             ctypes.addressof(input_region), len(data))
+                status = run(identity.encode("ascii"), ctypes.byref(storage), modules, len(names),
+                             ctypes.addressof(input_region), len(data), ctypes.byref(host))
+                report = storage.process
                 print(json.dumps({"status": status, **as_dict(report),
+                                  "storage": {key: getattr(storage, key) for key in
+                                              ("filesOpened", "filesClosed", "fileReads", "fileError",
+                                               "storageProbePassed", "storageProbeError")},
                                   "memory": {"before": before, "after": memory_snapshot()},
                                   "modules": {name: as_dict(row) for name, row in zip(names, modules)}}, indent=2),
                       flush=True)
                 if (status or report.group.registered != len(names) or not report.processContextReady or
-                        report.group.liveAllocations or report.group.liveSlots):
+                        report.group.liveAllocations or report.group.liveSlots or files or
+                        storage.filesOpened != storage.filesClosed or not storage.storageProbePassed or storage.storageProbeError):
                     raise ValueError("Guarded executable session failed mapping, binding or cleanup")
                 for entry, row in zip(plan, modules):
                     if (row.inspection.imports != entry["imports"] or row.inspection.invalidBindings or
@@ -124,4 +223,6 @@ def run_process(path, identity, main_path, expected, plan):
                         report.entryAttempted or not report.entryBlocker):
                     raise ValueError("Executable mapping or startup gate differs from the checked plan")
         finally:
+            for _, descriptor, _ in files.values():
+                os.close(descriptor)
             del input_region

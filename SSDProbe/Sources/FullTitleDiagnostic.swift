@@ -300,7 +300,8 @@ enum FullTitleDiagnostic {
                                                 backingBytes: startup.guestImageBytes)
                 log.append(contentsOf: verification.lines)
                 if includePair && verification.verified {
-                    log.append(contentsOf: TitleBoundaryDiagnostic.run(includeGroup: true, executable: verification.executable))
+                    log.append(contentsOf: TitleBoundaryDiagnostic.run(includeGroup: true, executable: verification.executable,
+                                                                        folder: folder))
                 } else if includePair {
                     log.append("Paired initialization skipped after SSD identity failure")
                 }

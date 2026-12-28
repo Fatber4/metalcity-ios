@@ -1,6 +1,7 @@
 #include "GuestSSDFile.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <string.h>
 #include <unistd.h>
 
 enum { NotFound = 5, IO = 8, Permission = 9, Changed = 10, Overflow = 12 };
@@ -29,7 +30,14 @@ void metalcity_ssd_directory_close(MetalCitySSDFile *file) {
 }
 
 uint32_t metalcity_ssd_file_open(MetalCitySSDFile *file, uint64_t *size) {
-    int fd = openat(file->directory, selected_name(file), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    return metalcity_ssd_file_open_named(file, selected_name(file), size);
+}
+
+uint32_t metalcity_ssd_file_open_named(MetalCitySSDFile *file, const char *name, uint64_t *size) {
+    size_t length = strnlen(name, sizeof file->name);
+    if (file->file >= 0 || !length || length == sizeof file->name || strchr(name, '/') ||
+        strchr(name, '\\') || name[length - 1] == '.' || name[length - 1] == ' ') return Permission;
+    int fd = openat(file->directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return failed(file);
     uint32_t status = 0;
     if (fstat(fd, &file->identity) < 0) status = failed(file);
@@ -39,6 +47,7 @@ uint32_t metalcity_ssd_file_open(MetalCitySSDFile *file, uint64_t *size) {
         return status;
     }
     file->file = fd;
+    memcpy(file->name, name, length + 1);
     *size = (uint64_t)file->identity.st_size;
     status = metalcity_ssd_file_validate(file);
     if (status) metalcity_ssd_file_close(file);
@@ -47,7 +56,8 @@ uint32_t metalcity_ssd_file_open(MetalCitySSDFile *file, uint64_t *size) {
 
 uint32_t metalcity_ssd_file_validate(MetalCitySSDFile *file) {
     struct stat named;
-    if (fstatat(file->directory, selected_name(file), &named, AT_SYMLINK_NOFOLLOW) < 0) return failed(file);
+    if (file->file < 0) return IO;
+    if (fstatat(file->directory, file->name, &named, AT_SYMLINK_NOFOLLOW) < 0) return failed(file);
     const struct stat *original = &file->identity;
     if (!S_ISREG(named.st_mode) || named.st_dev != original->st_dev || named.st_ino != original->st_ino ||
         named.st_size != original->st_size || named.st_mtimespec.tv_sec != original->st_mtimespec.tv_sec ||
@@ -74,5 +84,6 @@ uint32_t metalcity_ssd_file_read(MetalCitySSDFile *file, uint64_t offset, uint8_
 uint32_t metalcity_ssd_file_close(MetalCitySSDFile *file) {
     int fd = file->file;
     file->file = -1;
+    file->name[0] = 0;
     return fd >= 0 && close(fd) < 0 ? failed(file) : 0;
 }

@@ -76,6 +76,113 @@ static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
     return cpu->gs_base == (u64)test_crt.teb ? &test_crt : NULL;
 }
 
+static u32 synthetic_open(void *context, u32 index, const char *path, u64 *size) {
+    unsigned *live = context;
+    if (*live || index || strcmp(path, "fixture.bin")) return 2;
+    *live = 1;
+    *size = (1ull << 32) + 32;
+    return 0;
+}
+
+static u32 synthetic_read(void *context, u32 index, u64 offset, u8 *data, u32 count, u32 *actual) {
+    if (*(unsigned *)context != 1 || index || offset != (1ull << 32) + 30 || count != 2) return 995;
+    data[0] = 0x41;
+    data[1] = 0x42;
+    *actual = 2;
+    return 0;
+}
+
+static u32 synthetic_close(void *context, u32 index) {
+    unsigned *live = context;
+    if (!*live || index) return 6;
+    *live = 0;
+    return 0;
+}
+
+__declspec(dllexport) unsigned title_startup_storage_test(void) {
+    unsigned live = 0, failure = 0;
+    MetalCityTitleFileHost host = {&live, synthetic_open, synthetic_read, synthetic_close};
+    MetalCityTitleStorageReport report = {0};
+    TitleFileSession session = {.host = &host, .report = &report, .nextHandle = 0x10000};
+    title_files = &session;
+    test_teb = test_crt.teb;
+    Cpu cpu = {.gs_base = (u64)test_teb};
+    memset(exception_storage, 0, sizeof exception_storage);
+    u8 *stack = exception_storage + 256;
+    cpu.r[4] = (u64)stack;
+    st64(test_teb + 8, (u64)stack + 128);
+    st64(test_teb + 16, (u64)stack);
+    st64(stack + 40, 3);
+    cpu.r[1] = (u64)exception_storage;
+    cpu.r[2] = 0x80000000u;
+    memcpy(exception_storage, "G:\\..\\fixture.bin", sizeof "G:\\..\\fixture.bin");
+    title_create_file_a_import(&cpu);
+    if (cpu.r[0] != UINT64_MAX || report.filesOpened || report.fileError != 123) failure = 1;
+    const char name[] = "G:\\fixture.bin";
+    for (unsigned i = 0; i < sizeof name; ++i) st16(exception_storage + 2 * i, name[i]);
+    title_create_file_w_import(&cpu);
+    u64 handle = cpu.r[0];
+    if (handle == UINT64_MAX || !live || report.filesOpened != 1) failure = 2;
+    cpu.r[1] = handle;
+    cpu.r[2] = (u64)exception_storage + 64;
+    title_file_size_ex_import(&cpu);
+    if (!cpu.r[0] || ld64(exception_storage + 64) != (1ull << 32) + 32) failure = 3;
+    cpu.r[2] = (u64)(int64_t)-2;
+    cpu.r[8] = (u64)exception_storage + 72;
+    cpu.r[9] = 2;
+    title_file_seek_ex_import(&cpu);
+    if (!cpu.r[0] || ld64(exception_storage + 72) != (1ull << 32) + 30) failure = 4;
+    st64(stack + 40, 0);
+    cpu.r[2] = (u64)exception_storage + 80;
+    cpu.r[8] = 8;
+    cpu.r[9] = (u64)exception_storage + 96;
+    title_read_file_import(&cpu);
+    if (!cpu.r[0] || ld16(exception_storage + 80) != 0x4241 || ld32(exception_storage + 96) != 2) failure = 5;
+    title_read_file_import(&cpu);
+    if (!cpu.r[0] || ld32(exception_storage + 96)) failure = 6;
+    cpu.r[2] = 0;
+    cpu.r[8] = 0;
+    cpu.r[9] = 0;
+    title_file_seek_ex_import(&cpu);
+    cpu.r[2] = (u64)exception_storage + 80;
+    cpu.r[8] = 8;
+    cpu.r[9] = (u64)exception_storage + 96;
+    title_read_file_import(&cpu);
+    if (cpu.r[0] || report.fileError != 995 || ld32(exception_storage + 96) ||
+        ld16(exception_storage + 80) != 0x4241) failure = 7;
+    title_files_finish();
+    title_close_file_import(&cpu);
+    if (cpu.r[0] || live || report.filesClosed != 1 || report.fileError != 6 || report.fileReads != 3) failure = 8;
+    title_files = NULL;
+    test_teb = NULL;
+    return failure;
+}
+
+__declspec(dllexport) unsigned title_xmem_heap_test(void) {
+    Cpu cpu = {0};
+    cpu.r[1] = 16;
+    cpu.r[2] = 5ull << 24;
+    title_xmem_alloc_default_import(&cpu);
+    u64 pointer = cpu.r[0];
+    if (!pointer || pointer % 32 || !title_access(pointer, 16, 0xc0000000u, 0) ||
+        title_access(pointer, 17, 0xc0000000u, 0)) return 1;
+    cpu.r[1] = pointer;
+    title_free_import(&cpu);
+    if (!title_heap_bytes || title_heap_free_owned(pointer + 1, cpu.r[2]) ||
+        title_heap_free_owned(pointer, 0)) return 2;
+    title_xmem_free_default_import(&cpu);
+    if (title_heap_bytes || title_access(pointer, 1, 0x40000000u, 0)) return 3;
+    cpu.r[1] = 16;
+    const u64 unsupported[] = {1ull << 33, 128ull << 16, 17ull << 24};
+    for (unsigned i = 0; i < sizeof unsupported / sizeof *unsupported; ++i) {
+        cpu.r[2] = unsupported[i];
+        title_xmem_alloc_default_import(&cpu);
+        if (cpu.r[0] || title_heap_bytes) return 4;
+    }
+    heap_releases = 0;
+    return 0;
+}
+
 __declspec(dllexport) unsigned title_process_state_test(u32 pid, u32 startupBytes) {
     TitleProcessState process = {0};
     Cpu cpu = {0};

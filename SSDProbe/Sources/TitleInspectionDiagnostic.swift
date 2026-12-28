@@ -11,6 +11,10 @@ enum TitleInspectionDiagnostic {
     private typealias AttemptProcess = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleProcessReport>,
                                                         UnsafeMutablePointer<MetalCityTitleGroupModule>, UInt32,
                                                         UnsafePointer<UInt8>, Int) -> Int32
+    private typealias AttemptStorageProcess = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleStorageReport>,
+                                                               UnsafeMutablePointer<MetalCityTitleGroupModule>, UInt32,
+                                                               UnsafePointer<UInt8>, Int,
+                                                               UnsafePointer<MetalCityTitleFileHost>) -> Int32
     private static let maximumStartupLibrary = 128 * 1024 * 1024
 
     private struct StartupModule: Decodable {
@@ -100,7 +104,7 @@ enum TitleInspectionDiagnostic {
     private enum ManifestError: Error { case invalid }
 
     static func run(checkInitialization: Bool = false, allowAttach: Bool = false, includeGroup: Bool = false,
-                    executable: Data? = nil) -> [String] {
+                    executable: Data? = nil, folder: URL? = nil) -> [String] {
         EmbeddedARM64Library.measure { lines in
             lines.append("MetalCity runtime binding report v1")
             if checkInitialization {
@@ -169,7 +173,7 @@ enum TitleInspectionDiagnostic {
                                   $0.staticUnresolved <= $0.imports &&
                                   $0.name.range(of: #"^[a-zA-Z0-9._+\-]{1,125}\.(dll|exe)$"#,
                                                 options: .regularExpression) != nil }),
-                              (value.startupProcessVersion == 1
+                              (value.startupProcessVersion == 1 || value.startupProcessVersion == 2
                                 ? processes.count == 1 && modules.last?.isExecutable == true
                                 : value.startupProcessVersion == nil && processes.isEmpty),
                               let bytes = value.libraryBytes, bytes <= UInt64(maximumStartupLibrary),
@@ -321,7 +325,8 @@ enum TitleInspectionDiagnostic {
                     if includeGroup {
                         if attempt && cleanupOK, let modules = manifest.startupModules {
                             runGroup(modules, identity: manifest.identity, handle: handle,
-                                     executable: executable, log: &log)
+                                     executable: executable, processVersion: manifest.startupProcessVersion,
+                                     folder: folder, log: &log)
                         } else {
                             log.append("Shared DLL startup unavailable for this package or closed by the execution prerequisites")
                         }
@@ -335,7 +340,8 @@ enum TitleInspectionDiagnostic {
     }
 
     private static func runGroup(_ modules: [StartupModule], identity: String,
-                                 handle: UnsafeMutableRawPointer, executable: Data?, log: inout [String]) {
+                                 handle: UnsafeMutableRawPointer, executable: Data?,
+                                 processVersion: UInt32?, folder: URL?, log: inout [String]) {
         var report = MetalCityTitleGroupReport()
         var rows = Array(repeating: MetalCityTitleGroupModule(), count: modules.count)
         let status: Int32
@@ -354,15 +360,41 @@ enum TitleInspectionDiagnostic {
                 log.append("Executable process preflight requires verified PE bytes from the selected SSD")
                 return
             }
-            guard let entry = EmbeddedARM64Library.symbol("metalcity_attempt_title_process_v1", in: handle, lines: &log)
+            let symbol = processVersion == 2 ? "metalcity_attempt_title_process_v2" : "metalcity_attempt_title_process_v1"
+            guard let entry = EmbeddedARM64Library.symbol(symbol, in: handle, lines: &log)
             else { return }
-            let start = unsafeBitCast(entry, to: AttemptProcess.self)
             var process = MetalCityTitleProcessReport()
-            status = executable.withUnsafeBytes { bytes in
-                guard let source = bytes.bindMemory(to: UInt8.self).baseAddress else { return 1 }
-                return identity.withCString { input in
-                    rows.withUnsafeMutableBufferPointer { buffer in
-                        start(input, &process, buffer.baseAddress!, UInt32(buffer.count), source, bytes.count)
+            if processVersion == 2 {
+                guard let folder, folder.startAccessingSecurityScopedResource() else {
+                    log.append("Shared startup gated because the selected SSD folder could not be reopened.")
+                    return
+                }
+                defer { folder.stopAccessingSecurityScopedResource() }
+                let storage = TitleSSDStorage(folder: folder)
+                var callbacks = storage.callbacks()
+                let start = unsafeBitCast(entry, to: AttemptStorageProcess.self)
+                var result = MetalCityTitleStorageReport()
+                status = withExtendedLifetime(storage) {
+                    executable.withUnsafeBytes { bytes in
+                        guard let source = bytes.bindMemory(to: UInt8.self).baseAddress else { return 1 }
+                        return identity.withCString { input in
+                            rows.withUnsafeMutableBufferPointer { buffer in
+                                start(input, &result, buffer.baseAddress!, UInt32(buffer.count), source, bytes.count, &callbacks)
+                            }
+                        }
+                    }
+                }
+                process = result.process
+                log.append("Shared SSD path probe \(result.storageProbePassed == 1 ? "PASS" : "FAIL"), Win32 error \(result.storageProbeError)")
+                log.append("Shared SSD opened \(result.filesOpened), closed \(result.filesClosed), read calls \(result.fileReads), last Win32 error \(result.fileError)")
+            } else {
+                let start = unsafeBitCast(entry, to: AttemptProcess.self)
+                status = executable.withUnsafeBytes { bytes in
+                    guard let source = bytes.bindMemory(to: UInt8.self).baseAddress else { return 1 }
+                    return identity.withCString { input in
+                        rows.withUnsafeMutableBufferPointer { buffer in
+                            start(input, &process, buffer.baseAddress!, UInt32(buffer.count), source, bytes.count)
+                        }
                     }
                 }
             }

@@ -130,7 +130,8 @@ def build_main(scratch, root, batch, report, inventory, order, modules, runtime_
     )
     sections, ranges = image_layout(pe)
     resolver = ImportResolver(list(inventory.values()))
-    bindings, targets, indices, missing = resolve_startup_imports(meta["imports"], resolver, order, modules)
+    bindings, targets, indices, missing, details = resolve_startup_imports(meta["imports"], resolver, order, modules,
+                                                                          storage=True)
     expected_slots = [(slot["iatRVA"], pe.at("<Q", slot["iatRVA"])[0]) for slot in meta["imports"]]
     if len({rva for rva, _ in expected_slots}) != len(expected_slots):
         raise ValueError("Duplicate executable IAT slot")
@@ -162,4 +163,4 @@ def build_main(scratch, root, batch, report, inventory, order, modules, runtime_
                  imageBytes=pe.image_size, entryRVA=hex(pe.entry), isExecutable=True, selectedFunctions=len(roots),
                  liftedFunctions=row["functions"], externalFileBytes=len(data), stackReserve=pe.stack_reserve,
                  directTargetsOutsideSlice=len(pending), expectedRelocations=meta["relocations"].get("10", 0))
-    return header, [source, table], audit, plan, missing
+    return header, [source, table], audit, plan, missing, details

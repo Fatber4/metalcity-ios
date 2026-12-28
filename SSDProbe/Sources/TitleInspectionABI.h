@@ -42,3 +42,16 @@ typedef struct {
     MetalCityTitleGroupReport group;
     uint32_t entryBlocker, entryAttempted, processContextReady, reserved;
 } MetalCityTitleProcessReport;
+
+typedef struct {
+    void *context;
+    uint32_t (*open)(void *, uint32_t, const char *, uint64_t *);
+    uint32_t (*read)(void *, uint32_t, uint64_t, uint8_t *, uint32_t, uint32_t *);
+    uint32_t (*close)(void *, uint32_t);
+} MetalCityTitleFileHost;
+
+typedef struct {
+    MetalCityTitleProcessReport process;
+    uint32_t filesOpened, filesClosed, fileReads, fileError;
+    uint32_t storageProbePassed, storageProbeError;
+} MetalCityTitleStorageReport;

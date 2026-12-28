@@ -87,6 +87,27 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### Shared startup services (0.4.27)
+
+The shared process resolves read-only Win32 file opens, synchronous reads, file sizes, 64-bit seeks and file-handle closes. It serves up to eight owned handles for regular files directly under the selected SSD folder. It stages up to 64 KiB per guest read in 4 KiB host requests and checks the backing file identity before and after each request. The iOS host reuses the SSD bridge's directory, identity and positional I/O operations. The independent storage probe checks the executable header through these same adapters and records its result separately from guest calls made during DLL initialization. Windows access modes beyond the bounded read-only subset, subdirectories, asynchronous I/O, CRT stream objects and non-file handles remain outside this provider. [Win32 file creation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfile2) · [Win32 seeking](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfilepointer)
+
+The CPU XMem provider implements the default allocation and release entry points and the retail tools-memory query. It adapts the pinned upstream attribute layout and accounts for alignment in the existing guest heap budget. The main executable exports a table of allocation hooks. Each hook leads to a lifted function that can dispatch through a guest pointer. Those functions require checked executable coverage and verified dynamic dispatch before the hook-dependent calls can run. GPU allocations, physical pages and 32-bit address reservations require their own checked memory providers. The reviewed upstream D3D12 initialization depends on those providers as well as native queue, descriptor and resource lifetimes. [Pinned BareMetalVI-iOS XMem](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/modules/xmem.rs)
+
+| Reachable module | Windows live IAT | Lifecycle or first static gap |
+| --- | ---: | --- |
+| VCRuntime140 | 41/41 | Attach and detach returned 1 |
+| Bink2Scarlett | 38/60 | XMemFree |
+| VCRuntime140_1 | 34/34 | Attach and detach returned 1 |
+| MSVCP140 | 75/187 | _callnewh |
+| XboxBvhBuilder | 42/57 | D3D12SerializeVersionedRootSignature |
+| FidelityFX loader | 22/22 | Attach and detach returned 1 |
+| libHttpClient.GDK | 87/198 | _fseeki64 |
+| Main executable | 281/587 | SetProcessPriorityBoost |
+
+The private import report records every ordinary IAT slot, its provider and resolution. Windows bound 620/1,186 slots. The 566 unresolved slots represent 461 distinct provider-and-symbol pairs across the reachable images. Three static TLS blocks were installed, and no real TLS callbacks ran. The main executable entry still requires the complete checked lift, remaining providers and successful dependency initialization. [Combined storage preflight](CONTROLLED_DLL_INITIALIZATION.md#combined-startup-services-preflight-0427)
+
+The two Windows sessions passed the independent SSD path probe and the three eligible DLL lifecycles. The measured sessions took 45.0 ms and 40.6 ms, with a peak working set of approximately 320 MiB. Both finished with zero live allocations or runtime slots. The three DLL lifecycles made no file calls. The Windows regression suite passed all 66 tests.
+
 ### Shared guarded process preflight (0.4.26)
 
 The private process preflight registers the main executable alongside seven reachable DLLs in the checked RT_MULTI registry. It maps the original PE headers and section bytes from the verified SSD input into a temporary guest image. The executable's original bytes stay outside the framework. The loader applies DIR64 relocations, checks the original IAT values before writing bindings and verifies the resulting cross-module targets. The session owns the initial stack, TEB, a minimal PEB with the executable image base, command line, and three static TLS blocks. The process adapters expose named Win32 behavior for this isolated guest, with no inherited handles or environment.

@@ -47,6 +47,19 @@ static void title_critical_init_import(Cpu *cpu) {
     if (!cpu->r[0]) title_error(cpu, error);
 }
 
+static void title_critical_init_spin_import(Cpu *cpu) {
+    cpu->r[8] = 0;
+    title_critical_init_import(cpu);
+}
+
+static void title_critical_init_basic_import(Cpu *cpu) {
+    u64 result = cpu->r[0];
+    cpu->r[2] = 0;
+    title_critical_init_spin_import(cpu);
+    if (!cpu->r[0]) rt_trap("InitializeCriticalSection: invalid or exhausted guest section");
+    cpu->r[0] = result;
+}
+
 static void title_critical_enter_import(Cpu *cpu) {
     u8 *address = title_guest_output(cpu->r[1], TITLE_CS_BYTES, 8);
     u8 *owner = title_active_teb(cpu);
