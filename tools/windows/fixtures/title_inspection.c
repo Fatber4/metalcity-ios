@@ -35,6 +35,7 @@ struct TitleImage {
     const RtUnit *unit;
     const u8 *bytes;
     u64 size, preferred;
+    u32 headers;
     const TitleSection *sections;
     unsigned sectionCount;
     const TitleFixup *fixups;
@@ -101,7 +102,11 @@ static int in_section(const TitleImage *image, u64 rva, u32 width, u32 required,
 
 static int in_registered_image(const TitleImage *image, u64 ptr, u32 width, u32 required, u32 forbidden) {
     u64 base = (u64)*image->unit->img;
-    return base && ptr >= base && in_section(image, ptr - base, width, required, forbidden);
+    if (!base || ptr < base) return 0;
+    u64 rva = ptr - base;
+    if (required == 0x40000000u && !(forbidden & 0x40000000u) &&
+        rva < image->headers && width <= image->headers - rva) return 1;
+    return in_section(image, rva, width, required, forbidden);
 }
 
 #ifdef TITLE_CHECKED_RUNTIME
@@ -227,6 +232,10 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
 }
 
 static u32 title_module_references[TITLE_MODULE_LIMIT];
+
+#ifdef TITLE_CHECKED_RUNTIME
+#include "title_memory_guard.h"
+#endif
 
 static const TitleImage *title_image_at(unsigned index) {
     if (index >= images_n()) return NULL;
@@ -454,13 +463,12 @@ static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
     return report->supported == report->bound;
 }
 
-static void clear_registry(void) {
+static void reset_guest_services(void) {
 #ifdef TITLE_CHECKED_RUNTIME
     title_seh_reset();
 #endif
     title_thread_notices_reset();
     title_crt_exit_reset();
-    title_pointer_cookie_set(0);
     title_exception_filters_reset();
     title_narrow_arguments_reset();
     title_narrow_environment_reset();
@@ -468,6 +476,11 @@ static void clear_registry(void) {
     title_fls_reset();
     title_critical_reset();
     title_heap_clear();
+}
+
+static void clear_registry(void) {
+    reset_guest_services();
+    title_pointer_cookie_set(0);
     for (unsigned i = 0; i < n_imps; ++i) {
         free((void *)imps[i].name);
         memset(&imps[i], 0, sizeof imps[i]);
@@ -488,15 +501,17 @@ static void clear_registry(void) {
 #ifdef TITLE_CHECKED_RUNTIME
 #include "title_checked_runtime_probe.h"
 #include "title_seh_probe.h"
+#include "title_real_attach.h"
 #endif
 
 static int32_t verify(const char *identity, MetalCityTitleInspection *report, MetalCityTitleInspection *dependency,
-                      MetalCityTitlePairDetails *details) {
+                      MetalCityTitlePairDetails *details, MetalCityTitleAttachReport *attach) {
     if (!identity || !report || !dependency || report == dependency || !details ||
         __atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) return 1;
     memset(report, 0, sizeof *report);
     memset(dependency, 0, sizeof *dependency);
     memset(details, 0, sizeof *details);
+    if (attach) memset(attach, 0, sizeof *attach);
     TitleThreadContext guest = {0};
     u8 *teb = guest.teb;
     int32_t status = 2;
@@ -567,10 +582,42 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
         status = 10 + seh;
         goto cleanup;
     }
+    int memory = title_check_memory_fixture(&guest);
+    if (memory) {
+        status = 30 + memory;
+        goto cleanup;
+    }
+#if TITLE_HAS_DEPENDENCY && TITLE_ATTACH_ELIGIBLE
+    if (attach && report->bound == report->imports && dependency->bound == dependency->imports) {
+        while (n_imps > verifiedTokens) {
+            --n_imps;
+            free((void *)imps[n_imps].name);
+            memset(&imps[n_imps], 0, sizeof imps[n_imps]);
+        }
+        unsigned fixtureIndex = 1 + TITLE_HAS_DEPENDENCY;
+        free(images[fixtureIndex].hash);
+        memset(&images[fixtureIndex], 0, sizeof images[fixtureIndex]);
+        *seh_image.unit->img = NULL;
+        __atomic_store_n(&n_images, fixtureIndex, __ATOMIC_RELEASE);
+        free(seh_buffer);
+        seh_buffer = NULL;
+        title_run_real_attach(&guest, attach);
+    }
+#endif
 #endif
     status = 0;
 cleanup:
+    if (attach) {
+        for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i)
+            attach->releasedAllocations += title_heap[i].pointer != NULL;
+        attach->releasedSlots = title_guest_slots();
+    }
     clear_registry();
+    if (attach) {
+        for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i)
+            attach->liveAllocations += title_heap[i].pointer != NULL;
+        attach->liveSlots = title_guest_slots();
+    }
     rt_thread_init(NULL, NULL, NULL);
     title_session_teb = NULL;
     title_session_context = NULL;
@@ -595,18 +642,25 @@ done:
 int32_t metalcity_verify_title_imports_v2(const char *identity, MetalCityTitleInspection *report) {
     MetalCityTitleInspection dependency;
     MetalCityTitlePairDetails details;
-    return verify(identity, report, &dependency, &details);
+    return verify(identity, report, &dependency, &details, NULL);
 }
 
 #if TITLE_HAS_DEPENDENCY
 int32_t metalcity_verify_title_dependency_v1(const char *identity, MetalCityTitleInspection *report,
                                             MetalCityTitleInspection *dependency) {
     MetalCityTitlePairDetails details;
-    return verify(identity, report, dependency, &details);
+    return verify(identity, report, dependency, &details, NULL);
 }
 
 int32_t metalcity_verify_title_dependency_v2(const char *identity, MetalCityTitleInspection *report,
                                             MetalCityTitleInspection *dependency, MetalCityTitlePairDetails *details) {
-    return verify(identity, report, dependency, details);
+    return verify(identity, report, dependency, details, NULL);
+}
+
+int32_t metalcity_attempt_title_attach_v1(const char *identity, MetalCityTitleInspection *report,
+                                         MetalCityTitleInspection *dependency, MetalCityTitlePairDetails *details,
+                                         MetalCityTitleAttachReport *attach) {
+    if (!attach) return 1;
+    return verify(identity, report, dependency, details, attach);
 }
 #endif

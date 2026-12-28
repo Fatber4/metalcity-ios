@@ -4,6 +4,7 @@ enum TitleInspectionDiagnostic {
     private typealias Inspect = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>) -> Int32
     private typealias InspectPair = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>) -> Int32
     private typealias InspectPairDetails = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitlePairDetails>) -> Int32
+    private typealias AttemptAttach = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitlePairDetails>, UnsafeMutablePointer<MetalCityTitleAttachReport>) -> Int32
 
     private struct Dependency: Decodable {
         let imageBytes: UInt64
@@ -40,6 +41,7 @@ enum TitleInspectionDiagnostic {
         let initializationPlan: InitializationPlan?
         let runtimeAdapterChecks: UInt32?
         let exceptionDispatchChecks: UInt32?
+        let memoryRollbackChecks, controlledAttachVersion: UInt32?
     }
 
     private struct InitializationPlan: Decodable {
@@ -68,14 +70,13 @@ enum TitleInspectionDiagnostic {
                 if module.tls { log.append("\(role) requires a verified TLS setup and callback path") }
                 if module.delayImportsPresent { log.append("\(role) requires delay-import support") }
                 if module.exceptionBytes > 0 { log.append("\(role) title-specific exception handler execution unverified") }
-                log.append("\(role) initializer NOT RUN")
             }
         }
     }
 
     private enum ManifestError: Error { case invalid }
 
-    static func run(checkInitialization: Bool = false) -> [String] {
+    static func run(checkInitialization: Bool = false, allowAttach: Bool = false) -> [String] {
         EmbeddedARM64Library.measure { lines in
             lines.append("MetalCity runtime binding report v1")
             if checkInitialization {
@@ -84,7 +85,6 @@ enum TitleInspectionDiagnostic {
                 let memory = MemorySnapshot.current()
                 let budget = RuntimeMemoryBudget.plan(headroom: memory.availableBytes, workload: nil, requestedBlocks: 0)
                 lines.append("Initialization memory headroom \(budget.headroomBytes) bytes, footprint \(RDNA2CompilerDiagnostic.format(memory.footprintBytes)), default reserve \(budget.reserveBytes) bytes")
-                if let blocker = budget.blocker { lines.append(blocker.rawValue) }
             }
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
@@ -114,6 +114,10 @@ enum TitleInspectionDiagnostic {
                           value.dependency.map({ value.abiVersion == 2 && $0.isValid }) ?? true,
                           value.runtimeAdapterChecks.map({ $0 == 1 && value.abiVersion == 2 }) ?? true,
                           value.exceptionDispatchChecks.map({ $0 == 1 && value.runtimeAdapterChecks == 1 }) ?? true,
+                          value.memoryRollbackChecks.map({ $0 == 9 && value.exceptionDispatchChecks == 1 }) ?? true,
+                          value.controlledAttachVersion.map({ $0 == 1 && value.memoryRollbackChecks == 9 &&
+                              value.pairDetailsVersion == 2 && value.initializationPlan?.order == ["dependency", "primary"]
+                          }) ?? true,
                           value.pairDetailsVersion.map({ version in
                               version == 2 && value.dependency?.crossBindings != nil &&
                                   value.crossBindings.map { $0 <= (value.importsSupported ?? 0) } == true
@@ -137,8 +141,18 @@ enum TitleInspectionDiagnostic {
                 }
             ) { handle, log in
                 guard let manifest else { return }
+                let before = MemorySnapshot.current()
+                let pairBytes = manifest.imageBytes + (manifest.dependency?.imageBytes ?? 0)
+                // Include one extra image copy for fixture rollback and room for runtime bookkeeping.
+                let budget = RuntimeMemoryBudget.plan(headroom: before.availableBytes,
+                    workload: .init(cpuBytes: pairBytes * 2 + RuntimeMemoryBudget.fixtureWorkingBytes),
+                    requestedBlocks: 0)
+                let attempt = checkInitialization && allowAttach && manifest.controlledAttachVersion == 1 &&
+                    budget.blocker == nil
                 let symbol: String
-                if manifest.pairDetailsVersion == 2 {
+                if attempt {
+                    symbol = "metalcity_attempt_title_attach_v1"
+                } else if manifest.pairDetailsVersion == 2 {
                     symbol = "metalcity_verify_title_dependency_v2"
                 } else if manifest.dependency != nil {
                     symbol = "metalcity_verify_title_dependency_v1"
@@ -149,8 +163,12 @@ enum TitleInspectionDiagnostic {
                 var report = MetalCityTitleInspection()
                 var dependencyReport = MetalCityTitleInspection()
                 var details = MetalCityTitlePairDetails()
-                let before = MemorySnapshot.current()
+                var attach = MetalCityTitleAttachReport()
                 let status = manifest.identity.withCString { identity in
+                    if attempt {
+                        let execute = unsafeBitCast(entry, to: AttemptAttach.self)
+                        return execute(identity, &report, &dependencyReport, &details, &attach)
+                    }
                     if manifest.pairDetailsVersion == 2 {
                         let inspect = unsafeBitCast(entry, to: InspectPairDetails.self)
                         return inspect(identity, &report, &dependencyReport, &details)
@@ -168,7 +186,7 @@ enum TitleInspectionDiagnostic {
                     log.append("Synthetic runtime adapter checks \(result) (secure formatting, DLL filter, guest termination and checked frame unwind)")
                 }
                 if manifest.exceptionDispatchChecks == 1 {
-                    if status == 0 {
+                    if status == 0 || status >= 31 {
                         log.append("Synthetic lifted exception dispatch PASS, 11/11")
                     } else if status == 10 {
                         log.append("Synthetic lifted exception dispatch FAIL during fixture registration")
@@ -176,6 +194,15 @@ enum TitleInspectionDiagnostic {
                         log.append("Synthetic lifted exception dispatch FAIL, case \(status - 11)/11")
                     } else {
                         log.append("Synthetic lifted exception dispatch NOT RUN")
+                    }
+                }
+                if manifest.memoryRollbackChecks == 9 {
+                    if status == 0 {
+                        log.append("Checked lifted memory and CRT rollback PASS, 9/9")
+                    } else if (31...39).contains(status) {
+                        log.append("Checked lifted memory and CRT rollback FAIL, case \(status - 30)/9")
+                    } else {
+                        log.append("Checked lifted memory and CRT rollback NOT RUN")
                     }
                 }
                 log.append("Primary DLL")
@@ -195,14 +222,13 @@ enum TitleInspectionDiagnostic {
                         report.unresolved == manifest.importCount - report.bound && report.invalidBindings == 0 &&
                         report.liveAllocations == 0 && report.liveHandles == 0
                     log.append("Binding verification \(valid ? "PASS" : "FAIL"): supported \(report.supported), unresolved \(report.unresolved), invalid \(report.invalidBindings), \(report.bindingNs) ns")
-                    log.append("Initialization readiness: blocked")
                 }
                 let classifications = manifest.bindingStatuses ?? manifest.importStatuses
                 for (category, count) in classifications.sorted(by: { $0.key < $1.key }) {
                     log.append("Import classification \(category) \(count)")
                 }
                 log.append("Function mapping \(report.functions)/\(manifest.functionCount), code exports \(report.exportsMapped)/\(manifest.codeExportCount), \(report.mappingNs) ns")
-                log.append("Primary initialization disabled. TLS directory \(manifest.tls), exception metadata \(manifest.exceptionBytes) bytes")
+                log.append("Primary TLS directory \(manifest.tls), exception metadata \(manifest.exceptionBytes) bytes")
                 log.append("Primary cleanup \(report.liveAllocations) live runtime allocations, \(report.liveHandles) live guest handles")
                 if let dependency = manifest.dependency {
                     let valid = status == 0 && dependency.matches(dependencyReport)
@@ -214,7 +240,7 @@ enum TitleInspectionDiagnostic {
                     log.append("Dependency backing \(dependencyReport.imageBytes)/\(dependency.imageBytes) bytes, registration \(dependencyReport.registrationNs) ns, DIR64 \(dependencyReport.relocationNs) ns, mapping \(dependencyReport.mappingNs) ns")
                     log.append("Dependency imports: inspected \(dependencyReport.imports)/\(dependency.importCount), supported \(dependencyReport.supported), bound \(dependencyReport.bound), unresolved \(dependencyReport.unresolved), invalid \(dependencyReport.invalidBindings), \(dependencyReport.bindingNs) ns")
                     if let tls = dependency.tls, let exceptionBytes = dependency.exceptionBytes {
-                        log.append("Dependency initialization disabled. TLS directory \(tls), exception metadata \(exceptionBytes) bytes")
+                        log.append("Dependency TLS directory \(tls), exception metadata \(exceptionBytes) bytes")
                     }
                     log.append("Dependency cleanup \(dependencyReport.liveAllocations) live runtime allocations, \(dependencyReport.liveHandles) live guest handles")
                     log.append("Combined binding state")
@@ -234,12 +260,18 @@ enum TitleInspectionDiagnostic {
                             details.dependencyCrossBindings == dependency.crossBindings
                         log.append("Cross-module binding \(crossOK ? "PASS" : "FAIL"): primary \(details.primaryCrossBindings)/\(manifest.crossBindings ?? 0), dependency \(details.dependencyCrossBindings)/\(dependency.crossBindings ?? 0)")
                     }
-                    log.append("Combined initialization readiness: blocked")
                     if checkInitialization, let plan = manifest.initializationPlan {
                         plan.appendReadiness(to: &log)
                         if !cleanupOK || invalid != 0 { log.append("Binding or cleanup verification failed") }
                         if unresolved != 0 { log.append("Unresolved imports block attach: \(unresolved)") }
-                        log.append("Real DLL initialization blocked by unguarded lifted memory accesses and unverified CRT rollback")
+                        if attempt {
+                            appendAttach(attach, to: &log)
+                        } else {
+                            log.append("Both real DLL initializers NOT RUN")
+                            if !allowAttach { log.append("Synthetic execution boundary must pass before attach") }
+                            if manifest.controlledAttachVersion != 1 { log.append("Paired framework lacks controlled attach support") }
+                            if let blocker = budget.blocker { log.append(blocker.rawValue) }
+                        }
                     }
                 }
                 let footprint = [before.footprintBytes, after.footprintBytes].compactMap { $0 }.max()
@@ -247,5 +279,29 @@ enum TitleInspectionDiagnostic {
                 log.append("Before/after sample extrema \(RDNA2CompilerDiagnostic.format(footprint)) footprint, \(RDNA2CompilerDiagnostic.format(headroom)) minimum headroom")
             }
         }
+    }
+
+    private static func appendAttach(_ report: MetalCityTitleAttachReport, to log: inout [String]) {
+        log.append("MetalCity controlled real attach v1")
+        if report.benchmarkReads != 0 {
+            log.append("Registered header read benchmark, \(report.benchmarkReads) reads, reference \(report.benchmarkRawNs) ns, checked \(report.benchmarkCheckedNs) ns")
+        }
+        if report.eligibility == 0 { log.append("Native prerequisites blocked real DLL attach") }
+        let stages = [("VCRuntime attach", report.dependencyAttach), ("FidelityFX attach", report.primaryAttach),
+                      ("FidelityFX detach", report.primaryDetach), ("VCRuntime detach", report.dependencyDetach)]
+        for (name, stage) in stages {
+            guard stage.outcome != 0 else {
+                log.append("\(name) NOT RUN")
+                continue
+            }
+            let result = stage.outcome == 1 ? "returned \(stage.status)" : "stopped, outcome \(stage.outcome), status 0x\(String(stage.status, radix: 16))"
+            log.append("\(name) \(result), entry RVA 0x\(String(stage.entryRVA, radix: 16)), \(stage.imports) imports, \(stage.checkpoints) checkpoints, \(stage.memoryChecks) memory checks, \(stage.elapsedNs) ns")
+            if stage.faultAccess != 0 {
+                log.append("Memory violation at generated unit \(stage.sourceUnit) line \(stage.sourceLine), access \(stage.faultAccess), address 0x\(String(stage.faultAddress, radix: 16)), width \(stage.faultWidth)")
+            }
+        }
+        let clean = report.liveAllocations == 0 && report.liveSlots == 0
+        log.append("Pair attached \(report.attached == 1), detached \(report.detached == 1)")
+        log.append("Attach cleanup \(clean ? "PASS" : "FAIL"), released \(report.releasedAllocations) allocations and \(report.releasedSlots) runtime slots, live \(report.liveAllocations) allocations and \(report.liveSlots) slots")
     }
 }

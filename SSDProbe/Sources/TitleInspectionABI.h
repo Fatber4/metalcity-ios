@@ -12,3 +12,17 @@ typedef struct {
     uint64_t primaryGuestBase, dependencyGuestBase;
     uint32_t primaryCrossBindings, dependencyCrossBindings;
 } MetalCityTitlePairDetails;
+
+typedef struct {
+    uint64_t elapsedNs, memoryChecks, faultAddress, faultWidth;
+    uint32_t entryRVA, outcome, status, checkpoints, imports;
+    uint32_t faultAccess, sourceUnit, sourceLine;
+} MetalCityTitleAttachStage;
+
+typedef struct {
+    MetalCityTitleAttachStage dependencyAttach, primaryAttach, primaryDetach, dependencyDetach;
+    uint64_t benchmarkRawNs, benchmarkCheckedNs;
+    uint32_t benchmarkReads;
+    uint32_t eligibility, attached, detached, releasedAllocations, releasedSlots;
+    uint32_t liveAllocations, liveSlots;
+} MetalCityTitleAttachReport;

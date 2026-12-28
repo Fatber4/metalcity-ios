@@ -12,6 +12,7 @@ enum TitleBoundaryDiagnostic {
     private enum ManifestError: Error { case invalid }
 
     static func run() -> [String] {
+        var boundaryVerified = false
         var result = EmbeddedARM64Library.measure { lines in
             lines.append("MetalCity controlled DLL initialization v4")
             lines.append("Runtime process \(ProcessInfo.processInfo.processName)")
@@ -68,12 +69,12 @@ enum TitleBoundaryDiagnostic {
                 }
                 let ok = status == 0 && passed == UInt32(cases.count) && report.passed == passed &&
                     report.liveAllocations == 0 && report.liveHandles == 0 && report.reserved == 0
+                boundaryVerified = ok
                 log.append("Synthetic ARM64 execution boundary \(ok ? "PASS" : "FAIL"), \(passed)/\(cases.count), status \(status), \(EmbeddedARM64Library.elapsed(since: started))")
                 log.append("Synthetic cleanup \(ok ? "PASS" : "CHECK"), \(report.liveAllocations) live allocations, \(report.liveHandles) live handles")
             }
         }
-        result.append(contentsOf: TitleInspectionDiagnostic.run(checkInitialization: true))
-        result.append("VCRuntime initialization BLOCKED. FidelityFX loader initialization BLOCKED.")
+        result.append(contentsOf: TitleInspectionDiagnostic.run(checkInitialization: true, allowAttach: boundaryVerified))
         return result
     }
 }

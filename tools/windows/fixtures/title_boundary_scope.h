@@ -7,6 +7,7 @@ typedef struct {
     jmp_buf continuation;
     MetalCityBoundaryCase *result;
     uint32_t limit;
+    uintptr_t hostFrame;
 } TitleBoundaryScope;
 
 static _Thread_local TitleBoundaryScope *title_boundary_active;
@@ -38,6 +39,9 @@ void __sanitizer_cov_trace_pc(void) {
     if (!scope) return;
     if (scope->result->checks == scope->limit)
         title_boundary_stop(METALCITY_BOUNDARY_BUDGET, 0);
+    uintptr_t frame = (uintptr_t)__builtin_frame_address(0);
+    if (frame < scope->hostFrame && scope->hostFrame - frame > 65536)
+        title_boundary_stop(METALCITY_BOUNDARY_BUDGET, 1);
     ++scope->result->checks;
 }
 
@@ -49,6 +53,7 @@ static int title_boundary_run(TitleBoundaryBody body, void *input, uint32_t limi
     TitleBoundaryScope scope;
     scope.result = result;
     scope.limit = limit;
+    scope.hostFrame = (uintptr_t)__builtin_frame_address(0);
     *result = (MetalCityBoundaryCase){0};
     title_boundary_active = &scope;
 #ifdef _WIN32

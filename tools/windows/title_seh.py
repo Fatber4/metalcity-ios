@@ -14,6 +14,11 @@ from title_checked_runtime import build_runtime_archive
 IMPORTS = {
     "api-ms-win-core-errorhandling-l1-1-0.dll": ("RaiseException",),
     "api-ms-win-core-rtlsupport-l1-1-0.dll": ("RtlUnwind", "RtlUnwindEx"),
+    "api-ms-win-crt-heap-l1-1-0.dll": ("malloc", "free"),
+    "api-ms-win-crt-runtime-l1-1-0.dll": ("_crt_atexit", "_cexit"),
+    "api-ms-win-core-fibers-l1-1-0.dll": ("FlsAlloc",),
+    "api-ms-win-core-synch-l1-1-0.dll": ("InitializeCriticalSectionEx", "EnterCriticalSection"),
+    "api-ms-win-core-processthreads-l1-1-0.dll": ("TerminateProcess",),
 }
 
 
@@ -25,7 +30,12 @@ def windows_reference(path):
         observed = run(mode)
         if observed != expected:
             raise ValueError(f"Native Windows exception case {mode}: {observed}, expected {expected}")
-    print("Native Windows exception reference passed 5/5")
+    memory = library.memory_guest
+    memory.argtypes, memory.restype = [ctypes.c_uint64, ctypes.c_void_p], ctypes.c_uint32
+    header = ctypes.c_uint16(0x5a4d)
+    if memory(0, ctypes.byref(header)) != 41:
+        raise ValueError("Native Windows memory fixture returned an unexpected value")
+    print("Native Windows exception reference passed 5/5. Valid memory case passed.")
 
 
 def build_fixture(experiment, compiler, scratch, llvm):
@@ -41,7 +51,7 @@ def build_fixture(experiment, compiler, scratch, llvm):
     obj, pe = folder / "guest.obj", folder / "exception-fixture.dll"
     ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                   ios.FIXTURES / "title_seh_guest.s", "-o", obj])
-    ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/timestamp:0", "/export:seh_guest",
+    ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/timestamp:0", "/export:seh_guest", "/export:memory_guest",
                   f"/out:{pe}", obj, *libraries])
     # A separate process contains a failed native exception test.
     experiment.command("lift", "native-seh-reference", [sys.executable, __file__, pe])
@@ -80,7 +90,7 @@ def prepare_resume_points(sources, table, image_base):
     return sorted(set(points))
 
 
-def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, identity, dependency):
+def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, identity, dependency, attach):
     """Run the same C adapter and lifted fixture with Windows platform shims."""
     clang, linker = (ios.find_tool(name, llvm) for name in ("clang", "lld-link"))
     host = scratch / "rt_host.c"
@@ -104,22 +114,29 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
         if source in instrumented:
             flags.extend(("-fsanitize-coverage=trace-pc,bb,no-prune", "-fno-sanitize-link-runtime"))
         experiment.command("compile", f"win-seh-{source.stem}", [
-            clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffp-contract=off",
+            clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffp-contract=off", "-DRT_TSO",
             *flags, "-c", source, "-o", target,
         ])
         objects.append(target)
     dll = scratch / "lifted-exception-oracle.dll"
     export = "metalcity_verify_title_dependency_v2" if dependency else "metalcity_verify_title_imports_v2"
+    attach_export = ["/export:metalcity_attempt_title_attach_v1"] if attach else []
     experiment.command("link", "win-seh-link", [
         linker, "/dll", "/noentry", "/nodefaultlib:clang_rt.ubsan_standalone.lib",
-        f"/export:{export}", f"/out:{dll}", *objects, library, "kernel32.lib", "msvcrt.lib",
+        f"/export:{export}", *attach_export, f"/out:{dll}", *objects, library, "kernel32.lib", "msvcrt.lib",
         "vcruntime.lib", "ucrt.lib",
     ])
     experiment.command("inspect", "lifted-seh-reference", [sys.executable, __file__, dll, identity, export])
+    if attach:
+        experiment.command("inspect", "windows-real-attach", [
+            sys.executable, __file__, dll, identity, "metalcity_attempt_title_attach_v1",
+        ])
 
 
 def windows_lifted_reference(path, identity, export):
-    # Large aligned output buffers also work across both inspection ABIs.
+    if export == "metalcity_attempt_title_attach_v1":
+        windows_attach_reference(path, identity)
+        return
     run = getattr(ctypes.WinDLL(str(path)), export)
     run.argtypes = [ctypes.c_char_p] + [ctypes.c_void_p] * (3 if export.endswith("dependency_v2") else 1)
     run.restype = ctypes.c_int32
@@ -128,7 +145,41 @@ def windows_lifted_reference(path, identity, export):
         status = run(identity.encode("ascii"), *outputs)
         if status:
             raise ValueError(f"Windows lifted exception diagnostic failed with inspection status {status}")
-    print("Lifted Windows exception diagnostic passed 11/11 twice")
+    print("Lifted Windows exception diagnostic passed 11/11 and memory/rollback passed 9/9, twice.")
+
+
+def windows_attach_reference(path, identity):
+    class Stage(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint64) for name in (
+            "elapsedNs", "memoryChecks", "faultAddress", "faultWidth",
+        )] + [(name, ctypes.c_uint32) for name in (
+            "entryRVA", "outcome", "status", "checkpoints", "imports", "faultAccess", "sourceUnit", "sourceLine",
+        )]
+
+    stages = ("dependencyAttach", "primaryAttach", "primaryDetach", "dependencyDetach")
+    totals = ("benchmarkReads", "eligibility", "attached", "detached", "releasedAllocations", "releasedSlots",
+              "liveAllocations", "liveSlots")
+
+    class Report(ctypes.Structure):
+        _fields_ = [(name, Stage) for name in stages] + [
+            ("benchmarkRawNs", ctypes.c_uint64), ("benchmarkCheckedNs", ctypes.c_uint64),
+        ] + [(name, ctypes.c_uint32) for name in totals]
+
+    run = ctypes.WinDLL(str(path)).metalcity_attempt_title_attach_v1
+    run.argtypes = [ctypes.c_char_p] + [ctypes.c_void_p] * 4
+    run.restype = ctypes.c_int32
+    for _ in range(2):
+        reports = [(ctypes.c_uint64 * 32)() for _ in range(3)]
+        result = Report()
+        status = run(identity.encode("ascii"), *reports, ctypes.byref(result))
+        print(f"Inspection status {status}")
+        for name in stages:
+            stage = getattr(result, name)
+            print(name, *(f"{field}={getattr(stage, field)}" for field, _ in Stage._fields_))
+        print(*(f"{field}={getattr(result, field)}" for field in ("benchmarkRawNs", "benchmarkCheckedNs", *totals)),
+              flush=True)
+        if status or not result.eligibility or not result.dependencyAttach.outcome or result.liveAllocations or result.liveSlots:
+            raise ValueError("Windows real attach prerequisite or cleanup check failed")
 
 
 if __name__ == "__main__":

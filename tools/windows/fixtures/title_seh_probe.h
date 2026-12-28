@@ -1,5 +1,6 @@
 /* The fixture uses the same registry, import adapters, budgets and frame
  * restoration as a guest session. Only the synthetic PE is called. */
+enum { TITLE_DIAGNOSTIC_STACK_BYTES = 65536 };
 typedef struct { u64 base, mode; } TitleSehProbe;
 
 static void title_reset_lifted_thread(void) {
@@ -36,7 +37,8 @@ static int title_check_seh_fixture(TitleThreadContext *guest, u8 **buffer) {
         !inspect_imports(&seh_image, &report) || !bind_imports(&seh_image, NULL, &report, &cross) ||
         !verify_bound_slots(&seh_image, NULL, &report, &tokens) ||
         tokens != n_imps || report.bound != seh_image.importCount) return 0;
-    _Alignas(16) u8 stack[65536];
+    u8 *stack = malloc(TITLE_DIAGNOSTIC_STACK_BYTES);
+    if (!stack) return 0;
     static const struct { u32 mode, outcome, status; } cases[] = {
         {0, METALCITY_BOUNDARY_RETURNED, 41},
         {1, METALCITY_BOUNDARY_RETURNED, 78},
@@ -50,9 +52,10 @@ static int title_check_seh_fixture(TitleThreadContext *guest, u8 **buffer) {
         {9, METALCITY_BOUNDARY_EXCEPTION, 0xe1230101u},
         {0, METALCITY_BOUNDARY_RETURNED, 41},
     };
+    int observed = 1;
     for (unsigned index = 0; index < sizeof cases / sizeof *cases; ++index) {
-        memset(stack, 0, sizeof stack);
-        rt_thread_init(guest->teb, stack, stack + sizeof stack);
+        memset(stack, 0, TITLE_DIAGNOSTIC_STACK_BYTES);
+        rt_thread_init(guest->teb, stack, stack + TITLE_DIAGNOSTIC_STACK_BYTES);
         probe.mode = cases[index].mode;
         MetalCityBoundaryCase result;
         rt_set_fallback(title_seh_probe_unresolved);
@@ -60,8 +63,79 @@ static int title_check_seh_fixture(TitleThreadContext *guest, u8 **buffer) {
         rt_set_fallback(NULL);
         title_reset_lifted_thread();
         rt_thread_init(guest->teb, NULL, NULL);
-        if (!ran || result.outcome != cases[index].outcome || result.status != cases[index].status || !result.checks)
-            return (int)index + 2;
+        if (!ran || result.outcome != cases[index].outcome || result.status != cases[index].status || !result.checks) {
+            observed = (int)index + 2;
+            break;
+        }
     }
-    return 1;
+    free(stack);
+    return observed;
+}
+
+typedef struct { u64 address, arguments[3]; u32 count; } TitleMemoryProbe;
+
+static u32 title_memory_probe_call(void *input) {
+    const TitleMemoryProbe *probe = input;
+    return (u32)rt_call_guest(probe->address, probe->arguments, probe->count, 0, NULL);
+}
+
+static unsigned title_guest_slots(void) {
+    unsigned slots = title_crt_exit.count + (title_crt_exit.running != 0);
+    for (unsigned i = 0; i < TITLE_FLS_SLOTS; ++i) slots += title_fls_slots[i].used != 0;
+    for (unsigned i = 0; i < TITLE_CS_LIMIT; ++i) slots += title_critical[i].address != NULL;
+    for (unsigned i = 0; i < TITLE_MODULE_LIMIT; ++i) slots += title_module_references[i] != 0;
+    return slots;
+}
+
+static int title_check_memory_fixture(TitleThreadContext *guest) {
+    u8 *stack = malloc(TITLE_DIAGNOSTIC_STACK_BYTES);
+    if (!stack) return 1;
+    u8 *backing = *seh_image.unit->img;
+    u8 *snapshot = malloc(seh_image.size);
+    if (!snapshot) {
+        free(stack);
+        return 1;
+    }
+    memcpy(snapshot, backing, seh_image.size);
+    TitleMemoryProbe probe = {
+        (u64)backing + TITLE_MEMORY_FIXTURE_ENTRY, {0, (u64)*primary_image.unit->img}, 2
+    };
+    static const struct { u32 mode, outcome, status; } cases[] = {
+        {1, METALCITY_BOUNDARY_MEMORY, TITLE_MEMORY_READ},
+        {2, METALCITY_BOUNDARY_MEMORY, TITLE_MEMORY_WRITE},
+        {3, METALCITY_BOUNDARY_MEMORY, TITLE_MEMORY_WRITE},
+        {4, METALCITY_BOUNDARY_MEMORY, TITLE_MEMORY_READ_WRITE},
+        {5, METALCITY_BOUNDARY_TERMINATED, 73},
+        {6, METALCITY_BOUNDARY_BUDGET, 0},
+        {7, METALCITY_BOUNDARY_EXCEPTION, 0xe1230103u},
+        {8, METALCITY_BOUNDARY_MEMORY, TITLE_MEMORY_READ},
+        {0, METALCITY_BOUNDARY_RETURNED, 41},
+    };
+    int failure = 0;
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        memset(stack, 0, TITLE_DIAGNOSTIC_STACK_BYTES);
+        rt_thread_init(guest->teb, stack, stack + TITLE_DIAGNOSTIC_STACK_BYTES);
+        probe.arguments[0] = cases[i].mode;
+        title_memory = (TitleMemoryReport){0};
+        MetalCityBoundaryCase result;
+        int ran = title_boundary_run(title_memory_probe_call, &probe, 512, &result);
+        unsigned acquired = title_guest_slots();
+        u32 heapBytes = title_heap_bytes;
+        title_reset_lifted_thread();
+        reset_guest_services();
+        title_teb_initialize(guest->teb, title_process_id(), 1);
+        guest->crtErrno = 0;
+        rt_thread_init(guest->teb, NULL, NULL);
+        memcpy(backing, snapshot, seh_image.size);
+        if (!ran || result.outcome != cases[i].outcome || result.status != cases[i].status ||
+            !result.checks || !result.imports || !title_memory.checks ||
+            (cases[i].mode && (acquired != 3 || heapBytes != 16)) ||
+            title_guest_slots() || title_heap_bytes) {
+            failure = (int)i + 1;
+            break;
+        }
+    }
+    free(snapshot);
+    free(stack);
+    return failure;
 }

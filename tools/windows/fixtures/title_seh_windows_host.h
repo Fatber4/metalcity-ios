@@ -29,7 +29,10 @@ static int dladdr(const void *pc, Dl_info *info) { (void)pc; (void)info; return 
 #define CLOCK_REALTIME 1
 static uint64_t clock_gettime_nsec_np(int unused) {
     (void)unused;
-    return (uint64_t)GetTickCount64() * 1000000;
+    LARGE_INTEGER ticks, rate;
+    if (!QueryPerformanceCounter(&ticks) || !QueryPerformanceFrequency(&rate)) return 0;
+    uint64_t count = (uint64_t)ticks.QuadPart, frequency = (uint64_t)rate.QuadPart;
+    return count / frequency * 1000000000 + count % frequency * 1000000000 / frequency;
 }
 static int clock_gettime(int unused, struct timespec *value) {
     (void)unused;

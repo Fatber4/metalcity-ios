@@ -18,6 +18,7 @@ from analyze_title import PE
 import title_aot
 from title_checked_runtime import build_runtime_archive
 from title_seh import build_fixture, prepare_resume_points, windows_lifted
+from title_lifted_memory import instrument_units, patch_host
 from title_import_resolver import ImportResolver
 from title_unwind_metadata import audit_unwind_metadata
 
@@ -26,6 +27,7 @@ INSTALL_NAME = f"@rpath/{FRAMEWORK}.framework/{FRAMEWORK}"
 EXPORTS = (b"_metalcity_verify_title_imports_v2",)
 MULTI_EXPORT = b"_metalcity_verify_title_dependency_v1"
 PAIR_DETAILS_EXPORT = b"_metalcity_verify_title_dependency_v2"
+ATTACH_EXPORT = b"_metalcity_attempt_title_attach_v1"
 RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
 INITIALIZATION_REPORT_MARKER = b"MetalCity DLL initialization readiness v1"
 INITIALIZATION_MEMORY_MARKER = b"MetalCity initialization memory report v1"
@@ -611,7 +613,8 @@ def image_header(label, plan, functions, bindings, targets, module_name, metadat
         array("TitleNamedExport", "named_exports", named_exports) +
         array("TitleResumePoint", "resume_points", [f"{{{owner}u,{pad}u}}" for owner, pad in resume_points]) +
         f"static const TitleImage {label}_image = {{\n"
-        f"    &{label}_rt_unit, {label}_bytes, sizeof {label}_bytes, {preferred}ull,\n"
+        f"    &{label}_rt_unit, {label}_bytes, sizeof {label}_bytes, {preferred}ull, "
+        f"{PE(BytesIO(image), len(image)).headers}u,\n"
         f"    {label}_sections, {len(sections)}, {label}_fixups, {len(fixups)},\n"
         f"    {label}_imports, {len(slots)}, {label}_functions, {len(functions)}, "
         f"{label}_exports, {len(exports)}, {c_string(module_name)}, "
@@ -799,10 +802,25 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         seh_header = image_header("seh", seh_plan, seh_functions, seh_bindings,
                                   [0] * len(seh_bindings), seh_meta["path"], seh_meta, seh_resume)
         seh_entry = next(row["rva"] for row in seh_meta["exports"] if "seh_guest" in row["names"])
+        memory_entry = next(row["rva"] for row in seh_meta["exports"] if "memory_guest" in row["names"])
+        instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
+        manifest["liftedMemoryInstrumentation"] = instrument_units(instrumented)
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
+        attach_eligible = bool(
+            dependency and pe_path.name.lower() == "amd_fidelityfx_loader_xbox.dll"
+            and dep_pe.name.lower() == "vcruntime140.dll"
+            and init_plan["order"] == ["dependency", "primary"]
+            and all(module["entryPointLifted"] and not module["tls"] and not module["delayImportsPresent"]
+                    for module in init_plan["modules"].values())
+            and supported == len(slots)
+            and manifest["dependency"]["importsSupported"] == manifest["dependency"]["importCount"]
+        )
+        if attach_eligible:
+            manifest["controlledAttachVersion"] = 1
         manifest["importsSupported"] = supported
         manifest["runtimeAdapterChecks"] = 1
         manifest["exceptionDispatchChecks"] = 1
+        manifest["memoryRollbackChecks"] = 9
         manifest["exceptionFixtureSHA256"] = sha256(seh_data).hexdigest()
         manifest["runtimeAdapterSourcesSHA256"] = {
             name: aot.digest(ios.FIXTURES / name) for name in (
@@ -811,6 +829,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                 "title_checked_printf.rs", "title_checked_unwind.rs",
                 "title_boundary_scope.h", "title_win64_varargs.h",
                 "title_seh.h", "title_seh_probe.h", "title_seh_guest.s", "title_boundary_stack.h",
+                "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -869,6 +888,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         header += image_header("primary", plan, functions, planned, targets, pe_path.name, current, primary_resume)
         header += f"#define TITLE_HAS_DEPENDENCY {int(bool(dependency))}\n" + dependency_header + seh_header
         header += f"#define TITLE_SEH_FIXTURE_ENTRY {seh_entry}u\n"
+        header += f"#define TITLE_MEMORY_FIXTURE_ENTRY {memory_entry}u\n"
+        header += f"#define TITLE_ATTACH_ELIGIBLE {int(attach_eligible)}\n"
         # Upstream emits primary names unprefixed.
         header = "#define primary_rt_unit rt_unit\n" + header
         (scratch / "title_image.h").write_text(header, encoding="utf-8")
@@ -883,14 +904,15 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         from title_boundary import install_trap_hook
 
         for name in ("title_boundary_scope.h", "title_win64_varargs.h", "title_checked_runtime.h",
-                     "title_checked_runtime_probe.h", "title_seh.h", "title_seh_probe.h", "title_boundary_stack.h"):
+                     "title_checked_runtime_probe.h", "title_seh.h", "title_seh_probe.h", "title_boundary_stack.h",
+                     "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"
         adapter.write_bytes(b"#define TITLE_CHECKED_RUNTIME\n" + (ios.FIXTURES / adapter.name).read_bytes())
         install_trap_hook(scratch / "rt_host.c", adapter)
         host_path = scratch / "rt_host.c"
-        host = host_path.read_bytes()
+        host = patch_host(host_path.read_text(encoding="utf-8")).encode("utf-8")
         resume = b"void rt_resume(const u64 *gpr, const X128 *xmm, u64 rip, u64 ret) {"
         jump = b"  longjmp(fr->jb, 1);"
         if host.count(resume) != 1 or host.count(jump) != 1:
@@ -905,15 +927,14 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
         if rt_body.count(signature) != 1:
             raise ValueError("Pinned lifted frame layout changed")
         rt_header.write_bytes(rt_body.replace(signature, b"u64 entry_rsp, title_owner; Cpu *cur;"))
-        instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
         if os.name == "nt":
             windows_lifted(experiment, scratch, upstream, llvm,
                            [*sorted(scratch.glob("tu_*.c")), scratch / "table.c", scratch / "rt_unit.c", *sources],
-                           instrumented, identity, bool(dependency))
+                           instrumented, identity, bool(dependency), attach_eligible)
         archive = build_runtime_archive(experiment, scratch, upstream)
         if dependency:
             experiment.passed("lift", dependencyFunctionCount=len(dep_functions), dependencyStubCount=0)
-        return dict(install_name=INSTALL_NAME, exports=EXPORTS + (MULTI_EXPORT, PAIR_DETAILS_EXPORT) if dependency else EXPORTS,
+        return dict(install_name=INSTALL_NAME, exports=inspection_exports(manifest),
                     additional_sources=sources,
                     instrumented_sources=instrumented,
                     native_archives=(archive,),
@@ -926,10 +947,21 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None):
                          compiler, upstream, llvm, None, inspection_adapter=adapt):
         raise ValueError(experiment.report["error"])
     library = ios.read_library(output / "analysis.dylib")
-    exports = EXPORTS + (MULTI_EXPORT, PAIR_DETAILS_EXPORT) if dependency else EXPORTS
+    exports = inspection_exports(manifest)
     ios.inspect_macho(library, expected_install_name=INSTALL_NAME, required_exports=exports, forbid_initializers=True)
     manifest.update(librarySHA256=sha256(library).hexdigest(), libraryBytes=len(library))
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def inspection_exports(manifest):
+    exports = EXPORTS
+    if "dependency" in manifest:
+        exports += (MULTI_EXPORT,)
+    if manifest.get("pairDetailsVersion") == 2:
+        exports += (PAIR_DETAILS_EXPORT,)
+    if manifest.get("controlledAttachVersion") == 1:
+        exports += (ATTACH_EXPORT,)
+    return exports
 
 
 def package(generic, build, output, *, require_pair_diagnostics=False, require_runtime_report=False,
@@ -942,9 +974,7 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
     library = build / "analysis.dylib"
     if aot.digest(library) != manifest.get("librarySHA256"):
         raise ValueError("Unsigned framework digest differs from its manifest")
-    exports = EXPORTS + (MULTI_EXPORT,) if "dependency" in manifest else EXPORTS
-    if manifest.get("pairDetailsVersion") == 2:
-        exports += (PAIR_DETAILS_EXPORT,)
+    exports = inspection_exports(manifest)
     if (require_pair_diagnostics or require_runtime_report or require_initialization_report or require_memory_report) and PAIR_DETAILS_EXPORT not in exports:
         raise ValueError("Prepare a paired framework with the detailed dependency interface")
     if (require_initialization_report or require_memory_report) and not manifest.get("initializationPlan"):
@@ -953,7 +983,8 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
                       required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
-                       required_app_marker=(INITIALIZATION_MEMORY_MARKER if require_memory_report else
+                       required_app_marker=(ATTACH_EXPORT[1:] if ATTACH_EXPORT in exports else
+                                            INITIALIZATION_MEMORY_MARKER if require_memory_report else
                                             INITIALIZATION_REPORT_MARKER if require_initialization_report else
                                             RUNTIME_REPORT_MARKER if require_runtime_report else
                                             (PAIR_DETAILS_EXPORT if require_pair_diagnostics else EXPORTS[0])[1:]))

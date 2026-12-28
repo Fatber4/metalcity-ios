@@ -336,7 +336,7 @@ The Windows builds prepared 50/63 after module notification policy, 51/63 after 
 
 **DEVICE VERIFIED** — The 0.4.21 iPhone run verified 22/22 FidelityFX and 38/41 VCRuntime slots, 2/2 cross-module bindings, the synthetic runtime adapters and 9/9 execution boundary cases. Both real initializers were blocked.
 
-**LOCALLY VALIDATED** — The 0.4.22 Windows runtime verified 63/63 bindings. `RaiseException`, `RtlUnwind` and `RtlUnwindEx` use the checked frame walker and the pinned continuation mechanism. Native Windows passed the five-call reference sequence. The lifted runtime passed all 11 cases twice, including nested dispatch, landing-pad continuation, invalid input and recovery from an exhausted execution budget. The ARM64 device run is pending.
+**LOCALLY VALIDATED** — The 0.4.22 Windows runtime verified 63/63 bindings. `RaiseException`, `RtlUnwind` and `RtlUnwindEx` use the checked frame walker and the pinned continuation mechanism. Native Windows passed the five-call reference sequence. The lifted runtime passed all 11 cases twice, including nested dispatch, landing-pad continuation, invalid input and recovery from an exhausted execution budget. The 0.4.22 iPhone 17 run subsequently verified 63/63 bindings and 11/11 lifted exception cases.
 
 **LOCALLY VALIDATED** — Windows linked and packaged all 18 inventoried modules. The full-title package retains the static dependency graph and unsigned library identities. Full-title runtime registration, dynamic imports, DLL attach and main entry execution remain pending. [Full-title preparation](FULL_TITLE_AOT.md)
 
@@ -358,7 +358,7 @@ The private unwind audit found 46 primary runtime functions with ten chained unw
 
 The newer [BareMetalVI revision](https://github.com/BareMetalVI/BareMetalVI/tree/61a69be45fc45985b9d40f1ea3abcac7c7cfa174) has identical frame-walker and CRT formatter sources. Its fatal exception path still exits or aborts the host. [VIvid](https://github.com/Deya012/VIvid/tree/5957122b9de041a0927707b840c85ecb964f6afd) supplies another loader dispatch reference. [LARP](https://github.com/larp-more-better/larp-more-better/tree/8e9044a022072158ce0f7ff0b7ecd2151727cf10) handles guest TLS on a native Windows execution path. These comparisons leave the iOS dependency pinned.
 
-Use the 0.4.22 generic IPA from **BareMetalVI AOT Subsystem CI** and follow the combined procedure. The real entry points remain gated because guest loads, stores, atomics and string operations still need a checked memory boundary, and stop paths need verified CRT rollback. [Combined iPhone test and packaging](CONTROLLED_DLL_INITIALIZATION.md)
+Use the 0.4.23 generic IPA from **BareMetalVI AOT Subsystem CI** and follow the combined procedure. The paired preparation instruments guest memory operations in the pinned lifted units and checks CRT rollback with a synthetic guest. Windows ran both actual entry points successfully, with VCRuntime first, and verified reverse detach and resource release. Full-title startup requires title-wide live binding, guarded modules, and broader TLS, threading and graphics support. [Combined iPhone test and packaging](CONTROLLED_DLL_INITIALIZATION.md)
 
 The private AOT records show that both PE entry points were lifted and the dependency precedes the primary DLL. Neither reports static TLS or delay imports. Both carry exception metadata. The planning step uses normal PE imports to reject dependency cycles and records entry RVAs only in the private report. Static metadata does not establish that the CRT, guest thread state or unwind paths are ready.
 

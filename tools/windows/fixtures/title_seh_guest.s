@@ -138,8 +138,136 @@ seh_nested_language:
         retq
         .seh_endproc
 
+        .globl memory_guest
+        .seh_proc memory_guest
+memory_guest:
+        subq    $72, %rsp
+        .seh_stackalloc 72
+        .seh_endprologue
+        movq    %rcx, 40(%rsp)
+        movq    %rdx, 48(%rsp)
+        movl    $16, %ecx
+        callq   *__imp_malloc(%rip)
+        testq   %rax, %rax
+        jz      memory_failure
+        movq    %rax, 56(%rsp)
+        cmpq    $0, 40(%rsp)
+        je      memory_valid
+        leaq    memory_clean(%rip), %rcx
+        callq   *__imp__crt_atexit(%rip)
+        testl   %eax, %eax
+        jnz     memory_failure
+        xorl    %ecx, %ecx
+        callq   *__imp_FlsAlloc(%rip)
+        cmpl    $-1, %eax
+        je      memory_failure
+        leaq    memory_lock(%rip), %rcx
+        xorl    %edx, %edx
+        xorl    %r8d, %r8d
+        callq   *__imp_InitializeCriticalSectionEx(%rip)
+        testl   %eax, %eax
+        jz      memory_failure
+        leaq    memory_lock(%rip), %rcx
+        callq   *__imp_EnterCriticalSection(%rip)
+        movl    $13, memory_dirty(%rip)
+        movq    40(%rsp), %rcx
+        movq    56(%rsp), %rdx
+        cmpq    $1, %rcx
+        je      memory_read_null
+        cmpq    $2, %rcx
+        je      memory_vector
+        cmpq    $3, %rcx
+        je      memory_protection
+        cmpq    $4, %rcx
+        je      memory_atomic
+        cmpq    $5, %rcx
+        je      memory_terminate
+        cmpq    $6, %rcx
+        je      memory_budget
+        cmpq    $7, %rcx
+        je      memory_exception
+        cmpq    $8, %rcx
+        jne     memory_failure
+        movq    $-4, %rdx
+        movq    (%rdx), %rax
+        jmp     memory_failure
+memory_read_null:
+        xorl    %edx, %edx
+        movq    (%rdx), %rax
+        jmp     memory_failure
+memory_vector:
+        pxor    %xmm0, %xmm0
+        movdqu  %xmm0, 1(%rdx)
+        jmp     memory_failure
+memory_protection:
+        movq    48(%rsp), %rdx
+        movb    $0, (%rdx)
+        jmp     memory_failure
+memory_atomic:
+        lock incq 1(%rdx)
+        jmp     memory_failure
+memory_terminate:
+        movq    $-1, %rcx
+        movl    $73, %edx
+        callq   *__imp_TerminateProcess(%rip)
+        jmp     memory_failure
+memory_budget:
+        jmp     memory_budget
+memory_exception:
+        movl    $0xe1230103, %ecx
+        xorl    %edx, %edx
+        xorl    %r8d, %r8d
+        xorl    %r9d, %r9d
+        callq   *__imp_RaiseException(%rip)
+        jmp     memory_failure
+memory_valid:
+        cmpl    $0, memory_dirty(%rip)
+        jne     memory_failure
+        movq    48(%rsp), %r8
+        cmpw    $0x5a4d, (%r8)
+        jne     memory_failure
+        movq    $9, (%rax)
+        movq    $0, 8(%rax)
+        lock incq (%rax)
+        movdqu  (%rax), %xmm0
+        movdqu  %xmm0, (%rax)
+        movq    %rdi, 32(%rsp)
+        movq    %rsi, 64(%rsp)
+        movq    %rax, %rsi
+        leaq    8(%rax), %rdi
+        movl    $4, %ecx
+        rep movsb
+        movq    32(%rsp), %rdi
+        movq    64(%rsp), %rsi
+        cmpl    $10, 8(%rax)
+        jne     memory_failure
+        movq    %rax, %rcx
+        callq   *__imp_free(%rip)
+        leaq    memory_clean(%rip), %rcx
+        callq   *__imp__crt_atexit(%rip)
+        testl   %eax, %eax
+        jnz     memory_failure
+        callq   *__imp__cexit(%rip)
+        movl    memory_dirty(%rip), %eax
+        jmp     memory_return
+memory_failure:
+        xorl    %eax, %eax
+memory_return:
+        addq    $72, %rsp
+        retq
+        .seh_endproc
+
+        .seh_proc memory_clean
+memory_clean:
+        .seh_endprologue
+        movl    $41, memory_dirty(%rip)
+        retq
+        .seh_endproc
+
         .data
 seh_mode:       .long 0
 seh_cleanups:   .long 0
+memory_dirty:   .long 0
         .p2align 3
+memory_lock:    .zero 40
         .quad seh_guest

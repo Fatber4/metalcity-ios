@@ -14,6 +14,10 @@ For the full-title milestone, the same paired and boundary frameworks can be inc
 
 **LOCALLY VALIDATED** — The 0.4.22 Windows runtime verified 22/22 FidelityFX and 41/41 VCRuntime slots and 2/2 cross-module bindings. The native Windows exception reference passed 5/5, and the lifted Windows runtime passed 11/11 synthetic exception cases on two consecutive runs. The ARM64 device framework linked. Both real initializers remain gated, with VCRuntime first in the attach plan.
 
+**DEVICE VERIFIED** — The 0.4.22 (99) iPhone 17 log confirms 9/9 boundary cases, 11/11 lifted exception cases, all 63 bindings, both cross-module targets and clean teardown. Sampled process headroom was 5.95 GiB. Real entry points were skipped in that build.
+
+**LOCALLY VALIDATED** — The 0.4.23 Windows lifted runtime passed 9/9 checked memory and rollback cases twice. VCRuntime and FidelityFX each returned 1 on attach in two consecutive executions. The pair detached in reverse order with zero live allocations or runtime slots. VCRuntime attach used seven imports, 93 checkpoints and 77 memory checks. FidelityFX used ten imports, 216 checkpoints and 167 memory checks. The Windows toolchain also linked and inspected the unsigned iPhoneOS ARM64 framework. The combined iPhone result is pending.
+
 The private PE reports show two lifted entries and no static TLS directories or delay imports. The dependency precedes the primary image. Verification found 209 relocations, 364 function mappings and both cross-module targets. The primary has ten chained unwind records. The dependency has two version-2 unwind records. All five language-handler addresses are present in the lifted registry. The original two DLLs, versions and detailed reports stay in the local workspace. Microsoft's public FidelityFX sample loads the graphics API exports explicitly after loading its DLL. Its public SDK documentation does not establish the entry-point requirements of this exact binary. [Microsoft FidelityFX sample](https://github.com/microsoft/Xbox-GDK-Samples/blob/main/Samples/Graphics/AMD_FSR/readme.md) · [AMD Xbox documentation](https://gpuopen.com/xbox/)
 
 ## Synthetic execution boundary
@@ -32,13 +36,25 @@ Windows runs the lifted C with a small host driver and passed nine cases twice a
 | AMD64 frame unwinding | The pinned one-frame walker receives immutable registered PE metadata and a bounded guest stack. The adapter verifies the caller PC and output ranges before committing the Win64 context. Local tests exercise chained and version-2 records and malformed inputs. The optional nonvolatile context-pointer array must be null. |
 | Exception dispatch | `RaiseException` captures the Win64 return context and dispatches to checked guest language handlers. The supported dispositions are search and continuation at the original return PC and stack pointer. Both unwind APIs run termination handlers and restore a live lifted frame at an emitted landing pad. |
 | Exception limits | Collided unwinds, C++ unwind consolidation, changed PC or stack pointer during ordinary continuation, and native fault delivery are outside the verified path. Unknown destinations, invalid dispositions, exhausted budgets and unhandled exceptions stop the guest session through the supervisor. |
-| DLL initialization | Real execution is gated by unchecked memory accesses in lifted code and unverified CRT rollback. Basic-block checkpoints limit cooperative execution but leave guest loads, stores, atomics and string operations to the existing lifter. The diagnostic verifies registration and IAT values and invokes only its synthetic fixture. |
+| DLL initialization | The opt-in diagnostic requires the independent execution boundary to pass, sufficient process headroom, both lifted entries, complete bindings and a dependency-first plan without static TLS or delay imports. It calls both entries with Win64 attach arguments and a null third argument, then detaches in reverse order. |
 
 The ARM64 adapter build reuses the pinned `host_posix/ucrt/{format,convert}.rs` and `native/seh/{context,unwind}.rs`. Exception dispatch adapts the pinned two-pass frame traversal, call context and `rt_resume` interface to MetalCity's registry and stop boundary. Preparation checks that each allowed target appears in the owning lifted function's resume switch. Windows uses the pinned RT_MULTI dispatch with test-only platform calls for the lifted comparison. The compiler revision and GPL attribution stay in place. [Windows software exception contract](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-raiseexception) · [Windows unwind contract](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlunwindex)
 
+### Lifted guest memory and rollback
+
+The paired build checks the pinned lifter's scalar, floating-point, vector, string-copy and supported locked atomic operations before they touch guest memory. Ordered helpers and atomic builtins retain their original ordering. The guard checks the entire access against one registered region and rejects writes to executable or read-only memory. It uses PE section and header permissions, the current guest stack, owned heap blocks, the bounded TEB and the existing CRT and exception regions. Regions from either registered DLL can be addressed. Unsupported wait instructions, invalid dispatch targets and unaligned locked atomics stop the diagnostic.
+
+The source adapter rejects unfamiliar raw copy and atomic forms and disables the upstream debug memory probe in the guarded units. The reviewed scope covers this pair and its generated units. The cached full-title units, native fault delivery, Windows TLS setup, and general concurrent guest execution remain outside the checked path. Checkpoints and a host stack margin give cooperative stops.
+
+The implementation reuses `baremetal-recomp/src/rt.h` for the actual memory operations and `lift/bits.rs` for string and atomic instruction lowering. It extends the RT_MULTI host in `rt_host.c`. The loader's `native/run.rs` provides the attach and detach ordering, and the UCRT handlers inform the paired runtime's cleanup. The upstream launch code and `tools/lift-win` full-title pipeline have broader lifetimes and remain separate from this bounded, single-threaded diagnostic.
+
+Each failed session discards its image backing and clears host-owned heap, FLS, critical sections, module references, and CRT callback state. Guest callbacks run during ordinary guest cleanup. A supervisor stop discards pending callbacks and releases their host-owned resources. The synthetic fixture exercises null and overflowing reads, a vector write beyond an allocation, a write to a read-only peer image, an unaligned atomic, guest termination, budget exhaustion and an unhandled exception. Each stop follows a partial setup with a heap allocation, an FLS slot, a held critical section and a registered callback. A final guest call succeeds and executes its callback through the CRT exit routine.
+
+The report includes a microbenchmark of 8,192 fixed byte reads from a registered PE header. Windows measured approximately 8–9 ns extra per checked read in the two reported runs. This measures a warm region lookup.
+
 ## Build and package privately
 
-For a combined regression run, manually run **BareMetalVI AOT Subsystem CI** on the milestone branch with default inputs after publication. Download `MetalCity-generic-unsigned.ipa` and `metalcity-build-metadata.json` from **windows-ios-toolchain** and confirm the commit in the metadata. Use the same run's **title-boundary-windows-evidence** artifact for the two-image fixture, or reuse the local fixture. Use the generic app from the 0.4.22 milestone.
+Manually run **BareMetalVI AOT Subsystem CI** on `feature/controlled-initialization` with default inputs after publication. Download `MetalCity-generic-unsigned.ipa` and `metalcity-build-metadata.json` from **windows-ios-toolchain** and confirm the 0.4.23 commit in the metadata. Use the same run's **title-boundary-windows-evidence** artifact for the two-image fixture or reuse the local fixture below.
 
 Run these commands from the repository root with the usual Visual Studio developer environment. The pair directory contains the local inspection build and the boundary directory contains the synthetic build. The final output must be a fresh path under `build/title-inspection`.
 
@@ -47,11 +63,11 @@ $env:METALCITY_LLVM_BIN = (Resolve-Path .\.external\llvm-21.1.8\bin).Path
 $env:METALCITY_AOT_UPSTREAM = (Resolve-Path .\.external\research\BareMetalVI-iOS).Path
 $env:CARGO_TARGET_DIR = (Resolve-Path .\build\loader-abi-v3\cargo).Path
 rustup target add aarch64-apple-ios --toolchain 1.98.1
-$generic = '.\build\generic-full-title-0.4.22\MetalCity-generic-unsigned.ipa'
-$pair = '.\build\title-inspection\exception-runtime-0.4.22-final'
+$generic = '.\build\generic-full-title-0.4.23\MetalCity-generic-unsigned.ipa'
+$pair = '.\build\title-inspection\checked-attach-0.4.23-final'
 $boundary = '.\build\title-execution\controlled-trap-pair-0.4.20-final'
-$paired = '.\build\title-inspection\MetalCity-controlled-initialization-0.4.22-unsigned.ipa'
-$ipa = '.\build\title-full\MetalCity-full-title-preflight-0.4.22-unsigned.ipa'
+$paired = '.\build\title-inspection\MetalCity-controlled-initialization-0.4.23-unsigned.ipa'
+$ipa = '.\build\title-full\MetalCity-full-title-preflight-0.4.23-unsigned.ipa'
 python .\tools\windows\title_boundary.py package $generic $pair $boundary $paired
 if ($LASTEXITCODE -ne 0) { throw 'Paired packaging failed' }
 python .\tools\windows\title_batch.py package $paired .\build\title-full\local $ipa
@@ -60,11 +76,11 @@ python -m zipfile -t $ipa
 if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
 ~~~
 
-For a fresh local synthetic framework, run `python .\tools\windows\title_boundary.py build .\build\title-execution\controlled-trap-pair-0.4.20-final` with an unused output directory. Both framework builds and the combined IPA are local artifacts. Preserve the generic input when repackaging.
+To rebuild the paired framework, run `python .\tools\windows\title_inspection.py prepare $primaryPE $primaryPrior $freshOutput --dependency $dependencyPE $dependencyPrior` using the original DLLs and their matching cached AOT report directories. For a fresh synthetic boundary framework, run `python .\tools\windows\title_boundary.py build $freshBoundaryOutput`. Both output paths must be unused. The paired framework and combined IPA stay local.
 
 ## iPhone test
 
 1. For a standalone SideStore test, sign and install the combined IPA and open MetalCity from the Home Screen. For a LiveContainer test, import it into the intended signed LiveContainer host and open it from there. Record which method you used. Memory samples describe the running process. See the [signing and memory guide](IOS_MEMORY_SIGNING.md).
 2. With the SSD connected, run **Diagnostics → CPU and System APIs → Check preparation against SSD executables** and select the title folder. Expect 18 matched PE identities, plus the module dependency and startup reports.
-3. Run **Run controlled DLL initialization diagnostic** twice without restarting. Expect **9/9** for the execution boundary, runtime adapter checks PASS, **11/11** for synthetic lifted exception dispatch, **63/63** import bindings, **2/2** cross-module targets and clean teardown. Both real initializers should report **BLOCKED**.
+3. Run **Run controlled DLL initialization diagnostic** twice without restarting. Expect **9/9** for the execution boundary, **11/11** for exception dispatch, **9/9** for checked memory and rollback, **63/63** imports and **2/2** cross-module targets. Check each real attach and detach line. In the Windows reference, both attaches returned 1 and cleanup reported zero live resources. On iPhone, retain any stop reason, checkpoint count and generated-source location.
 4. Return the SSD preflight log, both initialization logs, app build, device model and iOS version, signing and launch method, and the workflow link. Keep the local proprietary frameworks, IPA and detailed private reports off GitHub.

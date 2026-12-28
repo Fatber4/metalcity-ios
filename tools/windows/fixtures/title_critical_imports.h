@@ -114,11 +114,13 @@ static void title_critical_delete_import(Cpu *cpu) {
     title_critical_release();
 }
 
-/* The inspection session executes no code and has no holders or waiters
- * when registry cleanup runs. */
+/* Sessions are single-threaded. After a supervised stop the current
+ * thread may still own the host lock, including recursive guest enters. */
 static void title_critical_reset(void) {
     for (unsigned i = 0; i < TITLE_CS_LIMIT; ++i) {
-        if (title_critical[i].address) title_critical_host_destroy(i);
+        if (!title_critical[i].address) continue;
+        if (title_critical[i].owner) title_critical_host_leave(i);
+        title_critical_host_destroy(i);
     }
     memset(title_critical, 0, sizeof title_critical);
 }
