@@ -14,6 +14,39 @@ import title_inspection as inspection
 
 
 class CombinedPackageTests(unittest.TestCase):
+    def test_process_framework_requires_the_process_aware_app(self):
+        directory = aot.ROOT / "build/title-inspection"
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            root = Path(temporary)
+            manifest = {
+                "schemaVersion": 1, "abiVersion": 2, "initializationEnabled": False,
+                "startupProcessVersion": 1,
+            }
+            binary = root / "analysis.dylib"
+            binary.write_bytes(sample_macho(install_name=inspection.INSTALL_NAME,
+                                            export=inspection.EXPORTS + (inspection.PROCESS_EXPORT,)))
+            manifest.update(librarySHA256=aot.digest(binary), libraryBytes=binary.stat().st_size)
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            for marker in (inspection.GROUP_EXPORT, inspection.PROCESS_EXPORT):
+                source, output = root / "generic.ipa", root / "result.ipa"
+                with zipfile.ZipFile(source, "w") as archive:
+                    archive.writestr(f"{ios.APP}/Info.plist", plistlib.dumps({
+                        "CFBundleIdentifier": "dev.metalcity.ssdprobe", "CFBundleExecutable": "SSDProbe",
+                    }))
+                    app = zipfile.ZipInfo(f"{ios.APP}/SSDProbe")
+                    app.create_system = 3
+                    app.external_attr = (stat.S_IFREG | 0o755) << 16
+                    archive.writestr(app, sample_macho(library=False) + b"\0" + marker[1:])
+                if marker == inspection.GROUP_EXPORT:
+                    with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
+                        inspection.package(source, root, output)
+                    self.assertFalse(output.exists())
+                else:
+                    inspection.package(source, root, output)
+                    with zipfile.ZipFile(output) as package:
+                        self.assertIsNone(package.testzip())
+
     def test_requires_matching_app_and_embeds_both_verified_frameworks(self):
         directory = aot.ROOT / "build/title-inspection"
         directory.mkdir(parents=True, exist_ok=True)

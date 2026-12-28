@@ -29,6 +29,7 @@ MULTI_EXPORT = b"_metalcity_verify_title_dependency_v1"
 PAIR_DETAILS_EXPORT = b"_metalcity_verify_title_dependency_v2"
 ATTACH_EXPORT = b"_metalcity_attempt_title_attach_v1"
 GROUP_EXPORT = b"_metalcity_attempt_title_group_v1"
+PROCESS_EXPORT = b"_metalcity_attempt_title_process_v1"
 GROUP_MAX_LIBRARY = 128 * 1024 * 1024
 RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
 INITIALIZATION_REPORT_MARKER = b"MetalCity DLL initialization readiness v1"
@@ -59,6 +60,18 @@ BINDINGS = {
         POSIX + ".rs::GetCurrentProcessId",
     ),
 }
+for contract, symbol, kind, handler, signature, source in (
+    ("processenvironment-l1-1-0", "GetCommandLineA", "COMMAND_LINE_A", "command_line_a", "const char *(void)", "system.rs"),
+    ("processenvironment-l1-1-0", "GetCommandLineW", "COMMAND_LINE_W", "command_line_w", "const wchar_t *(void)", "system.rs"),
+    ("processthreads-l1-1-0", "GetStartupInfoW", "STARTUP_INFO_W", "startup_info_w", "void (STARTUPINFOW *)", "system.rs"),
+    ("processthreads-l1-1-0", "GetProcessId", "GET_PROCESS_ID", "get_process_id", "DWORD (HANDLE)", "system.rs"),
+    ("libraryloader-l1-2-0", "GetModuleFileNameA", "MODULE_FILENAME_A", "module_filename_a", "DWORD (HMODULE, LPSTR, DWORD)", "../modules/kernel.rs"),
+    ("sysinfo-l1-2-0", "GetSystemTimePreciseAsFileTime", "FILETIME_PRECISE", "filetime", "void (FILETIME *)", "system.rs"),
+):
+    BINDINGS[f"api-ms-win-core-{contract}.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, MS_API,
+        "bounded guest process identity, clock or initialized process parameters", f"{POSIX}/{source}::{symbol}",
+    )
 CRT_API = "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/"
 for symbol, signature, policy in (
     ("malloc", "void *(size_t)", "owned aligned heap block under the session byte and slot budget"),
@@ -607,7 +620,7 @@ def plan_metadata(data, current, prior, functions):
 
 
 def image_header(label, plan, functions, bindings, targets, module_name, metadata, resume_points=(),
-                 provider_indices=None):
+                 provider_indices=None, external=None):
     preferred, image, sections, fixups, slots, exports = plan
     entry = int(metadata["entryRVA"], 16)
     lifted_entry = entry if entry in functions else 0
@@ -630,6 +643,9 @@ def image_header(label, plan, functions, bindings, targets, module_name, metadat
 
     table_rva = metadata["exceptionDirectoryRVA"]
     table_bytes = metadata["exceptionDirectoryBytes"]
+    if external:
+        # A partial executable slice has no checked unwind metadata yet.
+        table_rva = table_bytes = 0
     if table_rva or table_bytes:
         if (table_rva % 4 or not table_rva or not table_bytes or table_bytes % 12 or
                 not any(start <= table_rva and table_rva + table_bytes <= start + size and
@@ -644,21 +660,32 @@ def image_header(label, plan, functions, bindings, targets, module_name, metadat
 
     kinds = ["TITLE_IMPORT_" + (binding[0] if binding else "UNSUPPORTED") for binding in bindings]
     provider_indices = provider_indices if provider_indices is not None else [0] * len(slots)
+    if external:
+        raw_pe, slot_values = external
+        image_source = "NULL"
+        image_size, header_bytes = raw_pe.image_size, raw_pe.headers
+        initial = [value for _, value in slot_values]
+        backing = ""
+    else:
+        image_source = f"{label}_bytes"
+        image_size, header_bytes = len(image), PE(BytesIO(image), len(image)).headers
+        initial = [struct.unpack_from("<Q", image, slot)[0] for slot in slots]
+        backing = (f"static const u8 {label}_bytes[{len(image)}] = {{\n" +
+                   ",\n".join(f"[{i}]={byte}" for i, byte in enumerate(image) if byte) + "\n};\n")
     return (
         f"extern const RtUnit {label}_rt_unit;\n"
-        f"static const u8 {label}_bytes[{len(image)}] = {{\n" +
-        ",\n".join(f"[{i}]={byte}" for i, byte in enumerate(image) if byte) + "\n};\n" +
+        + backing +
         array("TitleSection", "sections", ["{" + ",".join(map(str, row)) + "}" for row in sections]) +
         array("TitleFixup", "fixups", [f"{{{slot},{target}}}" for slot, target in fixups]) +
-        array("TitleImport", "imports", [f"{{{slot},{kind},{target},{provider}}}"
-                                       for slot, kind, target, provider in zip(slots, kinds, targets, provider_indices, strict=True)]) +
+        array("TitleImport", "imports", [f"{{{slot},{kind},{target},{provider},{original}ull}}"
+                                       for slot, kind, target, provider, original in
+                                       zip(slots, kinds, targets, provider_indices, initial, strict=True)]) +
         array("u32", "functions", list(map(str, functions))) +
         array("u32", "exports", list(map(str, exports))) +
         array("TitleNamedExport", "named_exports", named_exports) +
         array("TitleResumePoint", "resume_points", [f"{{{owner}u,{pad}u}}" for owner, pad in resume_points]) +
         f"static const TitleImage {label}_image = {{\n"
-        f"    &{label}_rt_unit, {label}_bytes, sizeof {label}_bytes, {preferred}ull, "
-        f"{PE(BytesIO(image), len(image)).headers}u,\n"
+        f"    &{label}_rt_unit, {image_source}, {image_size}ull, {preferred}ull, {header_bytes}u,\n"
         f"    {label}_sections, {len(sections)}, {label}_fixups, {len(fixups)},\n"
         f"    {label}_imports, {len(slots)}, {label}_functions, {len(functions)}, "
         f"{label}_exports, {len(exports)}, {c_string(module_name)}, "
@@ -734,7 +761,7 @@ def initialization_plan(primary, dependency):
     return dict(order=order if not pending else [], cycle=bool(pending), modules=modules)
 
 
-def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_batch=None):
+def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_batch=None, include_executable=False):
     prior, original_digest = previous_build(previous)
     bindings = prior["imports"]
     _, meta = title_aot.check_input(pe_path, {"sha256": prior["inputSHA256"]})
@@ -744,6 +771,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
     if not root.is_relative_to(aot.ROOT / "build") or not output.is_relative_to(root) or output == root:
         raise ValueError("Choose a fresh output subdirectory of build/title-inspection")
     output.mkdir(parents=True, exist_ok=False)
+    if include_executable and not startup_batch:
+        raise ValueError("The executable slice requires a startup batch")
     if startup_batch and not dependency:
         raise ValueError("The startup batch requires the paired reference diagnostic")
     timeout = 900 if startup_batch else 120
@@ -856,14 +885,23 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         if startup_batch:
             from title_group_plan import build_group
 
-            group_header, group_sources, group_modules = build_group(
+            group_header, group_sources, group_modules, unresolved_groups = build_group(
                 experiment, scratch, compiler, *startup_batch,
                 (dict(current, path=pe_path.name), functions, primary_resume),
                 (dict(dep_meta, path=dep_pe.name), dep_functions, dependency_resume),
                 (scratch / "rt.h").read_bytes(),
+                include_executable=include_executable,
             )
             sources.extend(group_sources)
             manifest["startupModules"] = group_modules
+            missing_slots = sum(module["staticUnresolved"] for module in group_modules)
+            if missing_slots != sum(row["slots"] for rows in unresolved_groups.values() for row in rows):
+                raise ValueError("Unresolved startup groups do not reconcile to the binding plan")
+            (output / "startup-import-coverage.json").write_text(json.dumps({
+                "modules": group_modules, "unresolvedSlots": missing_slots, "groups": unresolved_groups,
+            }, indent=2) + "\n", encoding="utf-8")
+            if include_executable:
+                manifest["startupProcessVersion"] = 1
         instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
         manifest["liftedMemoryInstrumentation"] = instrument_units(instrumented)
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
@@ -894,6 +932,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "title_seh.h", "title_seh_probe.h", "title_seh_guest.s", "title_boundary_stack.h",
                 "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                 "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
+                "title_process_image.h", "title_process_state.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -973,7 +1012,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         for name in ("title_boundary_scope.h", "title_win64_varargs.h", "title_checked_runtime.h",
                      "title_checked_runtime_probe.h", "title_seh.h", "title_seh_probe.h", "title_boundary_stack.h",
                      "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
-                     "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h"):
+                     "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
+                     "title_process_image.h", "title_process_state.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"
@@ -999,7 +1039,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
             windows_lifted(experiment, scratch, upstream, llvm,
                            [*sorted(scratch.glob("tu_*.c")), scratch / "table.c", scratch / "rt_unit.c", *sources],
                            instrumented, identity, bool(dependency), attach_eligible,
-                           manifest.get("startupModules"))
+                           manifest.get("startupModules"),
+                           startup_batch[0] if include_executable else None)
         archive = build_runtime_archive(experiment, scratch, upstream)
         archives = (archive,)
         providers = ("_metalcity_secure_format", "_metalcity_virtual_unwind")
@@ -1036,7 +1077,9 @@ def inspection_exports(manifest):
         exports += (PAIR_DETAILS_EXPORT,)
     if manifest.get("controlledAttachVersion") == 1:
         exports += (ATTACH_EXPORT,)
-    if manifest.get("startupModules"):
+    if manifest.get("startupProcessVersion") == 1:
+        exports += (PROCESS_EXPORT,)
+    elif manifest.get("startupModules"):
         exports += (GROUP_EXPORT,)
     return exports
 
@@ -1056,13 +1099,14 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
         raise ValueError("Prepare a paired framework with the detailed dependency interface")
     if (require_initialization_report or require_memory_report) and not manifest.get("initializationPlan"):
         raise ValueError("Prepare a paired framework with initialization metadata")
-    maximum = GROUP_MAX_LIBRARY if GROUP_EXPORT in exports else ios.MAX_LIBRARY
+    maximum = GROUP_MAX_LIBRARY if GROUP_EXPORT in exports or PROCESS_EXPORT in exports else ios.MAX_LIBRARY
     ios.inspect_macho(ios.read_library(library, maximum), expected_install_name=INSTALL_NAME,
                       required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
                        maximum_library=maximum,
-                       required_app_marker=(GROUP_EXPORT[1:] if GROUP_EXPORT in exports else
+                       required_app_marker=(PROCESS_EXPORT[1:] if PROCESS_EXPORT in exports else
+                                            GROUP_EXPORT[1:] if GROUP_EXPORT in exports else
                                             ATTACH_EXPORT[1:] if ATTACH_EXPORT in exports else
                                             INITIALIZATION_MEMORY_MARKER if require_memory_report else
                                             INITIALIZATION_REPORT_MARKER if require_initialization_report else
@@ -1080,6 +1124,7 @@ def main():
     builder.add_argument("--llvm-bin", type=Path, default=os.environ.get("METALCITY_LLVM_BIN"))
     builder.add_argument("--dependency", nargs=2, type=Path, metavar=("DLL", "PRIOR_AOT_DIRECTORY"))
     builder.add_argument("--startup-batch", nargs=2, type=Path, metavar=("TITLE_ROOT", "BATCH_DIRECTORY"))
+    builder.add_argument("--include-executable", action="store_true")
     packager = sub.add_parser("package")
     for name in ("generic", "build", "output"):
         packager.add_argument(name, type=Path)
@@ -1100,7 +1145,8 @@ def main():
         if args.command == "prepare":
             prepare(args.pe.resolve(), args.previous.resolve(), args.output.resolve(), args.upstream.resolve(),
                     args.llvm_bin, tuple(path.resolve() for path in args.dependency) if args.dependency else None,
-                    tuple(path.resolve() for path in args.startup_batch) if args.startup_batch else None)
+                    tuple(path.resolve() for path in args.startup_batch) if args.startup_batch else None,
+                    include_executable=args.include_executable)
         elif args.command == "package":
             print(json.dumps(package(args.generic, args.build, args.output.resolve(),
                                      require_pair_diagnostics=args.require_pair_diagnostics,

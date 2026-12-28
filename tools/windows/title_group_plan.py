@@ -5,13 +5,36 @@ from pathlib import PureWindowsPath
 
 from analyze_title import inspect_module
 from title_import_resolver import ImportResolver
-from title_startup_audit import contained, open_inventory, source_file_receipts
+from title_startup_audit import contained, open_inventory, service_slots, source_file_receipts, unresolved_groups
 from title_seh import prepare_resume_points
 
 
-def build_group(experiment, scratch, compiler, root, batch, primary, dependency, runtime_header):
+def resolve_startup_imports(slots, resolver, order, modules):
+    from title_inspection import binding_for
+
+    bindings, targets, indices, missing = [], [], [], []
+    for slot in slots:
+        binding = binding_for(slot)
+        target, provider = 0, 0
+        resolution = resolver.resolve(slot["module"], slot["function"])
+        if resolution["status"] == "local export candidate" and resolution["target"] in modules:
+            plan = modules[resolution["target"]][-1]
+            rva = resolution["rva"]
+            readable = any(a <= rva < a + b and c & 0x40000000 and not c & 0x20000000 for a, b, c in plan[2])
+            if rva in plan[-1] or readable:
+                target, provider, binding = rva, order.index(resolution["target"]) + 1, None
+        if not binding and not target:
+            missing.append(slot)
+        bindings.append(binding)
+        targets.append(target)
+        indices.append(provider)
+    return bindings, targets, indices, missing
+
+
+def build_group(experiment, scratch, compiler, root, batch, primary, dependency, runtime_header,
+                *, include_executable=False):
     from title_batch import dependency_groups, packaged_modules
-    from title_inspection import binding_for, image_header, namespace_lifted_sources, plan_metadata
+    from title_inspection import image_header, namespace_lifted_sources, plan_metadata
 
     report, inventory = open_inventory(batch)
     entry = report["readiness"]["entry"]
@@ -74,29 +97,13 @@ def build_group(experiment, scratch, compiler, root, batch, primary, dependency,
 
     resolver = ImportResolver(list(inventory.values()))
     audit = []
+    unresolved = {}
     descriptors = []
     for path in order:
         name, meta, functions, resume, plan = modules[path]
-        bindings, targets, indices, missing = [], [], [], []
+        bindings, targets, indices, missing = resolve_startup_imports(meta["imports"], resolver, order, modules)
         edges = report["readiness"]["edges"][path]
         mask = sum(1 << order.index(target) for target in edges)
-        for slot in meta["imports"]:
-            binding = binding_for(slot)
-            target, provider = 0, 0
-            resolution = resolver.resolve(slot["module"], slot["function"])
-            if resolution["status"] == "local export candidate" and resolution["target"] in modules:
-                _, _, _, _, provider_plan = modules[resolution["target"]]
-                rva = resolution["rva"]
-                mapped_data = any(start <= rva < start + length and flags & 0x40000000 and not flags & 0x20000000
-                                  for start, length, flags in provider_plan[2])
-                if rva in provider_plan[-1] or mapped_data:
-                    target, provider = rva, order.index(resolution["target"]) + 1
-                    binding = None
-            if not binding and not target:
-                missing.append(f'{slot["module"]}!{slot["function"]}')
-            bindings.append(binding)
-            targets.append(target)
-            indices.append(provider)
         headers.append(image_header(name, plan, functions, bindings, targets,
                                     PureWindowsPath(path).name, meta, resume, indices))
         tls = meta.get("tlsPlan")
@@ -115,11 +122,30 @@ def build_group(experiment, scratch, compiler, root, batch, primary, dependency,
         audit.append({
             "name": PureWindowsPath(path).name, "path": path, "inputSHA256": inventory[path]["sha256"],
             "imports": len(bindings), "staticUnresolved": len(missing),
-            "firstUnresolved": missing[0] if missing else None,
+            "firstUnresolved": f'{missing[0]["module"]}!{missing[0]["function"]}' if missing else None,
             "imageBytes": meta["imageSize"], "entryRVA": meta["entryRVA"],
         })
+        unresolved[path] = missing
+    image_names = [module[0] for module in modules.values()]
+    if include_executable:
+        from title_executable import build_main
+
+        main_header, main_sources, main_audit, main_plan, main_missing = build_main(
+            scratch, root, batch, report, inventory, order, modules, runtime_header
+        )
+        headers.extend([main_header, "#define TITLE_PROCESS_ENABLED 1\n"])
+        image_names.append("groupmain")
+        sources.extend(main_sources)
+        audit.append(main_audit)
+        descriptors.append(main_plan)
+        unresolved[entry] = main_missing
     headers.append("#define TITLE_GROUP_ENABLED 1\n")
     headers.append("static const TitleImage *const startup_images[] = {" +
-                   ", ".join("&" + module[0] + "_image" for module in modules.values()) + "};\n")
+                   ", ".join("&" + name + "_image" for name in image_names) + "};\n")
     headers.append("static const TitleGroupPlan startup_plans[] = {" + ",\n".join(descriptors) + "};\n")
-    return "".join(headers), sources, audit
+    categories = unresolved_groups({
+        path: {"reachable": True, "services": service_slots(slots),
+               "ordinaryImports": [dict(slot, classification="unresolved in checked session") for slot in slots]}
+        for path, slots in unresolved.items()
+    })
+    return "".join(headers), sources, audit, categories

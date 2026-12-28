@@ -15,7 +15,8 @@ extern void arc4random_buf(void *buffer, size_t length);
 
 typedef struct { u32 rva, size, flags; } TitleSection;
 typedef struct { u32 slot, target; } TitleFixup;
-typedef struct { u32 slot, kind, dependencyRVA, providerIndex; } TitleImport;
+typedef struct { u32 slot, kind, dependencyRVA, providerIndex; u64 original; } TitleImport;
+typedef struct { u32 rva, offset, width; } TitleRawRange;
 typedef struct { u32 owner, pad; } TitleResumePoint;
 typedef struct {
     u32 dependencies, allowed, templateRVA, templateBytes, zeroBytes, alignment, indexRVA, callbackCount;
@@ -118,6 +119,10 @@ static int in_section(const TitleImage *image, u64 rva, u32 width, u32 required,
     }
     return 0;
 }
+
+#if TITLE_PROCESS_ENABLED
+#include "title_process_image.h"
+#endif
 
 static int in_registered_image(const TitleImage *image, u64 ptr, u32 width, u32 required, u32 forbidden) {
     u64 base = (u64)*image->unit->img;
@@ -225,6 +230,12 @@ static _Thread_local TitleTlsThread *title_session_tls;
 #endif
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+    if (title_process_state && title_session_teb && title_session_teb == tl_gs &&
+        !(required & ~0x40000000u) && !(forbidden & 0x40000000u) &&
+        (title_in_storage(ptr, width, title_process_state->peb, sizeof title_process_state->peb) ||
+         title_in_storage(ptr, width, title_process_state->command, title_process_state->imageLength + 3) ||
+         title_in_storage(ptr, width, title_process_state->commandWide, 2 * (title_process_state->imageLength + 3))))
+        return 1;
     if (title_session_context && title_session_teb == tl_gs &&
         !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
         title_in_storage(ptr, width, &title_session_context->crtErrno, sizeof(u32))) return 1;
@@ -370,7 +381,12 @@ static int register_image(const TitleImage *image, unsigned index, u8 **buffer, 
         u64 base = (u64)images[i].base;
         if ((u64)backing < base + images[i].size && base < (u64)backing + image->size) return 0;
     }
-    memcpy(backing, image->bytes, image->size);
+    if (image->bytes) memcpy(backing, image->bytes, image->size);
+#if TITLE_PROCESS_ENABLED
+    else if (!title_process_map(image, backing)) return 0;
+#else
+    else return 0;
+#endif
     rt_image_add(backing, image->size, image->unit);
     if (images_n() != index + 1 || *image->unit->img != backing) return 0;
     *guestBase = (u64)backing;
@@ -379,6 +395,9 @@ static int register_image(const TitleImage *image, unsigned index, u8 **buffer, 
     report->registrationNs = uptime() - start;
 
     start = uptime();
+#if TITLE_PROCESS_ENABLED
+    if (!image->bytes && !title_process_relocate(image, backing, &report->relocations)) return 0;
+#endif
     for (unsigned i = 0; i < image->fixupCount; ++i) {
         const TitleFixup *fixup = &image->fixups[i];
         if (!in_section(image, fixup->slot, 8, 0, 0) || !in_section(image, fixup->target, 1, 0, 0) ||
@@ -415,7 +434,7 @@ static int inspect_imports(const TitleImage *image, MetalCityTitleInspection *re
         const TitleImport *import = &image->imports[i];
         u32 slot = import->slot;
         if (slot % 8 || !in_section(image, slot, 8, 0, 0x20000000) ||
-            ld64(backing + slot) != ld64(image->bytes + slot) || import->kind >= TITLE_IMPORT_LIMIT ||
+            ld64(backing + slot) != import->original || import->kind >= TITLE_IMPORT_LIMIT ||
             (import->kind != TITLE_IMPORT_UNSUPPORTED && import->dependencyRVA)) return 0;
         for (unsigned j = 0; j < i; ++j)
             if (slot == image->imports[j].slot) return 0;
@@ -500,7 +519,7 @@ static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
             if (!name || strcmp(name, title_import_adapters[import->kind].name) ||
                 imps[index].raw != title_import_adapters[import->kind].handler) return 0;
             ++*verifiedTokens;
-        } else if (address != ld64(image->bytes + import->slot)) return 0;
+        } else if (address != import->original) return 0;
     }
     return report->supported == report->bound;
 }

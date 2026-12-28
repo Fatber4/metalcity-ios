@@ -91,7 +91,8 @@ def prepare_resume_points(sources, table, image_base):
     return sorted(set(points))
 
 
-def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, identity, dependency, attach, group=None):
+def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, identity, dependency, attach,
+                   group=None, process_root=None):
     """Run the same C adapter and lifted fixture with Windows platform shims."""
     clang, linker = (ios.find_tool(name, llvm) for name in ("clang", "lld-link"))
     host = scratch / "rt_host.c"
@@ -130,8 +131,9 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
     dll = scratch / "lifted-exception-oracle.dll"
     export = "metalcity_verify_title_dependency_v2" if dependency else "metalcity_verify_title_imports_v2"
     attach_export = ["/export:metalcity_attempt_title_attach_v1"] if attach else []
+    group_symbol = "metalcity_attempt_title_process_v1" if process_root is not None else "metalcity_attempt_title_group_v1"
     if group:
-        attach_export.append("/export:metalcity_attempt_title_group_v1")
+        attach_export.append(f"/export:{group_symbol}")
     experiment.command("link", "win-seh-link", [
         linker, "/dll", "/noentry", "/nodefaultlib:clang_rt.ubsan_standalone.lib",
         f"/export:{export}", *attach_export, f"/out:{dll}", *objects, library, "kernel32.lib", "msvcrt.lib",
@@ -143,9 +145,13 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
             sys.executable, __file__, dll, identity, "metalcity_attempt_title_attach_v1",
         ])
     if group:
+        arguments = [row["name"] for row in group]
+        if process_root is not None:
+            main = group[-1]
+            arguments = [process_root / main["path"], main["inputSHA256"],
+                         experiment.output / "startup-import-coverage.json"]
         experiment.command("inspect", "windows-shared-startup", [
-            sys.executable, __file__, dll, identity, "metalcity_attempt_title_group_v1",
-            *[row["name"] for row in group],
+            sys.executable, __file__, dll, identity, group_symbol, *arguments,
         ])
 
 
@@ -153,6 +159,14 @@ def windows_lifted_reference(path, identity, export, *module_names):
     if export == "metalcity_attempt_title_group_v1":
         from title_group_reference import run_group
         run_group(path, identity, module_names)
+        return
+    if export == "metalcity_attempt_title_process_v1":
+        import json
+        from pathlib import Path
+
+        from title_group_reference import run_process
+        plan = json.loads(Path(module_names[2]).read_text(encoding="utf-8"))["modules"]
+        run_process(path, identity, *module_names[:2], plan)
         return
     if export == "metalcity_attempt_title_attach_v1":
         windows_attach_reference(path, identity)

@@ -37,3 +37,8 @@ typedef struct {
     uint64_t elapsedNs, imageBytes;
     uint32_t registered, bound, attached, detached, tlsBlocks, liveAllocations, liveSlots;
 } MetalCityTitleGroupReport;
+
+typedef struct {
+    MetalCityTitleGroupReport group;
+    uint32_t entryBlocker, entryAttempted, processContextReady, reserved;
+} MetalCityTitleProcessReport;

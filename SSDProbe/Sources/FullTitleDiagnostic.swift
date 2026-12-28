@@ -141,13 +141,17 @@ enum FullTitleDiagnostic {
         FileManager.default.fileExists(atPath: bundle.appendingPathComponent("MetalCityFullTitle.json").path)
     }
 
-    private static func verifyInputs(_ modules: [Manifest.Module], folder: URL) -> (lines: [String], verified: Bool) {
+    private static func verifyInputs(_ modules: [Manifest.Module], folder: URL,
+                                     executablePath: String? = nil,
+                                     backingBytes: UInt64 = 0) -> (lines: [String], verified: Bool, executable: Data?) {
         guard folder.startAccessingSecurityScopedResource() else {
-            return (["SSD PE identity blocked. Reauthorize the title folder."], false)
+            return (["SSD PE identity blocked. Reauthorize the title folder."], false, nil)
         }
         defer { folder.stopAccessingSecurityScopedResource() }
         let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
         var matches = 0
+        var executable: Data?
+        var executableMessage: String?
         let lines = modules.map { module in
             let pieces = module.path.replacingOccurrences(of: "\\", with: "/").split(separator: "/", omittingEmptySubsequences: false)
             let limit = 512 * 1024 * 1024
@@ -164,11 +168,24 @@ enum FullTitleDiagnostic {
                 defer { try? file.close() }
                 var total = 0
                 var checksum = SHA256()
+                let capture = executablePath == module.path
+                let budget = RuntimeMemoryBudget.plan(
+                    headroom: MemorySnapshot.current().availableBytes,
+                    workload: .init(cpuBytes: UInt64(size) + backingBytes, temporaryBytes: 128 * 1024 * 1024),
+                    requestedBlocks: 0
+                )
+                var input: Data? = capture && budget.blocker == nil ? Data() : nil
+                input?.reserveCapacity(size)
+                if capture && input == nil {
+                    executableMessage = "Executable mapping gated by memory headroom"
+                }
                 while let data = try file.read(upToCount: 1024 * 1024), !data.isEmpty {
                     total += data.count
                     guard total <= size else { return "SSD PE identity \(module.path) size changed during read" }
                     checksum.update(data: data)
+                    input?.append(data)
                 }
+                if capture { executable = input }
                 let actual = checksum.finalize().map { String(format: "%02x", $0) }.joined()
                 guard total == size, actual == module.inputSHA256 else {
                     return "SSD PE identity \(module.path) mismatch"
@@ -179,7 +196,9 @@ enum FullTitleDiagnostic {
                 return "SSD PE identity \(module.path) unavailable"
             }
         }
-        return (lines + ["Original SSD PE identity \(matches)/\(modules.count) matched"], matches == modules.count)
+        var result = lines + ["Original SSD PE identity \(matches)/\(modules.count) matched"]
+        if let executableMessage { result.append(executableMessage) }
+        return (result, matches == modules.count, executable)
     }
 
     static func run(bundle: URL = Bundle.main.bundleURL, folder: URL? = nil, includePair: Bool = false) -> [String] {
@@ -276,15 +295,17 @@ enum FullTitleDiagnostic {
             log.append("Process footprint \(memory.footprintBytes.map { String($0) } ?? "unavailable") bytes")
             if let blocker = budget.blocker { log.append(blocker.rawValue) }
             if let folder {
-                let verification = verifyInputs(manifest.modules, folder: folder)
+                let verification = verifyInputs(manifest.modules, folder: folder,
+                                                executablePath: includePair ? startup.entry : nil,
+                                                backingBytes: startup.guestImageBytes)
                 log.append(contentsOf: verification.lines)
                 if includePair && verification.verified {
-                    log.append(contentsOf: TitleBoundaryDiagnostic.run(includeGroup: true))
+                    log.append(contentsOf: TitleBoundaryDiagnostic.run(includeGroup: true, executable: verification.executable))
                 } else if includePair {
                     log.append("Paired initialization skipped after SSD identity failure")
                 }
             }
-            log.append("Main executable entry pending. The startup session runs supported DLLs and leaves the executable unmapped.")
+            if !includePair { log.append("Main executable entry is gated in the preparation diagnostic.") }
         } catch {
             log.append("Full-title preflight failed. \(error.localizedDescription)")
         }

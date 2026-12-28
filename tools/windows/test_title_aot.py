@@ -9,6 +9,7 @@ import subprocess
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 import zipfile
 
@@ -17,6 +18,7 @@ import aot_fixture as aot
 import aot_multimodule as multi
 import ios_toolchain as ios
 from title_aot import Experiment, MAX_IMAGE, run, select_module
+from title_executable import function_at, image_layout
 from title_import_resolver import ImportResolver
 from title_unwind_metadata import audit_unwind_metadata
 import title_inspection
@@ -31,6 +33,28 @@ def module(path, code=4096, image=32768, tls=False):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_executable_layout_checks_virtual_extent_and_raw_file_range(self):
+        executable = SimpleNamespace(headers=512, size=8192, image_size=16384, sections=[
+            dict(rva=4096, rawOffset=512, rawSize=3072, virtualSize=4096, flags=0x60000000),
+            dict(rva=8192, rawOffset=0, rawSize=0, virtualSize=4096, flags=0xc0000000),
+        ])
+        sections, copy_ranges = image_layout(executable)
+        self.assertEqual(sections, [(4096, 4096, 0x60000000), (8192, 4096, 0xc0000000)])
+        self.assertEqual(copy_ranges, [(0, 0, 512), (4096, 512, 3072)])
+        executable.sections[1]["rva"] = 8191
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            image_layout(executable)
+        executable.sections[1]["rva"] = 8192
+        executable.sections[0]["rawOffset"] = 7000
+        with self.assertRaisesRegex(ValueError, "backing"):
+            image_layout(executable)
+
+    def test_executable_root_extraction_stops_at_the_definition_boundary(self):
+        root = b'void f_a(Cpu *c) { if (c) { log("}"); /* { */ f_b(c); } }'
+        self.assertEqual(function_at(root + b'\nvoid f_b(Cpu *c) {}', 0), root.decode())
+        with self.assertRaisesRegex(ValueError, "Unterminated"):
+            function_at(root[:-1], 0)
+
     def test_unwind_metadata_counts_handlers_and_checks_chains(self):
         image = bytearray(256)
         sections = [(16, 48, 0x60000000), (64, 128, 0x40000000)]
@@ -377,7 +401,8 @@ class PinnedToolchainTests(unittest.TestCase):
                           "-fno-stack-protector", "-I", upstream / "crates/baremetal-recomp/src",
                           "-isystem", upstream / "tools/ios/sysroot/usr/include",
                           "-c", ios.FIXTURES / "title_system_imports_test.c", "-o", obj])
-            ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", f"/out:{library}", obj])
+            ios.run_tool([linker, "/dll", f"/out:{library}", obj,
+                          "kernel32.lib", "msvcrt.lib", "vcruntime.lib", "ucrt.lib"])
             # Ask the Windows loader for the exact API-set names. This is a desktop
             # reference for the providers, independent of title files.
             filetime = ctypes.c_uint64()
@@ -403,6 +428,17 @@ class PinnedToolchainTests(unittest.TestCase):
                 self.assertEqual(compiled.title_pointer_cookie_test(), 0)
                 self.assertEqual(compiled.title_exception_filter_test(), 0)
                 self.assertEqual(compiled.title_expanded_crt_test(), 0)
+                kernel = ctypes.WinDLL("kernel32", winmode=0x800)
+                native_pid = kernel.GetProcessId
+                native_pid.argtypes, native_pid.restype = [ctypes.c_void_p], ctypes.c_uint32
+                native_startup = kernel.GetStartupInfoW
+                native_startup.argtypes, native_startup.restype = [ctypes.c_void_p], None
+                startup = (ctypes.c_uint64 * 32)()
+                native_startup(startup)
+                process_test = compiled.title_process_state_test
+                process_test.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+                process_test.restype = ctypes.c_uint32
+                self.assertEqual(process_test(native_pid(ctypes.c_void_p(-1)), startup[0] & 0xFFFFFFFF), 0)
                 ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
                 character_test = compiled.title_character_test
                 character_test.argtypes = [ctypes.c_uint32, ctypes.c_uint32]

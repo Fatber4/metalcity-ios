@@ -76,6 +76,43 @@ static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
     return cpu->gs_base == (u64)test_crt.teb ? &test_crt : NULL;
 }
 
+__declspec(dllexport) unsigned title_process_state_test(u32 pid, u32 startupBytes) {
+    TitleProcessState process = {0};
+    Cpu cpu = {0};
+    test_teb = test_crt.teb;
+    cpu.gs_base = (u64)test_crt.teb;
+    test_pid = pid;
+    if (title_process_initialize(&process, &test_crt, "../file.exe", 0x10000)) return 1;
+    if (!title_process_initialize(&process, &test_crt, "example game.exe", 0x10000) ||
+        ld64(test_crt.teb + 0x60) != (u64)process.peb || ld64(process.peb + 0x10) != 0x10000)
+        return 2;
+    title_command_line_a_import(&cpu);
+    const char expected[] = "\"example game.exe\"";
+    if (cpu.r[0] != (u64)process.command || memcmp(process.command, expected, sizeof expected)) return 3;
+    title_command_line_w_import(&cpu);
+    if (cpu.r[0] != (u64)process.commandWide) return 4;
+    for (unsigned i = 0; i < sizeof expected; ++i)
+        if (process.commandWide[i] != (u16)(unsigned char)expected[i]) return 5;
+    cpu.r[1] = UINT64_MAX;
+    title_get_process_id_import(&cpu);
+    if (cpu.r[0] != pid) return 6;
+    cpu.r[1] = 4;
+    title_get_process_id_import(&cpu);
+    if (cpu.r[0] || ld32(test_crt.teb + TITLE_TEB_ERROR) != 6) return 7;
+    memset(exception_storage, 0x7f, sizeof exception_storage);
+    cpu.r[1] = (u64)exception_storage;
+    title_startup_info_w_import(&cpu);
+    if (startupBytes != 104 || ld32(exception_storage) != startupBytes) return 8;
+    for (unsigned i = 4; i < startupBytes; ++i)
+        if (exception_storage[i]) return 9;
+    if (exception_storage[startupBytes] != 0x7f) return 10;
+    title_process_clear(&test_crt);
+    test_teb = NULL;
+    title_command_line_a_import(&cpu);
+    if (cpu.r[0] || ld64(test_crt.teb + 0x60) || title_main_base()) return 11;
+    return 0;
+}
+
 __declspec(dllexport) unsigned title_expanded_crt_test(void) {
     Cpu cpu = {0};
     cpu.gs_base = (u64)test_crt.teb;

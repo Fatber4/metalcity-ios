@@ -102,6 +102,10 @@ static int title_module_by_handle(u64 handle, TitleModule *module) {
 static void title_module_handle(Cpu *cpu, unsigned width, int retain) {
     char name[TITLE_NAME_CAP];
     cpu->r[0] = 0;
+    if (!retain && !cpu->r[1] && title_active_teb(cpu) && title_main_base()) {
+        cpu->r[0] = title_main_base();
+        return;
+    }
     if (title_read_name(cpu->r[1], width, name)) {
         unsigned len = 0;
         int hasExtension = 0;
@@ -166,15 +170,15 @@ static void title_proc_address_import(Cpu *cpu) {
     title_error(cpu, 127); /* ERROR_PROC_NOT_FOUND */
 }
 
-static void title_module_filename_import(Cpu *cpu) {
+static void title_module_filename(Cpu *cpu, unsigned width) {
     TitleModule module;
     cpu->r[0] = 0;
-    if (!title_module_by_handle(cpu->r[1], &module)) {
+    if (!title_module_by_handle(cpu->r[1] ? cpu->r[1] : title_main_base(), &module)) {
         title_error(cpu, 6);
         return;
     }
     u32 capacity = (u32)cpu->r[8];
-    if (!capacity || capacity > UINT32_MAX / 2) {
+    if (!capacity || capacity > UINT32_MAX / width) {
         title_error(cpu, 122);
         return;
     }
@@ -190,19 +194,22 @@ static void title_module_filename_import(Cpu *cpu) {
         path[len++] = module.name[i];
     }
     unsigned count = capacity <= len ? capacity - 1 : len;
-    u8 *output = title_guest_output(cpu->r[2], (count + 1) * 2, 2);
+    u8 *output = title_guest_output(cpu->r[2], (count + 1) * width, width);
     if (!output) {
         title_error(cpu, 87); /* ERROR_INVALID_PARAMETER */
         return;
     }
     for (unsigned i = 0; i < count; ++i) {
-        output[2 * i] = (u8)path[i];
-        output[2 * i + 1] = 0;
+        if (width == 2) st16(output + 2 * i, (u8)path[i]);
+        else output[i] = (u8)path[i];
     }
-    output[2 * count] = output[2 * count + 1] = 0;
+    if (width == 2) st16(output + 2 * count, 0);
+    else output[count] = 0;
     cpu->r[0] = count < len ? capacity : count;
     title_error(cpu, count < len ? 122 : 0);
 }
+static void title_module_filename_import(Cpu *cpu) { title_module_filename(cpu, 2); }
+static void title_module_filename_a_import(Cpu *cpu) { title_module_filename(cpu, 1); }
 
 /* RtlLookupFunctionEntry from native/seh/dispatch.rs. Like the upstream
  * implementation, this can look up an entry without using the history cache.

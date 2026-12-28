@@ -539,9 +539,16 @@ struct DiagnosticsView: View {
     private func runFullTitlePreflight(folder: URL? = nil, includePair: Bool = false) {
         isRunningAOTMultiModule = true
         Task {
-            let report = await Task.detached(priority: .userInitiated) {
-                FullTitleDiagnostic.run(folder: folder, includePair: includePair)
-            }.value
+            let report: [String]
+            if includePair {
+                report = await RDNA2CompilerDiagnostic.measured {
+                    FullTitleDiagnostic.run(folder: folder, includePair: true)
+                }.lines
+            } else {
+                report = await Task.detached(priority: .userInitiated) {
+                    FullTitleDiagnostic.run(folder: folder)
+                }.value
+            }
             aotMultiModuleReport = report.joined(separator: "\n")
             for line in report { log("Full-title AOT: \(line)") }
             isRunningAOTMultiModule = false

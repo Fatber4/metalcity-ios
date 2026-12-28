@@ -85,6 +85,12 @@ enum TitleImportKind {
     TITLE_IMPORT_ISALNUM,
     TITLE_IMPORT_TOLOWER,
     TITLE_IMPORT_TOUPPER,
+    TITLE_IMPORT_COMMAND_LINE_A,
+    TITLE_IMPORT_COMMAND_LINE_W,
+    TITLE_IMPORT_STARTUP_INFO_W,
+    TITLE_IMPORT_GET_PROCESS_ID,
+    TITLE_IMPORT_MODULE_FILENAME_A,
+    TITLE_IMPORT_FILETIME_PRECISE,
     TITLE_IMPORT_LIMIT
 };
 
@@ -129,6 +135,8 @@ static void title_decode_pointer_import(Cpu *cpu) {
 }
 
 #ifdef TITLE_MODULE_SERVICES
+#include "title_process_state.h"
+
 typedef struct {
     u64 initial[1]; /* Explicit empty guest environment, terminated by NULL. */
     u64 current;
@@ -139,7 +147,7 @@ static TitleNarrowEnvironment title_narrow_environment;
 
 #define TITLE_GUEST_PROGRAM "MetalCityGuest"
 static struct {
-    char program[sizeof TITLE_GUEST_PROGRAM];
+    char program[TITLE_PROCESS_NAME_CAP];
     u64 arguments[2], current;
     u32 count;
 } title_narrow_arguments;
@@ -157,7 +165,9 @@ static void title_configure_narrow_argv_import(Cpu *cpu) {
         return;
     }
     if (mode != 0) {
-        memcpy(title_narrow_arguments.program, TITLE_GUEST_PROGRAM, sizeof TITLE_GUEST_PROGRAM);
+        const char *name = title_process_image_name();
+        size_t length = name ? title_process_state->imageLength + 1 : sizeof TITLE_GUEST_PROGRAM;
+        memcpy(title_narrow_arguments.program, name ? name : TITLE_GUEST_PROGRAM, length);
         title_narrow_arguments.arguments[0] = (u64)title_narrow_arguments.program;
         title_narrow_arguments.arguments[1] = 0;
         title_narrow_arguments.current = (u64)title_narrow_arguments.arguments;
@@ -234,6 +244,13 @@ static void title_set_last_error_import(Cpu *cpu) {
 static void title_current_process_import(Cpu *cpu) {
     cpu->r[0] = UINT64_MAX;
 }
+
+#ifdef TITLE_MODULE_SERVICES
+static void title_get_process_id_import(Cpu *cpu) {
+    cpu->r[0] = cpu->r[1] == UINT64_MAX && title_active_teb(cpu) ? title_process_id() : 0;
+    if (!cpu->r[0] && title_active_teb(cpu)) st32(title_active_teb(cpu) + TITLE_TEB_ERROR, 6);
+}
+#endif
 
 enum { TITLE_HEAP_SLOTS = 64, TITLE_HEAP_BUDGET = 1024 * 1024, TITLE_STRING_LIMIT = 65536 };
 static struct { u8 *pointer; u32 bytes; } title_heap[TITLE_HEAP_SLOTS];
@@ -373,6 +390,18 @@ static u8 *title_guest_output(u64 ptr, u32 width, u32 alignment) {
     return (u8 *)ptr;
 }
 
+#ifdef TITLE_MODULE_SERVICES
+static void title_startup_info_w_import(Cpu *cpu) {
+    /* No inherited console, desktop, or standard handles in this process. */
+    u8 *address = title_guest_output(cpu->r[1], 104, 8);
+    if (!address) {
+        rt_trap("GetStartupInfoW output leaves the guest region");
+        return;
+    }
+    memset(address, 0, 104);
+    st32(address, 104);
+}
+#endif
 /* Adapted from BareMetalVI-iOS host_posix/system.rs. The two words hold
  * the first entry and depth. Only the matching HLE operations use this
  * layout. The shared lock serializes header and link updates. */
@@ -707,6 +736,12 @@ static const struct {
     [TITLE_IMPORT_ENCODE_POINTER] = {"api-ms-win-core-util-l1-1-0.dll!EncodePointer", title_encode_pointer_import},
     [TITLE_IMPORT_DECODE_POINTER] = {"api-ms-win-core-util-l1-1-0.dll!DecodePointer", title_decode_pointer_import},
 #ifdef TITLE_MODULE_SERVICES
+    [TITLE_IMPORT_COMMAND_LINE_A] = {"api-ms-win-core-processenvironment-l1-1-0.dll!GetCommandLineA", title_command_line_a_import},
+    [TITLE_IMPORT_COMMAND_LINE_W] = {"api-ms-win-core-processenvironment-l1-1-0.dll!GetCommandLineW", title_command_line_w_import},
+    [TITLE_IMPORT_STARTUP_INFO_W] = {"api-ms-win-core-processthreads-l1-1-0.dll!GetStartupInfoW", title_startup_info_w_import},
+    [TITLE_IMPORT_GET_PROCESS_ID] = {"api-ms-win-core-processthreads-l1-1-0.dll!GetProcessId", title_get_process_id_import},
+    [TITLE_IMPORT_MODULE_FILENAME_A] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleFileNameA", title_module_filename_a_import},
+    [TITLE_IMPORT_FILETIME_PRECISE] = {"api-ms-win-core-sysinfo-l1-2-0.dll!GetSystemTimePreciseAsFileTime", title_filetime_import},
     [TITLE_IMPORT_MODULE_HANDLE_A] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleHandleA", title_module_handle_a_import},
     [TITLE_IMPORT_MODULE_HANDLE_W] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleHandleW", title_module_handle_w_import},
     [TITLE_IMPORT_MODULE_FILENAME] = {"api-ms-win-core-libraryloader-l1-2-0.dll!GetModuleFileNameW", title_module_filename_import},

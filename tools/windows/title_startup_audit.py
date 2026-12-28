@@ -121,8 +121,10 @@ def unresolved_groups(modules):
     for path, module in modules.items():
         if not module["reachable"]:
             continue
+        labels = {"storage": "storage and handles", "threads": "threads, synchronization and TLS",
+                  "dynamicLoading": "module lifetime and exports", "graphics": "graphics"}
         services = {
-            (row["module"].casefold(), row["function"]): group
+            (row["module"].casefold(), row["function"]): labels[group]
             for group, rows in module["services"].items() for row in rows
         }
         for row in module["ordinaryImports"]:
@@ -138,9 +140,10 @@ def unresolved_groups(modules):
                     (("api-ms-win-core-handle-", "api-ms-win-core-file-"), "storage and handles"),
                     (("api-ms-win-core-memory-", "api-ms-win-core-heap-", "xmem"), "guest memory"),
                     (("api-ms-win-core-libraryloader-",), "module lifetime and exports"),
-                    (("d3d", "dxgi"), "graphics"),
+                    (("d3d", "dxgi", "xg_xs"), "graphics"),
                     (("xaudio", "xact", "xapu"), "audio"),
                     (("xinput", "gameinput"), "input"),
+                    (("winhttp", "ws2_32", "xsocket"), "HTTP and networking"),
                     (("api-ms-win-core-profile-", "api-ms-win-core-sysinfo-"), "timing and system information"),
                     (("api-ms-win-", "ext-ms-win-", "kernel32"), "Windows API contracts"),
                 ):

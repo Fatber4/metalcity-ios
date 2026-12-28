@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum TitleInspectionDiagnostic {
@@ -7,6 +8,9 @@ enum TitleInspectionDiagnostic {
     private typealias AttemptAttach = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitlePairDetails>, UnsafeMutablePointer<MetalCityTitleAttachReport>) -> Int32
     private typealias AttemptGroup = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleGroupReport>,
                                                       UnsafeMutablePointer<MetalCityTitleGroupModule>, UInt32) -> Int32
+    private typealias AttemptProcess = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleProcessReport>,
+                                                        UnsafeMutablePointer<MetalCityTitleGroupModule>, UInt32,
+                                                        UnsafePointer<UInt8>, Int) -> Int32
     private static let maximumStartupLibrary = 128 * 1024 * 1024
 
     private struct StartupModule: Decodable {
@@ -14,6 +18,10 @@ enum TitleInspectionDiagnostic {
         let imports, staticUnresolved: UInt32
         let imageBytes: UInt64
         let firstUnresolved: String?
+        let isExecutable: Bool?
+        let inputSHA256: String
+        let externalFileBytes, selectedFunctions, liftedFunctions: Int?
+        let expectedRelocations: UInt32?
     }
 
     private struct Dependency: Decodable {
@@ -56,6 +64,7 @@ enum TitleInspectionDiagnostic {
         let attachModuleNames: [String: String]?
         let startupModules: [StartupModule]?
         let libraryBytes: UInt64?
+        let startupProcessVersion: UInt32?
     }
 
     private struct InitializationPlan: Decodable {
@@ -90,7 +99,8 @@ enum TitleInspectionDiagnostic {
 
     private enum ManifestError: Error { case invalid }
 
-    static func run(checkInitialization: Bool = false, allowAttach: Bool = false, includeGroup: Bool = false) -> [String] {
+    static func run(checkInitialization: Bool = false, allowAttach: Bool = false, includeGroup: Bool = false,
+                    executable: Data? = nil) -> [String] {
         EmbeddedARM64Library.measure { lines in
             lines.append("MetalCity runtime binding report v1")
             if checkInitialization {
@@ -152,12 +162,16 @@ enum TitleInspectionDiagnostic {
                         }
                     }
                     if let modules = value.startupModules {
+                        let processes = modules.filter { $0.isExecutable == true }
                         guard (1...31).contains(modules.count),
                               Set(modules.map(\.name)).count == modules.count,
-                              modules.allSatisfy({ (1...8_388_608).contains($0.imageBytes) &&
+                              modules.allSatisfy({ (1...($0.isExecutable == true ? 536_870_912 : 8_388_608)).contains($0.imageBytes) &&
                                   $0.staticUnresolved <= $0.imports &&
-                                  $0.name.range(of: #"^[a-zA-Z0-9._+\-]{1,125}\.dll$"#,
+                                  $0.name.range(of: #"^[a-zA-Z0-9._+\-]{1,125}\.(dll|exe)$"#,
                                                 options: .regularExpression) != nil }),
+                              (value.startupProcessVersion == 1
+                                ? processes.count == 1 && modules.last?.isExecutable == true
+                                : value.startupProcessVersion == nil && processes.isEmpty),
                               let bytes = value.libraryBytes, bytes <= UInt64(maximumStartupLibrary),
                               MemorySnapshot.current().availableBytes >= bytes * 2 + RuntimeMemoryBudget.defaultReserveBytes
                         else { throw ManifestError.invalid }
@@ -306,7 +320,8 @@ enum TitleInspectionDiagnostic {
                     }
                     if includeGroup {
                         if attempt && cleanupOK, let modules = manifest.startupModules {
-                            runGroup(modules, identity: manifest.identity, handle: handle, log: &log)
+                            runGroup(modules, identity: manifest.identity, handle: handle,
+                                     executable: executable, log: &log)
                         } else {
                             log.append("Shared DLL startup unavailable for this package or closed by the execution prerequisites")
                         }
@@ -320,18 +335,61 @@ enum TitleInspectionDiagnostic {
     }
 
     private static func runGroup(_ modules: [StartupModule], identity: String,
-                                 handle: UnsafeMutableRawPointer, log: inout [String]) {
-        guard let entry = EmbeddedARM64Library.symbol("metalcity_attempt_title_group_v1", in: handle, lines: &log)
-        else { return }
-        let start = unsafeBitCast(entry, to: AttemptGroup.self)
+                                 handle: UnsafeMutableRawPointer, executable: Data?, log: inout [String]) {
         var report = MetalCityTitleGroupReport()
         var rows = Array(repeating: MetalCityTitleGroupModule(), count: modules.count)
-        let status = identity.withCString { input in
-            rows.withUnsafeMutableBufferPointer { buffer in
-                start(input, &report, buffer.baseAddress!, UInt32(buffer.count))
+        let status: Int32
+        let budget = RuntimeMemoryBudget.plan(headroom: MemorySnapshot.current().availableBytes,
+            workload: .init(cpuBytes: modules.reduce(0) { $0 + $1.imageBytes },
+                            temporaryBytes: 128 * RuntimeMemoryBudget.mebibyte),
+            requestedBlocks: 0)
+        if let blocker = budget.blocker {
+            log.append("Shared startup gated. \(blocker.rawValue)")
+            return
+        }
+        if let main = modules.last, main.isExecutable == true {
+            guard let executable, executable.count > 0, executable.count == main.externalFileBytes,
+                  SHA256.hash(data: executable).map({ String(format: "%02x", $0) }).joined() == main.inputSHA256
+            else {
+                log.append("Executable process preflight requires verified PE bytes from the selected SSD")
+                return
+            }
+            guard let entry = EmbeddedARM64Library.symbol("metalcity_attempt_title_process_v1", in: handle, lines: &log)
+            else { return }
+            let start = unsafeBitCast(entry, to: AttemptProcess.self)
+            var process = MetalCityTitleProcessReport()
+            status = executable.withUnsafeBytes { bytes in
+                guard let source = bytes.bindMemory(to: UInt8.self).baseAddress else { return 1 }
+                return identity.withCString { input in
+                    rows.withUnsafeMutableBufferPointer { buffer in
+                        start(input, &process, buffer.baseAddress!, UInt32(buffer.count), source, bytes.count)
+                    }
+                }
+            }
+            report = process.group
+            let mapping = rows[rows.count - 1].inspection
+            let mapped = mapping.registered == 1 && mapping.relocations == main.expectedRelocations &&
+                Int(mapping.functions) == main.selectedFunctions
+            log.append("Executable PE mapping \(mapped ? "PASS" : "CHECK"), \(mapping.relocations) DIR64 relocations")
+            log.append("Executable process context \(process.processContextReady == 1 ? "ready" : "unavailable"), checked roots \(main.selectedFunctions ?? 0)/\(main.liftedFunctions ?? 0)")
+            log.append("Executable entry attempted \(process.entryAttempted == 1), readiness blocker \(process.entryBlocker)")
+        } else {
+            guard let entry = EmbeddedARM64Library.symbol("metalcity_attempt_title_group_v1", in: handle, lines: &log)
+            else { return }
+            let start = unsafeBitCast(entry, to: AttemptGroup.self)
+            status = identity.withCString { input in
+                rows.withUnsafeMutableBufferPointer { buffer in
+                    start(input, &report, buffer.baseAddress!, UInt32(buffer.count))
+                }
             }
         }
-        log.append("Shared DLL startup status \(status), registered \(report.registered)/\(modules.count), bound \(report.bound), TLS blocks \(report.tlsBlocks), attached \(report.attached), detached \(report.detached)")
+        log.append("Shared startup status \(status), registered \(report.registered)/\(modules.count), bound \(report.bound), TLS blocks \(report.tlsBlocks), DLLs attached \(report.attached), detached \(report.detached)")
+        let bindingsMatch = status == 0 && zip(modules, rows).allSatisfy { pair in
+            let (module, row) = pair
+            return row.inspection.registered == 1 && row.inspection.imports == module.imports &&
+                row.inspection.invalidBindings == 0 && row.inspection.bound == module.imports - module.staticUnresolved
+        }
+        log.append("Shared binding plan \(bindingsMatch ? "PASS" : "CHECK")")
         for (module, row) in zip(modules, rows) {
             log.append("\(module.name) live shared registry \(row.inspection.registered), \(row.inspection.bound)/\(module.imports) imports, \(row.crossBindings) cross-module, \(row.inspection.invalidBindings) invalid")
             if row.tlsIndex != UInt32.max && row.inspection.registered == 1 && status == 0 {
@@ -340,7 +398,8 @@ enum TitleInspectionDiagnostic {
             if row.blocker == 1, let first = module.firstUnresolved {
                 log.append("\(module.name) attach gated by unresolved imports, first static slot \(first)")
             } else if row.blocker != 0 {
-                let blocker = [2: "dependency", 3: "loader metadata", 4: "TLS setup"][Int(row.blocker)] ?? "unknown"
+                let blocker = [2: "dependency", 3: "loader metadata", 4: "TLS setup",
+                               5: "partial executable slice", 6: "process state"][Int(row.blocker)] ?? "unknown"
                 log.append("\(module.name) attach gated by \(blocker)")
             }
             for (name, stage) in [("attach", row.attach), ("detach", row.detach)] where stage.outcome != 0 {

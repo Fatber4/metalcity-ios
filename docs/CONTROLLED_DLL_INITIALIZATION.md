@@ -136,3 +136,28 @@ if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
 ~~~
 
 Sign and install the final IPA, connect the SSD and select it through **Diagnostics → CPU and System APIs → Run combined startup diagnostic**. The Windows reference predicts 18/18 PE matches, the successful paired reference, 7/7 shared DLL registrations, 323 bound slots, two TLS blocks, and three successful attaches and detaches. Expect zero live allocations or slots and a gated main entry. Send the complete combined log, build number, iOS version, signing method, and workflow link.
+
+## Combined process preflight (0.4.26)
+
+After publication, run **BareMetalVI AOT Subsystem CI** on `feature/controlled-initialization` with its default inputs. Download **windows-ios-toolchain** and extract it to `build/generic-full-title-0.4.26`. Check that `metalcity-build-metadata.json` identifies the new commit and that the generic IPA is from the same run.
+
+From the repository root, use the linked Windows process-preflight framework and the previously validated synthetic boundary. To rebuild the process framework, add `--include-executable` after `--startup-batch $title .\build\title-full\local` on the paired preparation command and use a fresh output directory. Its `manifest.json` must include `"startupProcessVersion": 1`.
+
+~~~powershell
+$generic = '.\build\generic-full-title-0.4.26\MetalCity-generic-unsigned.ipa'
+$shared = '.\build\title-inspection\executable-preflight-0.4.26-arm64'
+$boundary = '.\build\title-execution\controlled-trap-pair-0.4.20-final'
+$paired = '.\build\title-inspection\MetalCity-process-preflight-0.4.26-unsigned.ipa'
+$audit = '.\build\title-full\startup-audit-0.4.24\startup-audit.json'
+$ipa = '.\build\title-full\MetalCity-combined-process-0.4.26-unsigned.ipa'
+python .\tools\windows\title_boundary.py package $generic $shared $boundary $paired
+if ($LASTEXITCODE -ne 0) { throw 'Process framework packaging failed' }
+python .\tools\windows\title_batch.py package $paired .\build\title-full\local $ipa --startup-audit $audit
+if ($LASTEXITCODE -ne 0) { throw 'Full-title packaging failed' }
+python -m zipfile -t $ipa
+if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
+~~~
+
+1. Sign and install `MetalCity-combined-process-0.4.26-unsigned.ipa`. Connect the SSD and open **Diagnostics → CPU and System APIs → Run combined startup diagnostic**. Select the title folder.
+2. Compare the log with the Windows reference. Expect 18/18 original PE identity matches, the 9/9 execution boundary and 63/63 paired check, then the separate shared process report. The shared report should show 8/8 registered images, 598,282 executable DIR64 relocations, 595/1,186 bound imports and three TLS blocks. Three DLLs should attach and detach. The main entry and both executable TLS callbacks should remain gated, and cleanup should reach zero.
+3. Run the same combined diagnostic a second time without restarting the app to check reuse after teardown. Return both complete log sections, including sampled memory, the workflow link, app version and build, iOS version and signing method. Keep the IPA and private import inventory local.

@@ -87,6 +87,29 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### Shared guarded process preflight (0.4.26)
+
+The private process preflight registers the main executable alongside seven reachable DLLs in the checked RT_MULTI registry. It maps the original PE headers and section bytes from the verified SSD input into a temporary guest image. The executable's original bytes stay outside the framework. The loader applies DIR64 relocations, checks the original IAT values before writing bindings and verifies the resulting cross-module targets. The session owns the initial stack, TEB, a minimal PEB with the executable image base, command line, and three static TLS blocks. The process adapters expose named Win32 behavior for this isolated guest, with no inherited handles or environment.
+
+| Reachable module | Windows live IAT | Shared lifecycle |
+| --- | ---: | --- |
+| VCRuntime140 | 41/41 | Attach and detach returned 1 |
+| Bink2Scarlett | 32/60 | Gated at XMem provider coverage |
+| VCRuntime140_1 | 34/34 | Attach and detach returned 1 |
+| MSVCP140 | 72/187 | Gated at CRT and Win32 provider coverage |
+| XboxBvhBuilder | 42/57 | TLS block installed. Attach gated at D3D12.X and XMem coverage |
+| FidelityFX loader | 22/22 | Attach and detach returned 1 |
+| libHttpClient.GDK | 81/198 | TLS block installed. Attach gated at CRT file and other provider coverage |
+| Main executable | 271/587 | TLS block installed. Callbacks and entry gated |
+
+Two Windows runs registered 8/8 images with 595/1,186 bound imports and zero invalid bindings. The main executable contributed 598,282 DIR64 relocations and 209 cross-module bindings. The three eligible DLLs each returned 1 and detached in reverse order. Their attach and detach paths used 30 import calls in each run. Both runs ended with zero live allocations or runtime slots. They mapped 187,953,152 guest image bytes in total and completed in approximately 41–42 ms. The Windows subprocess peaked around 320 MiB working set with the original executable mapped. This measures the preflight on Windows, including input and guest backing.
+
+The Windows toolchain linked the unsigned 21,537,216-byte iPhoneOS ARM64 framework. It contains three checked executable roots, covering the PE entry and the two TLS callbacks. Four direct targets leave the selected slice, and the complete 440,610-function lift still needs a checked executable registry, including unwind and continuation metadata. The first blocked DLL in the dependency order is Bink2Scarlett, with an unresolved XMem slot. The main executable has 316 unresolved imports. The process gate also requires complete checked code and successful dependency initialization. No real executable root ran.
+
+The process layout follows `crates/baremetal-loader/src/native/teb.rs` and uses the pinned `native/run.rs` lifecycle pattern and `crates/baremetal-recomp/src/rt_host.c` dispatch. The bounded command-line, startup-info, process-ID and time behavior adapts `crates/baremetal-hle/src/host_posix/system.rs`. The private `startup-import-coverage.json` groups the remaining 591 slots by service and exact provider/symbol. Graphics still needs checked guest objects and allocations at the upstream D3D12.X dispatch boundary. Storage still needs a Windows file and handle adapter over MetalCity's existing SSD reads. [Pinned BareMetalVI-iOS](https://github.com/Zapre/BareMetalVI-iOS/tree/e704259a1e9da89fb20d0daf8e182c8268bab8b3) · [Win32 startup information](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getstartupinfow)
+
+The signed iPhone result is pending. Use the [combined process preflight](CONTROLLED_DLL_INITIALIZATION.md#combined-process-preflight-0426) when the 0.4.26 generic app is available.
+
 ### Shared guarded DLL startup (0.4.25)
 
 The shared session builds the seven reachable DLLs against a single pinned RT_MULTI host, checked memory registry, import table and execution supervisor. The module planner reuses the cached lift sources after hash validation and checks code targets against lifted dispatch entries. It resolves named and ordinal exports and the existing resolver's bounded forwarder chains. Live registration and rebasing precede IAT writes and verification. Dynamic lookup and dispatch are limited to images whose attach is in progress or complete.

@@ -1,6 +1,8 @@
 """Windows subprocess for the opt-in guarded DLL session."""
 import ctypes
+import hashlib
 import json
+import mmap
 
 
 def fields(kind, names):
@@ -38,6 +40,29 @@ class PairDetails(ctypes.Structure):
     )
 
 
+class ProcessReport(ctypes.Structure):
+    _fields_ = [("group", Report)] + fields(ctypes.c_uint32, "entryBlocker entryAttempted processContextReady reserved")
+
+
+class ProcessMemory(ctypes.Structure):
+    _fields_ = fields(ctypes.c_uint32, "size pageFaults") + fields(
+        ctypes.c_size_t, "peakWorkingSetBytes workingSetBytes peakPagedPoolBytes pagedPoolBytes "
+        "peakNonPagedPoolBytes nonPagedPoolBytes pagefileBytes peakPagefileBytes"
+    )
+
+
+def memory_snapshot():
+    kernel = ctypes.WinDLL("kernel32", winmode=0x800)
+    counters = kernel.K32GetProcessMemoryInfo
+    counters.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessMemory), ctypes.c_uint32]
+    counters.restype = ctypes.c_int32
+    memory = ProcessMemory()
+    memory.size = ctypes.sizeof(memory)
+    if not counters(ctypes.c_void_p(-1), ctypes.byref(memory), memory.size):
+        raise ctypes.WinError()
+    return {"workingSetBytes": memory.workingSetBytes, "peakWorkingSetBytes": memory.peakWorkingSetBytes}
+
+
 def as_dict(value):
     return {name: as_dict(item) if isinstance(item, ctypes.Structure) else item
             for name, _ in value._fields_ for item in (getattr(value, name),)}
@@ -63,3 +88,40 @@ def run_group(path, identity, names):
                           "modules": {name: as_dict(row) for name, row in zip(names, modules)}}, indent=2), flush=True)
         if status or report.registered != len(names) or report.liveAllocations or report.liveSlots:
             raise ValueError("Guarded DLL session failed registration, binding or cleanup")
+
+
+def run_process(path, identity, main_path, expected, plan):
+    names = [entry["name"] for entry in plan]
+    library = ctypes.WinDLL(str(path))
+    run = library.metalcity_attempt_title_process_v1
+    run.argtypes = [ctypes.c_char_p, ctypes.POINTER(ProcessReport), ctypes.POINTER(Module), ctypes.c_uint32,
+                    ctypes.c_void_p, ctypes.c_size_t]
+    run.restype = ctypes.c_int32
+    with open(main_path, "rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_COPY) as data:
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError("Mapped executable identity differs from the native plan")
+        input_region = (ctypes.c_ubyte * len(data)).from_buffer(data)
+        try:
+            for _ in range(2):
+                report, modules = ProcessReport(), (Module * len(names))()
+                before = memory_snapshot()
+                status = run(identity.encode("ascii"), ctypes.byref(report), modules, len(names),
+                             ctypes.addressof(input_region), len(data))
+                print(json.dumps({"status": status, **as_dict(report),
+                                  "memory": {"before": before, "after": memory_snapshot()},
+                                  "modules": {name: as_dict(row) for name, row in zip(names, modules)}}, indent=2),
+                      flush=True)
+                if (status or report.group.registered != len(names) or not report.processContextReady or
+                        report.group.liveAllocations or report.group.liveSlots):
+                    raise ValueError("Guarded executable session failed mapping, binding or cleanup")
+                for entry, row in zip(plan, modules):
+                    if (row.inspection.imports != entry["imports"] or row.inspection.invalidBindings or
+                            row.inspection.unresolved != entry["staticUnresolved"] or
+                            row.inspection.bound + row.inspection.unresolved != row.inspection.imports):
+                        raise ValueError(f'{entry["name"]}: live import report differs from the private plan')
+                main, mapped = plan[-1], modules[-1].inspection
+                if (mapped.relocations != main["expectedRelocations"] or mapped.functions != main["selectedFunctions"] or
+                        report.entryAttempted or not report.entryBlocker):
+                    raise ValueError("Executable mapping or startup gate differs from the checked plan")
+        finally:
+            del input_region
