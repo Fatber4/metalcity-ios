@@ -15,8 +15,12 @@ extern void arc4random_buf(void *buffer, size_t length);
 
 typedef struct { u32 rva, size, flags; } TitleSection;
 typedef struct { u32 slot, target; } TitleFixup;
-typedef struct { u32 slot, kind, dependencyRVA; } TitleImport;
+typedef struct { u32 slot, kind, dependencyRVA, providerIndex; } TitleImport;
 typedef struct { u32 owner, pad; } TitleResumePoint;
+typedef struct {
+    u32 dependencies, allowed, templateRVA, templateBytes, zeroBytes, alignment, indexRVA, callbackCount;
+    const u32 *callbacks;
+} TitleGroupPlan;
 typedef struct TitleImage TitleImage;
 #define TITLE_MODULE_SERVICES
 
@@ -29,6 +33,9 @@ static u64 title_realtime_ns(void);
 static u32 title_process_id(void);
 static void *title_host_allocate(u32 bytes);
 static void title_host_release(void *pointer);
+#ifdef TITLE_CHECKED_RUNTIME
+static int title_module_dynamic_available(u64 base);
+#endif
 #include "title_system_imports.h"
 
 struct TitleImage {
@@ -71,6 +78,18 @@ static void title_host_release(void *pointer) { free(pointer); }
 
 static u8 *title_session_teb;
 static TitleThreadContext *title_session_context;
+static _Thread_local const TitleImage *const *title_group_images;
+static _Thread_local unsigned title_group_count;
+static _Thread_local u32 title_group_callable;
+
+#ifdef TITLE_CHECKED_RUNTIME
+static int title_module_dynamic_available(u64 base) {
+    if (!title_group_images) return 1;
+    for (unsigned i = 0; i < title_group_count; ++i)
+        if ((u64)images[i].base == base) return (title_group_callable & (1u << i)) != 0;
+    return 0;
+}
+#endif
 
 static u8 *title_active_teb(const Cpu *cpu) {
     return title_session_teb == tl_gs && cpu->gs_base == (u64)tl_gs ? title_session_teb : NULL;
@@ -206,6 +225,9 @@ static _Thread_local TitleTlsThread *title_session_tls;
 #endif
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+    if (title_session_context && title_session_teb == tl_gs &&
+        !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
+        title_in_storage(ptr, width, &title_session_context->crtErrno, sizeof(u32))) return 1;
 #ifdef TITLE_CHECKED_RUNTIME
     if (title_session_tls && title_session_teb && title_session_teb == tl_gs &&
         title_tls_access(title_session_tls, ptr, width, required, forbidden)) return 1;
@@ -228,6 +250,11 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
     if (title_session_teb && title_session_teb == tl_gs && tl_lo && tl_hi &&
         !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
         ptr >= (u64)tl_lo && ptr < (u64)tl_hi && width <= (u64)tl_hi - ptr) return 1;
+    if (title_group_images) {
+        for (unsigned i = 0; i < images_n(); ++i)
+            if (in_registered_image(title_group_images[i], ptr, width, required, forbidden)) return 1;
+        return 0;
+    }
 #if TITLE_HAS_DEPENDENCY
     if (in_registered_image(&dependency_image, ptr, width, required, forbidden)) return 1;
 #endif
@@ -243,6 +270,7 @@ static u32 title_module_references[TITLE_MODULE_LIMIT];
 
 static const TitleImage *title_image_at(unsigned index) {
     if (index >= images_n()) return NULL;
+    if (title_group_images) return index < title_group_count ? title_group_images[index] : NULL;
     if (index == 0) return &primary_image;
 #if TITLE_HAS_DEPENDENCY
     if (index == 1) return &dependency_image;
@@ -409,7 +437,17 @@ static u64 host_token(u32 kind) {
     return token;
 }
 
-static u64 dependency_address(const RtImg *mapped, u32 rva) {
+static u64 dependency_address(const RtImg *mapped, const TitleImport *import) {
+    u32 rva = import->dependencyRVA;
+    if (title_group_images) {
+        if (!import->providerIndex || import->providerIndex > title_group_count) return 0;
+        unsigned index = import->providerIndex - 1;
+        TitleModule provider;
+        if (!title_module_at(index, &provider)) return 0;
+        for (unsigned i = 0; i < provider.exportCount; ++i)
+            if (provider.exports[i].rva == rva) return title_export_address(&provider, rva);
+        return 0;
+    }
 #if TITLE_HAS_DEPENDENCY
     if (images_n() == 2 && mapped == &images[1] && mapped->base == *dependency_image.unit->img &&
         rva < mapped->size && in_section(&dependency_image, rva, 1, 0x20000000, 0x80000000)) {
@@ -434,7 +472,7 @@ static int bind_imports(const TitleImage *image, const RtImg *dependency, MetalC
     for (unsigned i = 0; i < image->importCount; ++i) {
         const TitleImport *import = &image->imports[i];
         if (!import->dependencyRVA && import->kind == TITLE_IMPORT_UNSUPPORTED) continue;
-        u64 address = import->dependencyRVA ? dependency_address(dependency, import->dependencyRVA)
+        u64 address = import->dependencyRVA ? dependency_address(dependency, import)
                                           : host_token(import->kind);
         if (!address) return 0;
         u8 *slot = backing + import->slot;
@@ -454,7 +492,7 @@ static int verify_bound_slots(const TitleImage *image, const RtImg *dependency,
         const TitleImport *import = &image->imports[i];
         u64 address = ld64(backing + import->slot);
         if (import->dependencyRVA) {
-            if (address != dependency_address(dependency, import->dependencyRVA)) return 0;
+            if (address != dependency_address(dependency, import)) return 0;
         } else if (import->kind != TITLE_IMPORT_UNSUPPORTED) {
             unsigned index = *verifiedTokens;
             if (index >= n_imps || address != (u64)(imp_area + (size_t)index * 16)) return 0;
@@ -491,6 +529,8 @@ static void clear_registry(void) {
     }
     __atomic_store_n(&n_imps, 0, __ATOMIC_RELEASE);
     for (unsigned i = 0, count = images_n(); i < count; ++i) {
+        const TitleImage *image = title_image_at(i);
+        if (image) *image->unit->img = NULL;
         free(images[i].hash);
         memset(&images[i], 0, sizeof images[i]);
     }
@@ -506,6 +546,9 @@ static void clear_registry(void) {
 #include "title_checked_runtime_probe.h"
 #include "title_seh_probe.h"
 #include "title_real_attach.h"
+#if TITLE_GROUP_ENABLED
+#include "title_group_runtime.h"
+#endif
 #endif
 
 static int32_t verify(const char *identity, MetalCityTitleInspection *report, MetalCityTitleInspection *dependency,

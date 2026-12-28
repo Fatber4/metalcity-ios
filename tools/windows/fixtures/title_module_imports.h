@@ -1,6 +1,6 @@
 /* Guest-only subset of the pinned BareMetalVI-iOS modules/kernel.rs.
  * The host supplies live RT_MULTI images and validated export addresses. */
-enum { TITLE_NAME_CAP = 260, TITLE_MODULE_LIMIT = 2 };
+enum { TITLE_NAME_CAP = 260, TITLE_MODULE_LIMIT = 32 };
 
 typedef struct {
     const char *name;
@@ -111,6 +111,9 @@ static void title_module_handle(Cpu *cpu, unsigned width, int retain) {
         TitleModule module;
         for (unsigned i = 0; title_module_at(i, &module); ++i) {
             if (!title_module_name_equal(name, module.name)) continue;
+#ifdef TITLE_CHECKED_RUNTIME
+            if (!title_module_dynamic_available(module.base)) break;
+#endif
             if (retain && !title_module_retain(i, module.base)) {
                 title_error(cpu, 8); /* ERROR_NOT_ENOUGH_MEMORY */
                 return;
@@ -141,7 +144,11 @@ static void title_load_library_ex_w_import(Cpu *cpu) {
 static void title_proc_address_import(Cpu *cpu) {
     cpu->r[0] = 0;
     TitleModule module;
-    if (!title_module_by_handle(cpu->r[1], &module)) {
+    if (!title_module_by_handle(cpu->r[1], &module)
+#ifdef TITLE_CHECKED_RUNTIME
+        || !title_module_dynamic_available(module.base)
+#endif
+    ) {
         title_error(cpu, 6); /* ERROR_INVALID_HANDLE */
         return;
     }

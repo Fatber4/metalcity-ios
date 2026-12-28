@@ -1,3 +1,4 @@
+#pragma once
 /* Ordered module lifecycle for a caller with a verified guest-call boundary.
  * Mirrors native/run.rs::run_entry_with_qos in BareMetalVI-iOS.
  * The callback owns execution limits, TLS and guest context setup. */

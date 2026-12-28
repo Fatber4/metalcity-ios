@@ -279,13 +279,12 @@ enum FullTitleDiagnostic {
                 let verification = verifyInputs(manifest.modules, folder: folder)
                 log.append(contentsOf: verification.lines)
                 if includePair && verification.verified {
-                    log.append(contentsOf: TitleBoundaryDiagnostic.run())
+                    log.append(contentsOf: TitleBoundaryDiagnostic.run(includeGroup: true))
                 } else if includePair {
                     log.append("Paired initialization skipped after SSD identity failure")
                 }
             }
-            log.append("Full-title guest modules registered 0, imports bound 0, TLS callbacks executed 0, DLLs attached 0, DLLs detached 0")
-            log.append("Main executable entry pending. Full-title execution requires live import resolution and a linked checked runtime.")
+            log.append("Main executable entry pending. The startup session runs supported DLLs and leaves the executable unmapped.")
         } catch {
             log.append("Full-title preflight failed. \(error.localizedDescription)")
         }

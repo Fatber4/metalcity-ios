@@ -28,13 +28,24 @@ static u64 title_registered_pc_base(u64 pc) {
 }
 static _Alignas(16) u8 heap_block[64];
 static unsigned heap_in_use, heap_releases;
+static _Alignas(16) u8 heap_secondary[64];
+static unsigned heap_secondary_enabled, heap_secondary_in_use;
 static void *title_host_allocate(u32 bytes) {
-    if (heap_in_use || bytes > sizeof heap_block) return NULL;
+    if (bytes > sizeof heap_block) return NULL;
+    if (heap_in_use) {
+        if (!heap_secondary_enabled || heap_secondary_in_use) return NULL;
+        heap_secondary_in_use = 1;
+        return heap_secondary;
+    }
     heap_in_use = 1;
     memset(heap_block, 0xab, sizeof heap_block);
     return heap_block;
 }
 static void title_host_release(void *pointer) {
+    if (pointer == heap_secondary && heap_secondary_in_use) {
+        heap_secondary_in_use = 0;
+        return;
+    }
     if (pointer != heap_block || !heap_in_use) __builtin_trap();
     heap_in_use = 0;
     ++heap_releases;
@@ -63,6 +74,62 @@ static TitleThreadContext test_crt;
 
 static TitleThreadContext *title_active_crt_context(const Cpu *cpu) {
     return cpu->gs_base == (u64)test_crt.teb ? &test_crt : NULL;
+}
+
+__declspec(dllexport) unsigned title_expanded_crt_test(void) {
+    Cpu cpu = {0};
+    cpu.gs_base = (u64)test_crt.teb;
+    heap_secondary_enabled = 1;
+    cpu.r[1] = 8;
+    title_malloc_import(&cpu);
+    u64 original = cpu.r[0];
+    if (!original) return 1;
+    st64((u8 *)original, 0x1122334455667788ull);
+    cpu.r[1] = original;
+    cpu.r[2] = 16;
+    title_realloc_import(&cpu);
+    u64 grown = cpu.r[0];
+    if (!grown || ld64((const u8 *)grown) != 0x1122334455667788ull ||
+        title_access(original, 1, 0x40000000u, 0)) return 2;
+    cpu.r[1] = grown;
+    cpu.r[2] = UINT64_MAX;
+    title_realloc_import(&cpu);
+    if (cpu.r[0] || test_crt.crtErrno != 12 ||
+        !title_access(grown, 16, 0x80000000u, 0)) return 3;
+    title_errno_import(&cpu);
+    if (cpu.r[0] != (u64)&test_crt.crtErrno) return 4;
+    cpu.r[2] = 0;
+    title_realloc_import(&cpu);
+    heap_secondary_enabled = 0;
+    if (cpu.r[0] || title_heap_bytes || heap_secondary_in_use) return 5;
+    test_image = title_image;
+    memcpy(title_image, "Alpha9\0!9\0alpha9\0", 17);
+    cpu.r[1] = (u64)title_image;
+    title_strlen_import(&cpu);
+    if (cpu.r[0] != 6) return 6;
+    cpu.r[2] = (u64)title_image + 7;
+    title_strcspn_import(&cpu);
+    if (cpu.r[0] != 5) return 7;
+    cpu.r[2] = (u64)title_image + 10;
+    title_stricmp_import(&cpu);
+    if (cpu.r[0]) return 8;
+    cpu.r[1] = (u64)title_image;
+    title_counter_frequency_import(&cpu);
+    if (!cpu.r[0] || ld64(title_image) != 1000000000ull) return 9;
+    test_image = NULL;
+    return 0;
+}
+
+__declspec(dllexport) u32 title_character_test(u32 mode, u32 character) {
+    static void (*const cases[])(Cpu *) = {
+        title_isupper_import, title_islower_import, title_isdigit_import, title_isspace_import,
+        title_isxdigit_import, title_isalpha_import, title_isalnum_import,
+        title_tolower_import, title_toupper_import,
+    };
+    Cpu cpu = {0};
+    cpu.r[1] = character;
+    if (mode < sizeof cases / sizeof *cases) cases[mode](&cpu);
+    return (u32)cpu.r[0];
 }
 
 __declspec(dllexport) unsigned title_pointer_cookie_test(void) {

@@ -91,7 +91,7 @@ def prepare_resume_points(sources, table, image_base):
     return sorted(set(points))
 
 
-def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, identity, dependency, attach):
+def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, identity, dependency, attach, group=None):
     """Run the same C adapter and lifted fixture with Windows platform shims."""
     clang, linker = (ios.find_tool(name, llvm) for name in ("clang", "lld-link"))
     host = scratch / "rt_host.c"
@@ -114,6 +114,14 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
         flags = ["-DRT_MULTI"] if source == windows_host else []
         if source in instrumented:
             flags.extend(("-fsanitize-coverage=trace-pc,bb,no-prune", "-fno-sanitize-link-runtime"))
+            # The pinned lifter emits an ARM hint for AMD64 PAUSE. Preserve
+            # the equivalent hint in the Windows oracle's private copy.
+            lifted = source.read_text(encoding="utf-8")
+            hint = '__asm__ volatile("yield" ::: "memory");'
+            if hint in lifted:
+                oracle_source = source.with_suffix(".windows.c")
+                oracle_source.write_text(lifted.replace(hint, hint.replace('"yield"', '"pause"')), encoding="utf-8")
+                source = oracle_source
         experiment.command("compile", f"win-seh-{source.stem}", [
             clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffp-contract=off", "-DRT_TSO",
             *flags, "-c", source, "-o", target,
@@ -122,6 +130,8 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
     dll = scratch / "lifted-exception-oracle.dll"
     export = "metalcity_verify_title_dependency_v2" if dependency else "metalcity_verify_title_imports_v2"
     attach_export = ["/export:metalcity_attempt_title_attach_v1"] if attach else []
+    if group:
+        attach_export.append("/export:metalcity_attempt_title_group_v1")
     experiment.command("link", "win-seh-link", [
         linker, "/dll", "/noentry", "/nodefaultlib:clang_rt.ubsan_standalone.lib",
         f"/export:{export}", *attach_export, f"/out:{dll}", *objects, library, "kernel32.lib", "msvcrt.lib",
@@ -132,9 +142,18 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
         experiment.command("inspect", "windows-real-attach", [
             sys.executable, __file__, dll, identity, "metalcity_attempt_title_attach_v1",
         ])
+    if group:
+        experiment.command("inspect", "windows-shared-startup", [
+            sys.executable, __file__, dll, identity, "metalcity_attempt_title_group_v1",
+            *[row["name"] for row in group],
+        ])
 
 
-def windows_lifted_reference(path, identity, export):
+def windows_lifted_reference(path, identity, export, *module_names):
+    if export == "metalcity_attempt_title_group_v1":
+        from title_group_reference import run_group
+        run_group(path, identity, module_names)
+        return
     if export == "metalcity_attempt_title_attach_v1":
         windows_attach_reference(path, identity)
         return

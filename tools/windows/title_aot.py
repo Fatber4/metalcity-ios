@@ -185,7 +185,7 @@ def native_undefined(log, exports=(b"_rt_unit",), extra_host_symbols=()):
 def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
                      *, install_name=INSTALL_NAME, exports=(b"_rt_unit",), extra_host_symbols=(),
                      instrumented_sources=(), native_archives=(), archive_providers=(),
-                     archive_host_symbols=()):
+                     archive_host_symbols=(), maximum_library=ios.MAX_LIBRARY):
     stage = experiment.report["stages"]["compile"]
     stage["status"] = "failed"
     clang, linker, objdump, versions = ios.get_toolchain(llvm_bin)
@@ -227,7 +227,7 @@ def compile_and_link(experiment, sources, scratch, upstream, llvm_bin, sdk_root,
     ])
     experiment.passed("link", sdkSource=sdk_source, libraryBytes=library.stat().st_size)
     experiment.report["stages"]["inspect"]["status"] = "failed"
-    metadata = ios.inspect_macho(ios.read_library(library), expected_install_name=install_name,
+    metadata = ios.inspect_macho(ios.read_library(library, maximum_library), expected_install_name=install_name,
                                  required_exports=exports)
     experiment.command("inspect", "macho", [objdump, "--macho", "--private-headers", "--exports-trie", library])
     library.replace(experiment.output / library.name)

@@ -24,6 +24,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Controlled title DLL inspection | iPhone 17 verified image registration, relocation, import inspection and function mapping for one locally prepared DLL |
 | Typed title imports | iPhone 17 verified 63/63 bindings and 11/11 synthetic exception cases on 0.4.22 |
 | Controlled real DLL initialization | iPhone 17 verified VCRuntime and FidelityFX attach and detach on 0.4.23. The 0.4.24 Windows diagnostic also initialized VCRuntime140_1 |
+| Shared guarded DLL startup | Windows registered seven reachable DLLs and initialized three in one session on 0.4.25. Full executable startup remains gated |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |

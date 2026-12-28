@@ -2,7 +2,7 @@
  * addition to the function starts returned by `funcs`. */
 static int title_dispatch_valid(const RtUnit *unit, const u32 *functions, unsigned count,
                                 int (*is_code)(const void *, u32), const void *context) {
-    if (!unit || !unit->img || !unit->tab || !unit->n || !functions || !is_code || !count || count > 4096 ||
+    if (!unit || !unit->img || !unit->tab || !unit->n || !functions || !is_code || !count || count > 8192 ||
         *unit->n < count || *unit->n > 16384) return 0;
     unsigned n = *unit->n;
     for (unsigned i = 0; i < n; ++i) {

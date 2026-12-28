@@ -113,3 +113,26 @@ if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
 Sign and install the final IPA, connect the SSD, and run **Diagnostics → CPU and System APIs → Run combined startup diagnostic**. Select the title folder. A passing run reports **18/18** SSD PE identities, **9/9** ARM64 boundary cases, **11/11** exception cases, **9/9** checked-memory and rollback cases, synthetic TLS PASS, **75/75** paired imports, and **4/4** cross-module targets. Check that both CRT DLLs return 1 for attach and detach and cleanup reaches zero. The full-title log reports zero live registrations and a gated main entry.
 
 Send the complete combined log, workflow link, device and iOS version, and signing and launch method. Keep the package and private audit on the local machine.
+
+## Combined shared startup diagnostic (0.4.25)
+
+After publication, run **BareMetalVI AOT Subsystem CI** with default inputs on `feature/controlled-initialization`. Extract **windows-ios-toolchain** to `build/generic-full-title-0.4.25` and check its build metadata.
+
+The shared runtime framework uses the verified VCRuntime and FidelityFX pair as a reference and adds all seven reachable DLLs to one checked session. The Windows builder accepts `--startup-batch $title .\build\title-full\local` on the paired `title_inspection.py prepare` command. It validates cached lift receipts and records a repeatable Windows shared-startup report. Only local outputs contain title data.
+
+~~~powershell
+$generic = '.\build\generic-full-title-0.4.25\MetalCity-generic-unsigned.ipa'
+$shared = '.\build\title-inspection\shared-startup-0.4.25-arm64'
+$boundary = '.\build\title-execution\controlled-trap-pair-0.4.20-final'
+$paired = '.\build\title-inspection\MetalCity-shared-startup-0.4.25-unsigned.ipa'
+$audit = '.\build\title-full\startup-audit-0.4.24\startup-audit.json'
+$ipa = '.\build\title-full\MetalCity-combined-startup-0.4.25-unsigned.ipa'
+python .\tools\windows\title_boundary.py package $generic $shared $boundary $paired
+if ($LASTEXITCODE -ne 0) { throw 'Shared framework packaging failed' }
+python .\tools\windows\title_batch.py package $paired .\build\title-full\local $ipa --startup-audit $audit
+if ($LASTEXITCODE -ne 0) { throw 'Full-title packaging failed' }
+python -m zipfile -t $ipa
+if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
+~~~
+
+Sign and install the final IPA, connect the SSD and select it through **Diagnostics → CPU and System APIs → Run combined startup diagnostic**. The Windows reference predicts 18/18 PE matches, the successful paired reference, 7/7 shared DLL registrations, 323 bound slots, two TLS blocks, and three successful attaches and detaches. Expect zero live allocations or slots and a gated main entry. Send the complete combined log, build number, iOS version, signing method, and workflow link.

@@ -402,7 +402,18 @@ class PinnedToolchainTests(unittest.TestCase):
                 self.assertEqual(compiled.title_crt_exit_test(), 0)
                 self.assertEqual(compiled.title_pointer_cookie_test(), 0)
                 self.assertEqual(compiled.title_exception_filter_test(), 0)
+                self.assertEqual(compiled.title_expanded_crt_test(), 0)
                 ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
+                character_test = compiled.title_character_test
+                character_test.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+                character_test.restype = ctypes.c_uint32
+                for mode, name in enumerate(("isupper", "islower", "isdigit", "isspace", "isxdigit",
+                                             "isalpha", "isalnum", "tolower", "toupper")):
+                    native = getattr(ucrt, name)
+                    native.argtypes = [ctypes.c_int]
+                    native.restype = ctypes.c_int
+                    for character in range(128):
+                        self.assertEqual(character_test(mode, character), native(character), (name, character))
                 ucrt.atol.argtypes, ucrt.atol.restype = [ctypes.c_char_p], ctypes.c_long
                 ucrt._errno.restype = ctypes.POINTER(ctypes.c_int)
                 convert = compiled.title_atol_test

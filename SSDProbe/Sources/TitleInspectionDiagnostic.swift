@@ -5,6 +5,16 @@ enum TitleInspectionDiagnostic {
     private typealias InspectPair = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>) -> Int32
     private typealias InspectPairDetails = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitlePairDetails>) -> Int32
     private typealias AttemptAttach = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitleInspection>, UnsafeMutablePointer<MetalCityTitlePairDetails>, UnsafeMutablePointer<MetalCityTitleAttachReport>) -> Int32
+    private typealias AttemptGroup = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleGroupReport>,
+                                                      UnsafeMutablePointer<MetalCityTitleGroupModule>, UInt32) -> Int32
+    private static let maximumStartupLibrary = 128 * 1024 * 1024
+
+    private struct StartupModule: Decodable {
+        let name: String
+        let imports, staticUnresolved: UInt32
+        let imageBytes: UInt64
+        let firstUnresolved: String?
+    }
 
     private struct Dependency: Decodable {
         let imageBytes: UInt64
@@ -44,6 +54,8 @@ enum TitleInspectionDiagnostic {
         let memoryRollbackChecks, controlledAttachVersion: UInt32?
         let staticTLSFixtureVersion: UInt32?
         let attachModuleNames: [String: String]?
+        let startupModules: [StartupModule]?
+        let libraryBytes: UInt64?
     }
 
     private struct InitializationPlan: Decodable {
@@ -78,7 +90,7 @@ enum TitleInspectionDiagnostic {
 
     private enum ManifestError: Error { case invalid }
 
-    static func run(checkInitialization: Bool = false, allowAttach: Bool = false) -> [String] {
+    static func run(checkInitialization: Bool = false, allowAttach: Bool = false, includeGroup: Bool = false) -> [String] {
         EmbeddedARM64Library.measure { lines in
             lines.append("MetalCity runtime binding report v1")
             if checkInitialization {
@@ -96,6 +108,7 @@ enum TitleInspectionDiagnostic {
                 path: "Frameworks/MetalCityTitleInspection.framework/MetalCityTitleInspection",
                 missing: "Package the local title inspection framework before signing.",
                 lines: &lines,
+                maximumBytes: maximumStartupLibrary,
                 validate: { library, log in
                     let url = library.deletingLastPathComponent().appendingPathComponent("AOTManifest.json")
                     let file = try FileHandle(forReadingFrom: url)
@@ -137,6 +150,17 @@ enum TitleInspectionDiagnostic {
                             log.append("Initialization readiness requires a freshly prepared paired framework")
                             throw ManifestError.invalid
                         }
+                    }
+                    if let modules = value.startupModules {
+                        guard (1...31).contains(modules.count),
+                              Set(modules.map(\.name)).count == modules.count,
+                              modules.allSatisfy({ (1...8_388_608).contains($0.imageBytes) &&
+                                  $0.staticUnresolved <= $0.imports &&
+                                  $0.name.range(of: #"^[a-zA-Z0-9._+\-]{1,125}\.dll$"#,
+                                                options: .regularExpression) != nil }),
+                              let bytes = value.libraryBytes, bytes <= UInt64(maximumStartupLibrary),
+                              MemorySnapshot.current().availableBytes >= bytes * 2 + RuntimeMemoryBudget.defaultReserveBytes
+                        else { throw ManifestError.invalid }
                     }
                     manifest = value
                     log.append("Inspection manifest ABI \(value.abiVersion) PASS")
@@ -280,12 +304,54 @@ enum TitleInspectionDiagnostic {
                             if let blocker = budget.blocker { log.append(blocker.rawValue) }
                         }
                     }
+                    if includeGroup {
+                        if attempt && cleanupOK, let modules = manifest.startupModules {
+                            runGroup(modules, identity: manifest.identity, handle: handle, log: &log)
+                        } else {
+                            log.append("Shared DLL startup unavailable for this package or closed by the execution prerequisites")
+                        }
+                    }
                 }
                 let footprint = [before.footprintBytes, after.footprintBytes].compactMap { $0 }.max()
                 let headroom = min(before.availableBytes, after.availableBytes)
                 log.append("Before/after sample extrema \(RDNA2CompilerDiagnostic.format(footprint)) footprint, \(RDNA2CompilerDiagnostic.format(headroom)) minimum headroom")
             }
         }
+    }
+
+    private static func runGroup(_ modules: [StartupModule], identity: String,
+                                 handle: UnsafeMutableRawPointer, log: inout [String]) {
+        guard let entry = EmbeddedARM64Library.symbol("metalcity_attempt_title_group_v1", in: handle, lines: &log)
+        else { return }
+        let start = unsafeBitCast(entry, to: AttemptGroup.self)
+        var report = MetalCityTitleGroupReport()
+        var rows = Array(repeating: MetalCityTitleGroupModule(), count: modules.count)
+        let status = identity.withCString { input in
+            rows.withUnsafeMutableBufferPointer { buffer in
+                start(input, &report, buffer.baseAddress!, UInt32(buffer.count))
+            }
+        }
+        log.append("Shared DLL startup status \(status), registered \(report.registered)/\(modules.count), bound \(report.bound), TLS blocks \(report.tlsBlocks), attached \(report.attached), detached \(report.detached)")
+        for (module, row) in zip(modules, rows) {
+            log.append("\(module.name) live shared registry \(row.inspection.registered), \(row.inspection.bound)/\(module.imports) imports, \(row.crossBindings) cross-module, \(row.inspection.invalidBindings) invalid")
+            if row.tlsIndex != UInt32.max && row.inspection.registered == 1 && status == 0 {
+                log.append("\(module.name) TLS index \(row.tlsIndex), callbacks executed \(row.tlsCallbacks)")
+            }
+            if row.blocker == 1, let first = module.firstUnresolved {
+                log.append("\(module.name) attach gated by unresolved imports, first static slot \(first)")
+            } else if row.blocker != 0 {
+                let blocker = [2: "dependency", 3: "loader metadata", 4: "TLS setup"][Int(row.blocker)] ?? "unknown"
+                log.append("\(module.name) attach gated by \(blocker)")
+            }
+            for (name, stage) in [("attach", row.attach), ("detach", row.detach)] where stage.outcome != 0 {
+                log.append("\(module.name) \(name) outcome \(stage.outcome), status \(stage.status), entry RVA 0x\(String(stage.entryRVA, radix: 16)), \(stage.imports) guest imports, \(stage.checkpoints) checkpoints, \(stage.memoryChecks) memory checks, \(stage.elapsedNs) ns")
+                if stage.faultAccess != 0 {
+                    log.append("Memory violation in generated unit \(stage.sourceUnit) line \(stage.sourceLine), access \(stage.faultAccess), width \(stage.faultWidth)")
+                }
+            }
+        }
+        let clean = report.liveAllocations == 0 && report.liveSlots == 0
+        log.append("Shared startup cleanup \(clean && status == 0 ? "PASS" : "CHECK"), \(report.liveAllocations) allocations and \(report.liveSlots) slots live, \(report.imageBytes) guest image bytes, \(report.elapsedNs) ns")
     }
 
     private static func appendAttach(_ report: MetalCityTitleAttachReport, names: [String: String]?,

@@ -26,3 +26,14 @@ typedef struct {
     uint32_t eligibility, attached, detached, releasedAllocations, releasedSlots;
     uint32_t liveAllocations, liveSlots;
 } MetalCityTitleAttachReport;
+
+typedef struct {
+    MetalCityTitleInspection inspection;
+    MetalCityTitleAttachStage attach, detach;
+    uint32_t crossBindings, tlsIndex, tlsCallbacks, blocker;
+} MetalCityTitleGroupModule;
+
+typedef struct {
+    uint64_t elapsedNs, imageBytes;
+    uint32_t registered, bound, attached, detached, tlsBlocks, liveAllocations, liveSlots;
+} MetalCityTitleGroupReport;

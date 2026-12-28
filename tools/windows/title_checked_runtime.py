@@ -1,12 +1,29 @@
 """Build the checked runtime helpers from the pinned BareMetalVI-iOS source."""
 
 import json
+from pathlib import Path
 
 from title_secure_format import prepare_printf
 import ios_toolchain as ios
 
 
 RUST_VERSION = "+1.98.1"
+
+
+def darwin_division_archive(experiment, llvm):
+    """Resolve Clang's signed i128 division from the pinned iOS Rust target."""
+    location = experiment.command("compile", "ios-builtins-location", [
+        "rustc", RUST_VERSION, "--target=aarch64-apple-ios", "--print", "target-libdir",
+    ])
+    archives = list(Path(location.read_text(encoding="utf-8").strip()).glob("libcompiler_builtins-*.rlib"))
+    if len(archives) != 1:
+        raise ValueError("Expected the pinned iPhoneOS compiler-builtins archive")
+    objdump = ios.find_tool("llvm-objdump", llvm)
+    symbols = experiment.command("compile", "ios-builtins-symbols", [objdump, "--syms", archives[0]])
+    if not any(line.rstrip().endswith(" ___divti3") and "__TEXT,__text" in line
+               for line in symbols.read_text(encoding="utf-8").splitlines()):
+        raise ValueError("Pinned iPhoneOS compiler-builtins lacks an ARM64 signed division implementation")
+    return archives[0]
 
 
 def build_runtime_archive(experiment, scratch, upstream, *, windows=False):

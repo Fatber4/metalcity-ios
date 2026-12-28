@@ -63,6 +63,28 @@ enum TitleImportKind {
     TITLE_IMPORT_RAISE_EXCEPTION,
     TITLE_IMPORT_RTL_UNWIND,
     TITLE_IMPORT_RTL_UNWIND_EX,
+    TITLE_IMPORT_REALLOC,
+    TITLE_IMPORT_ERRNO,
+    TITLE_IMPORT_COUNTER_FREQUENCY,
+    TITLE_IMPORT_STRLEN,
+    TITLE_IMPORT_STRNCNT,
+    TITLE_IMPORT_WCSLEN,
+    TITLE_IMPORT_WCSNLEN,
+    TITLE_IMPORT_STRCMP,
+    TITLE_IMPORT_STRICMP,
+    TITLE_IMPORT_STRNICMP,
+    TITLE_IMPORT_WCSCMP,
+    TITLE_IMPORT_STRCSPN,
+    TITLE_IMPORT_WCSDUP,
+    TITLE_IMPORT_ISUPPER,
+    TITLE_IMPORT_ISLOWER,
+    TITLE_IMPORT_ISDIGIT,
+    TITLE_IMPORT_ISSPACE,
+    TITLE_IMPORT_ISXDIGIT,
+    TITLE_IMPORT_ISALPHA,
+    TITLE_IMPORT_ISALNUM,
+    TITLE_IMPORT_TOLOWER,
+    TITLE_IMPORT_TOUPPER,
     TITLE_IMPORT_LIMIT
 };
 
@@ -285,6 +307,49 @@ static void title_free_import(Cpu *cpu) {
     }
     /* Reject foreign, interior and already-freed pointers. */
 }
+
+static void title_realloc_import(Cpu *cpu) {
+    u64 address = cpu->r[1], bytes = cpu->r[2];
+    TitleThreadContext *thread = title_active_crt_context(cpu);
+    cpu->r[0] = 0;
+    if (!thread) return;
+    if (!address) {
+        cpu->r[0] = title_heap_allocate(bytes, 0);
+        if (!cpu->r[0]) thread->crtErrno = 12;
+        return;
+    }
+    for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i) {
+        if ((u64)title_heap[i].pointer != address) continue;
+        if (!bytes) {
+            title_free_import(cpu);
+            return;
+        }
+        u32 old = title_heap[i].bytes;
+        if (bytes <= TITLE_HEAP_BUDGET - (title_heap_bytes - old)) {
+            u8 *replacement = title_host_allocate((u32)bytes);
+            if (replacement && !((u64)replacement % 16)) {
+                memcpy(replacement, title_heap[i].pointer, (size_t)(bytes < old ? bytes : old));
+                title_host_release(title_heap[i].pointer);
+                title_heap[i].pointer = replacement;
+                title_heap[i].bytes = (u32)bytes;
+                title_heap_bytes = title_heap_bytes - old + (u32)bytes;
+                cpu->r[0] = (u64)replacement;
+                return;
+            }
+            if (replacement) title_host_release(replacement);
+        }
+        thread->crtErrno = 12;
+        return;
+    }
+    thread->crtErrno = 22;
+}
+
+static void title_errno_import(Cpu *cpu) {
+    TitleThreadContext *thread = title_active_crt_context(cpu);
+    cpu->r[0] = thread ? (u64)&thread->crtErrno : 0;
+}
+
+#include "title_crt_text_imports.h"
 
 static void title_strncmp_import(Cpu *cpu) {
     u64 a = cpu->r[1], b = cpu->r[2], n = cpu->r[8];
@@ -559,6 +624,12 @@ static void title_counter_import(Cpu *cpu) {
     cpu->r[0] = 1;
 }
 
+static void title_counter_frequency_import(Cpu *cpu) {
+    u8 *address = title_guest_output(cpu->r[1], 8, 8);
+    if (address) st64(address, 1000000000ull);
+    cpu->r[0] = address != NULL;
+}
+
 /* FILETIME is two little-endian 32-bit words. Its Win64 alignment is four. */
 static void title_filetime_import(Cpu *cpu) {
     u8 *output = title_guest_output(cpu->r[1], 8, 4);
@@ -593,6 +664,28 @@ static const struct {
 #endif
     [TITLE_IMPORT_COPY] = {"vcruntime140.dll!memcpy", title_copy_import},
     [TITLE_IMPORT_COUNTER] = {"api-ms-win-core-profile-l1-1-0.dll!QueryPerformanceCounter", title_counter_import},
+    [TITLE_IMPORT_COUNTER_FREQUENCY] = {"api-ms-win-core-profile-l1-1-0.dll!QueryPerformanceFrequency", title_counter_frequency_import},
+    [TITLE_IMPORT_REALLOC] = {"api-ms-win-crt-heap-l1-1-0.dll!realloc", title_realloc_import},
+    [TITLE_IMPORT_ERRNO] = {"api-ms-win-crt-runtime-l1-1-0.dll!_errno", title_errno_import},
+    [TITLE_IMPORT_STRLEN] = {"api-ms-win-crt-string-l1-1-0.dll!strlen", title_strlen_import},
+    [TITLE_IMPORT_STRNCNT] = {"api-ms-win-crt-string-l1-1-0.dll!__strncnt", title_strncnt_import},
+    [TITLE_IMPORT_WCSLEN] = {"api-ms-win-crt-string-l1-1-0.dll!wcslen", title_wcslen_import},
+    [TITLE_IMPORT_WCSNLEN] = {"api-ms-win-crt-string-l1-1-0.dll!wcsnlen", title_wcsnlen_import},
+    [TITLE_IMPORT_STRCMP] = {"api-ms-win-crt-string-l1-1-0.dll!strcmp", title_strcmp_import},
+    [TITLE_IMPORT_STRICMP] = {"api-ms-win-crt-string-l1-1-0.dll!_stricmp", title_stricmp_import},
+    [TITLE_IMPORT_STRNICMP] = {"api-ms-win-crt-string-l1-1-0.dll!_strnicmp", title_strnicmp_import},
+    [TITLE_IMPORT_WCSCMP] = {"api-ms-win-crt-string-l1-1-0.dll!wcscmp", title_wcscmp_import},
+    [TITLE_IMPORT_STRCSPN] = {"api-ms-win-crt-string-l1-1-0.dll!strcspn", title_strcspn_import},
+    [TITLE_IMPORT_WCSDUP] = {"api-ms-win-crt-string-l1-1-0.dll!_wcsdup", title_wcsdup_import},
+    [TITLE_IMPORT_ISUPPER] = {"api-ms-win-crt-string-l1-1-0.dll!isupper", title_isupper_import},
+    [TITLE_IMPORT_ISLOWER] = {"api-ms-win-crt-string-l1-1-0.dll!islower", title_islower_import},
+    [TITLE_IMPORT_ISDIGIT] = {"api-ms-win-crt-string-l1-1-0.dll!isdigit", title_isdigit_import},
+    [TITLE_IMPORT_ISSPACE] = {"api-ms-win-crt-string-l1-1-0.dll!isspace", title_isspace_import},
+    [TITLE_IMPORT_ISXDIGIT] = {"api-ms-win-crt-string-l1-1-0.dll!isxdigit", title_isxdigit_import},
+    [TITLE_IMPORT_ISALPHA] = {"api-ms-win-crt-string-l1-1-0.dll!isalpha", title_isalpha_import},
+    [TITLE_IMPORT_ISALNUM] = {"api-ms-win-crt-string-l1-1-0.dll!isalnum", title_isalnum_import},
+    [TITLE_IMPORT_TOLOWER] = {"api-ms-win-crt-string-l1-1-0.dll!tolower", title_tolower_import},
+    [TITLE_IMPORT_TOUPPER] = {"api-ms-win-crt-string-l1-1-0.dll!toupper", title_toupper_import},
     [TITLE_IMPORT_FILETIME] = {"api-ms-win-core-sysinfo-l1-1-0.dll!GetSystemTimeAsFileTime", title_filetime_import},
     [TITLE_IMPORT_PROCESS_ID] = {"api-ms-win-core-processthreads-l1-1-0.dll!GetCurrentProcessId", title_process_id_import},
     [TITLE_IMPORT_MALLOC] = {"api-ms-win-crt-heap-l1-1-0.dll!malloc", title_malloc_import},

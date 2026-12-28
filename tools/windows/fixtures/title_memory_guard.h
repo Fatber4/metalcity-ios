@@ -58,6 +58,7 @@ static void title_validate_dispatch(const Cpu *cpu, u64 target) {
         const RtImg *mapping = &images[index];
         u64 rva = target - (u64)mapping->base;
         if (rva >= mapping->size) continue;
+        if (!title_module_dynamic_available((u64)mapping->base)) break;
         const RtEntry *entry = lookup(mapping, (u32)rva);
         if (entry && !entry->pad) return;
         break;

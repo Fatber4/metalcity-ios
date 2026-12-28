@@ -115,6 +115,49 @@ def service_slots(slots):
     return {group: slots for group, slots in groups.items() if slots}
 
 
+def unresolved_groups(modules):
+    """Keep resource and platform ownership visible when prioritizing imports."""
+    groups = {}
+    for path, module in modules.items():
+        if not module["reachable"]:
+            continue
+        services = {
+            (row["module"].casefold(), row["function"]): group
+            for group, rows in module["services"].items() for row in rows
+        }
+        for row in module["ordinaryImports"]:
+            if row["classification"] in ("bounded provider in an existing diagnostic", "cross-module export candidate"):
+                continue
+            provider, symbol = row["module"].casefold(), row["function"]
+            group = services.get((provider, symbol))
+            if group is None:
+                for prefixes, candidate in (
+                    (("api-ms-win-crt-", "vcruntime", "msvcp"), "CRT and C++"),
+                    (("api-ms-win-core-synch-", "api-ms-win-core-threadpool-",
+                      "api-ms-win-core-processthreads-", "api-ms-win-core-fibers-"), "threads, synchronization and TLS"),
+                    (("api-ms-win-core-handle-", "api-ms-win-core-file-"), "storage and handles"),
+                    (("api-ms-win-core-memory-", "api-ms-win-core-heap-", "xmem"), "guest memory"),
+                    (("api-ms-win-core-libraryloader-",), "module lifetime and exports"),
+                    (("d3d", "dxgi"), "graphics"),
+                    (("xaudio", "xact", "xapu"), "audio"),
+                    (("xinput", "gameinput"), "input"),
+                    (("api-ms-win-core-profile-", "api-ms-win-core-sysinfo-"), "timing and system information"),
+                    (("api-ms-win-", "ext-ms-win-", "kernel32"), "Windows API contracts"),
+                ):
+                    if provider.startswith(prefixes):
+                        group = candidate
+                        break
+            rows = groups.setdefault(group or "Xbox and other platform services", {})
+            entry = rows.setdefault((provider, symbol), {"slots": 0, "modules": set()})
+            entry["slots"] += 1
+            entry["modules"].add(path)
+    return {
+        group: [dict(provider=provider, symbol=symbol, slots=row["slots"], modules=sorted(row["modules"]))
+                for (provider, symbol), row in sorted(entries.items())]
+        for group, entries in sorted(groups.items())
+    }
+
+
 def audit(root, output, destination, *, scan_sources=False, compile_dlls=False, upstream=None, llvm=None):
     report, inventory = open_inventory(output)
     previous = report["readiness"]
@@ -170,6 +213,7 @@ def audit(root, output, destination, *, scan_sources=False, compile_dlls=False, 
         "schemaVersion": 1, "entry": plan["entry"], "upstreamRevision": aot.REVISION,
         "dependencyGroups": plan["dependencyGroups"], "cycleGroups": plan["cycleGroups"],
         "dynamicLoadingObserved": False, "executableAttempted": False, "modules": results,
+        "unresolvedImportGroups": unresolved_groups(results),
         "elapsedSeconds": round(time.monotonic() - started, 3),
     }
     batch.write_json(destination / "startup-audit.json", status)

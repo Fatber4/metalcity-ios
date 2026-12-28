@@ -168,11 +168,11 @@ def inspect_macho(data, *, library=True, expected_install_name=INSTALL_NAME, req
     }
 
 
-def read_library(path):
+def read_library(path, maximum=MAX_LIBRARY):
     with path.open("rb") as stream:
-        data = stream.read(MAX_LIBRARY + 1)
-    if len(data) > MAX_LIBRARY:
-        raise ValueError("Diagnostic library exceeds the 4 MiB limit")
+        data = stream.read(maximum + 1)
+    if len(data) > maximum:
+        raise ValueError(f"Diagnostic library exceeds the {maximum // (1024 * 1024)} MiB limit")
     return data
 
 
@@ -319,7 +319,7 @@ def validate_app(archive, entries):
 
 def package(generic, library, output, *, executable_name="MetalCityTest", bundle_suffix="toolchain",
             required_exports=(EXPORT,), provenance=None, required_app_marker=None, game_folder=None,
-            prepared_runtime=None):
+            prepared_runtime=None, maximum_library=MAX_LIBRARY):
     if output.resolve() in (generic.resolve(), library.resolve()) or output.exists():
         raise ValueError("Select a new output path. Input files and existing output are preserved")
     if not output.parent.is_dir():
@@ -327,7 +327,7 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
     game = read_game_metadata(game_folder, include_identity=prepared_runtime is not None) if game_folder is not None else None
     if prepared_runtime is not None and (game is None or game["id"] != prepared_runtime["gameID"]):
         raise ValueError("Prepared launch accepts only the project synthetic Xbox fixture identity")
-    data = read_library(library)
+    data = read_library(library, maximum_library)
     framework_path = f"{APP}/Frameworks/{executable_name}.framework"
     embedded_library = f"{framework_path}/{executable_name}"
     metadata = inspect_macho(data, expected_install_name=f"@rpath/{executable_name}.framework/{executable_name}",
@@ -415,7 +415,7 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
             if validate_app(result, output_entries) != executable or result.testzip():
                 raise ValueError("Repacked IPA failed executable or CRC validation")
             for name, content in additions.items():
-                if read_entry(result, output_entries, name, MAX_LIBRARY) != content:
+                if read_entry(result, output_entries, name, maximum_library) != content:
                     raise ValueError(f"Repacked IPA contains unexpected bytes at {name}")
         pending.rename(output)
     return {

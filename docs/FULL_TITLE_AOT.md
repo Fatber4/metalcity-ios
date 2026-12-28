@@ -87,6 +87,29 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### Shared guarded DLL startup (0.4.25)
+
+The shared session builds the seven reachable DLLs against a single pinned RT_MULTI host, checked memory registry, import table and execution supervisor. The module planner reuses the cached lift sources after hash validation and checks code targets against lifted dispatch entries. It resolves named and ordinal exports and the existing resolver's bounded forwarder chains. Live registration and rebasing precede IAT writes and verification. Dynamic lookup and dispatch are limited to images whose attach is in progress or complete.
+
+| Reachable module | Windows live IAT | Shared attach result |
+| --- | ---: | --- |
+| VCRuntime140 | 41/41 | Returned 1 |
+| Bink2Scarlett | 32/60 | Gated. First unresolved slot is XMemFree |
+| VCRuntime140_1 | 34/34 | Returned 1 |
+| MSVCP140 | 71/187 | Gated by CRT and Win32 service gaps |
+| XboxBvhBuilder | 42/57 | Gated by D3D12.X and XMem imports |
+| FidelityFX loader | 22/22 | Returned 1 |
+| libHttpClient.GDK | 81/198 | Gated by CRT file and other service gaps |
+| Main executable | 0/587 | Entry unattempted. 321 slots lack a bounded provider or local export candidate |
+
+Two Windows runs registered all seven DLLs and bound 323 of 599 ordinary imports. The three eligible modules detached in reverse order with return value 1 and zero live allocations or runtime slots. The session mapped 2,957,312 bytes of PE images, assigned the static TLS indices for XboxBvhBuilder and libHttpClient.GDK, and initialized both blocks on the supervised thread. These two plans have no TLS callbacks. Actual guest thread creation and the main executable's TLS callbacks remain pending. The measured Windows sessions took about 2–4 ms with approximately 27 MiB peak subprocess working set.
+
+The private inventory groups remaining imports by provider, symbol and subsystem. The first blocked module in dependency order is Bink2Scarlett. The XMem allocator requires allocation attributes, title allocator hooks and a separate graphics-memory policy. Its file imports also require checked guest handles over the SSD service. The main executable still needs a linked checked image, process parameters and thread setup. Its D3D12.X device calls, descriptor and queue lifetimes, and GPU memory mapping remain unsupported in this session. The existing on-device shader compiler and persistent cache remain the graphics integration points.
+
+The new bounded adapters follow the pinned UCRT heap, string and errno implementations. Guest realloc preserves the original allocation on failure. C-locale classification and conversion match the Windows reference on ASCII input. String scans and UTF-16 comparisons use checked guest ranges and a scan limit. The performance frequency matches the existing nanosecond counter. Full locale selection, stdio handles, system and Xbox services are separate integration groups.
+
+The combined iPhone diagnostic verifies the SSD identities, runs the paired reference, and executes the same shared DLL session when the boundary checks pass. The 0.4.25 iPhone result is pending. [Private packaging and test](CONTROLLED_DLL_INITIALIZATION.md#combined-shared-startup-diagnostic-0425)
+
 ### 0.4.24 Windows startup audit
 
 The local auditor rechecked the original PE hashes and all 18 cached ARM64 libraries. The ordinary import graph reaches eight modules with 1,186 slots, 792 unique import pairs and no cycles. The graph tracks strongly connected groups and local forwarder chains. Delay imports are inspected separately, and runtime loading has yet to be observed.

@@ -1,0 +1,125 @@
+"""Prepare checked runtime inputs for the private reachable DLL graph."""
+import hashlib
+import re
+from pathlib import PureWindowsPath
+
+from analyze_title import inspect_module
+from title_import_resolver import ImportResolver
+from title_startup_audit import contained, open_inventory, source_file_receipts
+from title_seh import prepare_resume_points
+
+
+def build_group(experiment, scratch, compiler, root, batch, primary, dependency, runtime_header):
+    from title_batch import dependency_groups, packaged_modules
+    from title_inspection import binding_for, image_header, namespace_lifted_sources, plan_metadata
+
+    report, inventory = open_inventory(batch)
+    entry = report["readiness"]["entry"]
+    groups = dependency_groups(entry, report["readiness"]["edges"])
+    if report["readiness"]["graphTruncated"] or any(len(group) != 1 for group in groups):
+        raise ValueError("Guarded DLL session requires a complete acyclic dependency graph")
+    order = [group[0] for group in groups if group[0] != entry]
+    cached = {row["path"]: row for row in packaged_modules(batch, report)}
+    if not 1 <= len(order) < 32 or any(PureWindowsPath(path).suffix.lower() != ".dll" for path in order):
+        raise ValueError("Guarded DLL session expects at most 31 reachable DLLs")
+    if {primary[0]["path"], dependency[0]["path"]} - set(order):
+        raise ValueError("The paired diagnostic must use two DLLs from the startup graph")
+
+    sources, modules = [], {}
+    headers = []
+    for i, path in enumerate(order):
+        name = f"group{i}"
+        original = contained(root, path)
+        if original.stat().st_size > 8 * 1024 * 1024:
+            raise ValueError("Reachable DLL exceeds the bounded image loader")
+        data = original.read_bytes()
+        if hashlib.sha256(data).hexdigest() != inventory[path]["sha256"]:
+            raise ValueError("Reachable DLL differs from its original inventory")
+        meta = inspect_module(original, path, startup_details=True)
+        if original.read_bytes() != data:
+            raise ValueError("Reachable DLL changed while reading metadata")
+        for pinned, label in ((primary, "primary"), (dependency, "dependency")):
+            if pinned[0]["path"] == path:
+                functions, resume = pinned[1:]
+                headers.append(f"#define {name}_rt_unit {label}_rt_unit\n")
+                break
+        else:
+            row = cached[path]
+            if row["stage"] != "linked" or row["stubbed"]:
+                raise ValueError("Guarded startup requires a complete cached lift for each DLL")
+            work = contained(batch, row.get("workDirectory") or
+                             str(PureWindowsPath(row["relativePath"]).parent.parent))
+            units, digests = source_file_receipts(work)
+            if (work / "rt.h").read_bytes() != runtime_header:
+                raise ValueError("Cached DLL runtime header differs from the checked ABI input")
+            functions_log = experiment.command("lift", f"{name}-funcs", [compiler, "funcs", original])
+            functions = [int(line, 16) for line in functions_log.read_text(encoding="utf-8").splitlines()]
+            if len(functions) != row["functions"]:
+                raise ValueError("Cached DLL function count differs from the pinned compiler")
+            generated = [*units, work / "table.c", work / "rt_unit.c"]
+            for path_to_source in generated:
+                if hashlib.sha256(path_to_source.read_bytes()).hexdigest() != digests[path_to_source.name]:
+                    raise ValueError("Cached DLL source differs from its lift receipt")
+            table = (work / "table.c").read_text(encoding="utf-8")
+            symbols = set(re.findall(r"^void ((?:f|pad)_[0-9a-f_]+)\(Cpu \*c\);$", table, re.MULTILINE))
+            if not {f"f_{value:x}" for value in functions}.issubset(symbols):
+                raise ValueError("Cached DLL function table omits a discovered function")
+            copied = namespace_lifted_sources(generated, symbols, name, scratch)
+            resume = prepare_resume_points(copied[:-2], copied[-2], int(meta["imageBase"], 16))
+            sources.extend(copied)
+        prior = {"imports": meta["imports"],
+                 "selected": {"relocations": meta["relocations"], "importSlots": len(meta["imports"])}}
+        plan = plan_metadata(data, meta, prior, functions)
+        modules[path] = (name, meta, functions, resume, plan)
+
+    resolver = ImportResolver(list(inventory.values()))
+    audit = []
+    descriptors = []
+    for path in order:
+        name, meta, functions, resume, plan = modules[path]
+        bindings, targets, indices, missing = [], [], [], []
+        edges = report["readiness"]["edges"][path]
+        mask = sum(1 << order.index(target) for target in edges)
+        for slot in meta["imports"]:
+            binding = binding_for(slot)
+            target, provider = 0, 0
+            resolution = resolver.resolve(slot["module"], slot["function"])
+            if resolution["status"] == "local export candidate" and resolution["target"] in modules:
+                _, _, _, _, provider_plan = modules[resolution["target"]]
+                rva = resolution["rva"]
+                mapped_data = any(start <= rva < start + length and flags & 0x40000000 and not flags & 0x20000000
+                                  for start, length, flags in provider_plan[2])
+                if rva in provider_plan[-1] or mapped_data:
+                    target, provider = rva, order.index(resolution["target"]) + 1
+                    binding = None
+            if not binding and not target:
+                missing.append(f'{slot["module"]}!{slot["function"]}')
+            bindings.append(binding)
+            targets.append(target)
+            indices.append(provider)
+        headers.append(image_header(name, plan, functions, bindings, targets,
+                                    PureWindowsPath(path).name, meta, resume, indices))
+        tls = meta.get("tlsPlan")
+        callbacks = tls["callbackRVAs"] if tls else []
+        if callbacks:
+            headers.append(f"static const u32 {name}_tls[] = {{{','.join(map(str, callbacks))}}};\n")
+        entry_rva = int(meta["entryRVA"], 16)
+        allowed = not (meta["delayImportsPresent"] or "tlsPlanError" in meta or
+                       (entry_rva and entry_rva not in functions) or
+                       any(callback not in functions for callback in callbacks))
+        fields = [tls[key] if tls else 0 for key in
+                  ("templateRVA", "templateBytes", "zeroFillBytes", "alignment", "indexRVA")]
+        literal = ", ".join(map(str, fields))
+        descriptors.append(f"{{{mask}, {int(allowed)}, {literal}, {len(callbacks)}, "
+                           f"{name + '_tls' if callbacks else 'NULL'}}}")
+        audit.append({
+            "name": PureWindowsPath(path).name, "path": path, "inputSHA256": inventory[path]["sha256"],
+            "imports": len(bindings), "staticUnresolved": len(missing),
+            "firstUnresolved": missing[0] if missing else None,
+            "imageBytes": meta["imageSize"], "entryRVA": meta["entryRVA"],
+        })
+    headers.append("#define TITLE_GROUP_ENABLED 1\n")
+    headers.append("static const TitleImage *const startup_images[] = {" +
+                   ", ".join("&" + module[0] + "_image" for module in modules.values()) + "};\n")
+    headers.append("static const TitleGroupPlan startup_plans[] = {" + ",\n".join(descriptors) + "};\n")
+    return "".join(headers), sources, audit

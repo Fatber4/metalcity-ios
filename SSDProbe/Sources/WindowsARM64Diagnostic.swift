@@ -48,6 +48,7 @@ enum EmbeddedARM64Library {
     }
 
     static func withLibrary(path: String, missing: String, lines: inout [String],
+                            maximumBytes: Int = maximumLibraryBytes,
                             validate: (URL, inout [String]) throws -> Void = { _, _ in },
                             use: (UnsafeMutableRawPointer, inout [String]) -> Void) {
         let library = Bundle.main.bundleURL.appendingPathComponent(path)
@@ -61,7 +62,7 @@ enum EmbeddedARM64Library {
         #else
         do {
             let values = try library.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            guard values.isRegularFile == true, let size = values.fileSize, size > 0, size <= maximumLibraryBytes,
+            guard values.isRegularFile == true, let size = values.fileSize, size > 0, size <= maximumBytes,
                   library.resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath()
                     .appendingPathComponent(path) else {
                 lines.append("INVALID: Expected a small regular library at the fixed in-bundle path.")

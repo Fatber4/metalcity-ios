@@ -2,6 +2,8 @@
 
 The 0.4.23 iPhone 17 diagnostic verified VCRuntime and FidelityFX attach, reverse detach and resource cleanup. The 0.4.24 Windows diagnostic also verified VCRuntime140_1 with all 75 slots bound across its pair with VCRuntime. The private full-title audit tracks ordinary and delayed imports separately, records checked lift evidence, and validates the three reachable TLS plans. Full-title execution requires live resolution of the remaining imports, a linked checked runtime and actual TLS callbacks. [Full-title audit and module results](FULL_TITLE_AOT.md#024-windows-startup-audit) · [Combined iPhone test](CONTROLLED_DLL_INITIALIZATION.md#combined-startup-diagnostic-0424)
 
+The 0.4.25 shared Windows session ran all three eligible DLL initializers together. The bounded compatibility layer now covers guest-owned realloc, per-thread errno, C-locale narrow character predicates and comparisons, checked UTF-16 length and duplication, and a performance-counter frequency matched to the guest clock. Native Windows differential tests validate the character operations. File and handle operations, guest thread creation and graphics retain their own unresolved classifications. [Shared startup results](FULL_TITLE_AOT.md#shared-guarded-dll-startup-0425)
+
 Run the inventory locally from the repository root. Supply a fresh output directory outside the game folder.
 
 ~~~powershell

@@ -11,7 +11,7 @@ enum TitleBoundaryDiagnostic {
 
     private enum ManifestError: Error { case invalid }
 
-    static func run() -> [String] {
+    static func run(includeGroup: Bool = false) -> [String] {
         var boundaryVerified = false
         var result = EmbeddedARM64Library.measure { lines in
             lines.append("MetalCity controlled DLL initialization v4")
@@ -74,7 +74,8 @@ enum TitleBoundaryDiagnostic {
                 log.append("Synthetic cleanup \(ok ? "PASS" : "CHECK"), \(report.liveAllocations) live allocations, \(report.liveHandles) live handles")
             }
         }
-        result.append(contentsOf: TitleInspectionDiagnostic.run(checkInitialization: true, allowAttach: boundaryVerified))
+        result.append(contentsOf: TitleInspectionDiagnostic.run(checkInitialization: true, allowAttach: boundaryVerified,
+                                                                 includeGroup: includeGroup))
         return result
     }
 }
