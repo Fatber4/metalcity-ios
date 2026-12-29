@@ -565,6 +565,77 @@ for kind, handler, symbol, signature in (
     CRT_KINDS.add(kind)
 
 
+for kind, handler, symbol, contract, signature, source in (
+    ("DEBUG_STRING_A", "debug_string_a", "OutputDebugStringA", "debug-l1-1-0", "void (const char *)", "modules/kernel.rs"),
+    ("DEBUG_STRING_W", "debug_string_w", "OutputDebugStringW", "debug-l1-1-0", "void (const wchar_t *)", "modules/kernel.rs"),
+    ("DEBUGGER_PRESENT", "debugger_present", "IsDebuggerPresent", "debug-l1-1-0", "BOOL (void)", "modules/kernel.rs"),
+    ("SRW_ACQUIRE", "srw_acquire", "AcquireSRWLockExclusive", "synch-l1-1-0", "void (void *)", "host_posix/sync.rs"),
+    ("SRW_RELEASE", "srw_release", "ReleaseSRWLockExclusive", "synch-l1-1-0", "void (void *)", "host_posix/sync.rs"),
+    ("SRW_TRY", "srw_try", "TryAcquireSRWLockExclusive", "synch-l1-1-0", "BOOLEAN (void *)", "host_posix/sync.rs"),
+    ("SRW_INIT", "srw_init", "InitializeSRWLock", "synch-l1-1-0", "void (void *)", "host_posix/sync.rs"),
+    ("CV_SLEEP_SRW", "cv_sleep_srw", "SleepConditionVariableSRW", "synch-l1-2-0", "BOOL (void *, void *, DWORD, ULONG)", "host_posix/sync.rs"),
+    ("CV_INIT", "cv_init", "InitializeConditionVariable", "synch-l1-2-0", "void (void *)", "host_posix/sync.rs"),
+    ("CV_WAKE_ONE", "cv_wake_one", "WakeConditionVariable", "synch-l1-2-0", "void (void *)", "host_posix/sync.rs"),
+    ("CV_WAKE_ALL", "cv_wake_all", "WakeAllConditionVariable", "synch-l1-2-0", "void (void *)", "host_posix/sync.rs"),
+    ("CRITICAL_TRY", "critical_try", "TryEnterCriticalSection", "synch-l1-1-0", "BOOL (void *)", "host_posix/sync.rs"),
+    ("CV_SLEEP_CS", "cv_sleep_cs", "SleepConditionVariableCS", "synch-l1-2-0", "BOOL (void *, void *, DWORD)", "host_posix/sync.rs"),
+):
+    adapter = (kind, f"title_{handler}_import", signature, MS_API,
+               "bounded checked guest debug output or exclusive synchronization",
+               f"crates/baremetal-hle/src/{source}::{symbol}")
+    CHECKED_BINDINGS[f"api-ms-win-core-{contract}.dll", symbol] = adapter
+    CHECKED_BINDINGS["kernel32.dll", symbol] = adapter
+
+for kind, handler, symbol, contract, signature in (
+    ("ISNAN", "isnan", "_isnan", "math", "int (double)"),
+    ("WCSTOK_S", "wcstok_s", "wcstok_s", "string", "wchar_t *(wchar_t *, const wchar_t *, wchar_t **)"),
+    ("STRTOK_S", "strtok_s", "strtok_s", "string", "char *(char *, const char *, char **)"),
+):
+    CHECKED_BINDINGS[f"api-ms-win-crt-{contract}-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API,
+        "checked Win64 scalar or caller-owned bounded CRT token cursor",
+        f"{POSIX}/ucrt/{contract}.rs::{symbol}",
+    )
+    CRT_KINDS.add(kind)
+
+# Windows long and unsigned long stay 32 bit in the Win64 guest ABI.
+for kind, handler, symbol, signature in (
+    ("STRTOL", "strtol", "strtol", "long (const char *, char **, int)"),
+    ("STRTOUL", "strtoul", "strtoul", "unsigned long (const char *, char **, int)"),
+    ("STRTOLL", "strtoll", "strtoll", "long long (const char *, char **, int)"),
+    ("STRTOLL", "strtoll", "_strtoi64", "int64_t (const char *, char **, int)"),
+    ("STRTOULL", "strtoull", "strtoull", "unsigned long long (const char *, char **, int)"),
+    ("STRTOULL", "strtoull", "_strtoui64", "uint64_t (const char *, char **, int)"),
+    ("WCSTOULL", "wcstoull", "wcstoull", "unsigned long long (const wchar_t *, wchar_t **, int)"),
+    ("ATOI", "atoi", "atoi", "int (const char *)"),
+    ("ATOLL", "atoll", "atoll", "long long (const char *)"),
+    ("WTOI", "wtoi", "_wtoi", "int (const wchar_t *)"),
+):
+    CHECKED_BINDINGS["api-ms-win-crt-convert-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API,
+        "bounded checked input and end pointer, C-locale integer grammar, guest errno",
+        f"{POSIX}/ucrt/convert.rs::parse_int",
+    )
+    CRT_KINDS.add(kind)
+
+# The direct Kernel32 name and its public API-set contract share the same
+# Win64 signature. Only explicit aliases reuse the existing guest policy.
+for contract, symbols in (
+    ("processthreads-l1-1-0", ("GetCurrentThreadId", "GetCurrentProcessId", "GetStartupInfoW", "TerminateProcess", "GetCurrentProcess")),
+    ("synch-l1-1-0", ("DeleteCriticalSection", "EnterCriticalSection", "LeaveCriticalSection")),
+    ("errorhandling-l1-1-0", ("GetLastError", "SetUnhandledExceptionFilter", "UnhandledExceptionFilter")),
+    ("libraryloader-l1-2-0", ("GetProcAddress", "DisableThreadLibraryCalls", "LoadLibraryExW", "GetModuleFileNameW", "GetModuleHandleW")),
+    ("interlocked-l1-1-0", ("InitializeSListHead",)),
+    ("sysinfo-l1-1-0", ("GetSystemTimeAsFileTime",)),
+    ("profile-l1-1-0", ("QueryPerformanceCounter",)),
+    ("processthreads-l1-1-1", ("IsProcessorFeaturePresent",)),
+    ("rtlsupport-l1-1-0", ("RtlVirtualUnwind", "RtlLookupFunctionEntry", "RtlCaptureContext")),
+):
+    for symbol in symbols:
+        key = f"api-ms-win-core-{contract}.dll", symbol
+        CHECKED_BINDINGS["kernel32.dll", symbol] = BINDINGS.get(key) or CHECKED_BINDINGS[key]
+
+
 def import_support(row):
     binding = binding_for(row)
     if binding:
@@ -1123,6 +1194,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
                 "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
                 "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h",
+                "title_diagnostic_imports.h", "title_srw_imports.h", "title_crt_integer_imports.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -1204,7 +1276,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                      "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                      "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
                      "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
-                     "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h"):
+                     "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h",
+                     "title_diagnostic_imports.h", "title_srw_imports.h", "title_crt_integer_imports.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"
@@ -1247,8 +1320,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                     native_archives=archives,
                     archive_providers=providers,
                     archive_host_symbols=("_posix_memalign", "__Unwind_Resume", "_memmove", "_memcmp"),
-                    extra_host_symbols=("_arc4random_buf", "_calloc", "_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp",
-                                        "_pthread_mutex_init", "_pthread_mutex_destroy", "__longjmp"))
+                    extra_host_symbols=("_arc4random_buf", "_calloc", "_clock_gettime", "_free", "_getpid", "_memcmp", "_nanosleep", "_strcmp",
+                                        "_pthread_mutex_init", "_pthread_mutex_destroy", "_pthread_mutex_trylock", "__longjmp"))
 
     if not title_aot.run(experiment, pe_path, dict(path=pe_path.name, sha256=prior["inputSHA256"]),
                          compiler, upstream, llvm, None, inspection_adapter=adapt):

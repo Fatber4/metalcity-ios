@@ -5,6 +5,7 @@ static struct { u8 *address; u8 *owner; u32 depth, users; } title_critical[TITLE
 static u8 title_critical_lock;
 static int title_critical_host_init(unsigned index);
 static int title_critical_host_enter(unsigned index);
+static int title_critical_host_try(unsigned index);
 static void title_critical_host_leave(unsigned index);
 static void title_critical_host_destroy(unsigned index);
 
@@ -60,29 +61,24 @@ static void title_critical_init_basic_import(Cpu *cpu) {
     cpu->r[0] = result;
 }
 
-static void title_critical_enter_import(Cpu *cpu) {
-    u8 *address = title_guest_output(cpu->r[1], TITLE_CS_BYTES, 8);
-    u8 *owner = title_active_teb(cpu);
-    if (!address || !owner) {
-        rt_trap("invalid guest critical-section enter");
-        return;
-    }
+/* 1 acquired, 0 contention, -1 invalid state. The waiter pins the slot. */
+static int title_critical_take(u8 *address, u8 *owner, int nonblocking) {
+    if (!address || !owner) return -1;
     title_critical_acquire();
     unsigned index = title_critical_find(address);
     if (index == TITLE_CS_LIMIT || title_critical[index].users == UINT32_MAX ||
         title_critical[index].depth == INT32_MAX) {
         title_critical_release();
-        rt_trap("unregistered or exhausted guest critical section");
-        return;
+        return -1;
     }
     if (title_critical[index].owner == owner) {
         st32(address + 12, ++title_critical[index].depth);
         title_critical_release();
-        return;
+        return 1;
     }
     ++title_critical[index].users;
     title_critical_release();
-    int acquired = title_critical_host_enter(index);
+    int acquired = nonblocking ? title_critical_host_try(index) : title_critical_host_enter(index);
     title_critical_acquire();
     if (acquired) {
         title_critical[index].owner = owner;
@@ -93,7 +89,18 @@ static void title_critical_enter_import(Cpu *cpu) {
     }
     --title_critical[index].users;
     title_critical_release();
-    if (!acquired) rt_trap("guest critical-section host acquisition failed");
+    return acquired ? 1 : nonblocking ? 0 : -1;
+}
+
+static void title_critical_enter_import(Cpu *cpu) {
+    u8 *address = title_guest_output(cpu->r[1], TITLE_CS_BYTES, 8);
+    if (title_critical_take(address, title_active_teb(cpu), 0) != 1)
+        rt_trap("guest critical-section acquisition failed");
+}
+
+static void title_critical_try_import(Cpu *cpu) {
+    u8 *address = title_guest_output(cpu->r[1], TITLE_CS_BYTES, 8);
+    cpu->r[0] = title_critical_take(address, title_active_teb(cpu), 1) == 1;
 }
 
 static void title_critical_leave_import(Cpu *cpu) {

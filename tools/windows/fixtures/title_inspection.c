@@ -74,6 +74,18 @@ static u64 title_realtime_ns(void) {
     return (u64)value.tv_sec * 1000000000ull + (u64)value.tv_nsec;
 }
 static u32 title_process_id(void) { return (u32)getpid(); }
+static void title_debug_emit(const char *text) { fprintf(stderr, "Guest debug: %s\n", text); }
+#ifndef _WIN32
+extern int nanosleep(const struct timespec *, struct timespec *);
+#endif
+static void title_sync_pause(void) {
+#ifdef _WIN32
+    Sleep(1);
+#else
+    const struct timespec interval = {0, 1000000};
+    (void)nanosleep(&interval, NULL);
+#endif
+}
 static void *title_host_allocate(u32 bytes) { return malloc(bytes); }
 static void title_host_release(void *pointer) { free(pointer); }
 
@@ -417,6 +429,7 @@ static pthread_mutex_t title_critical_mutexes[TITLE_CS_LIMIT];
 
 static int title_critical_host_init(unsigned index) { return !pthread_mutex_init(&title_critical_mutexes[index], NULL); }
 static int title_critical_host_enter(unsigned index) { return !pthread_mutex_lock(&title_critical_mutexes[index]); }
+static int title_critical_host_try(unsigned index) { return !pthread_mutex_trylock(&title_critical_mutexes[index]); }
 static void title_critical_host_leave(unsigned index) { pthread_mutex_unlock(&title_critical_mutexes[index]); }
 static void title_critical_host_destroy(unsigned index) { pthread_mutex_destroy(&title_critical_mutexes[index]); }
 
@@ -593,6 +606,7 @@ static void reset_guest_services(void) {
     title_new_reset();
     title_invalid_parameter_handler = 0;
     title_root_reset();
+    title_sync_reset();
     title_exception_filters_reset();
     title_narrow_arguments_reset();
     title_narrow_environment_reset();

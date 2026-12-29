@@ -10,6 +10,7 @@
 typedef SRWLOCK pthread_mutex_t;
 #define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
 static int pthread_mutex_lock(pthread_mutex_t *mutex) { AcquireSRWLockExclusive(mutex); return 0; }
+static int pthread_mutex_trylock(pthread_mutex_t *mutex) { return TryAcquireSRWLockExclusive(mutex) ? 0 : 1; }
 static int pthread_mutex_unlock(pthread_mutex_t *mutex) { ReleaseSRWLockExclusive(mutex); return 0; }
 static int pthread_mutex_init(pthread_mutex_t *mutex, const void *unused) {
     (void)unused;

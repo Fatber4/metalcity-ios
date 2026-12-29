@@ -4,6 +4,8 @@ The 0.4.28 iPhone 17 shared process registered eight reachable images, bound 659
 
 The Windows 0.4.29 diagnostic adds checked CRT failure handling and binary writes under the guest `T:\` scratch drive. The 0.4.30 runtime verifies root-signature blob methods, checked formatting and the rebased XMem hook table. Guest threads still need independent guarded stacks, TLS setup, handles and teardown before thread creation can be bound. The title allocator wrappers have checked dispatch entries, while the indirect targets and allocation readiness remain unverified. [0.4.30 runtime results](FULL_TITLE_AOT.md#checked-formatting-graphics-and-xmem-services-0430)
 
+In the Windows 0.4.31 diagnostic, XboxBvhBuilder resolves all 57 of its imports and remains gated by MSVCP140. The runtime verifies static TLS setup separately from real TLS callback invocation. Guest workers and title-owned allocation still require verified startup and teardown before more real entry points become eligible. [0.4.31 runtime results](FULL_TITLE_AOT.md#shared-synchronization-and-crt-services-0431)
+
 The 0.4.25 shared Windows session ran all three eligible DLL initializers together. The bounded compatibility layer now covers guest-owned realloc, per-thread errno, C-locale narrow character predicates and comparisons, checked UTF-16 length and duplication, and a performance-counter frequency matched to the guest clock. Native Windows differential tests validate the character operations. File and handle operations, guest thread creation and graphics retain their own unresolved classifications. [Shared startup results](FULL_TITLE_AOT.md#shared-guarded-dll-startup-0425)
 
 Run the inventory locally from the repository root. Supply a fresh output directory outside the game folder.

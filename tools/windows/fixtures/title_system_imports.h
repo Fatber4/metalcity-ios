@@ -170,6 +170,30 @@ enum TitleImportKind {
     TITLE_IMPORT_BLOB_RELEASE,
     TITLE_IMPORT_BLOB_POINTER,
     TITLE_IMPORT_BLOB_SIZE,
+    TITLE_IMPORT_DEBUG_STRING_A,
+    TITLE_IMPORT_DEBUG_STRING_W,
+    TITLE_IMPORT_DEBUGGER_PRESENT,
+    TITLE_IMPORT_SRW_ACQUIRE,
+    TITLE_IMPORT_SRW_RELEASE,
+    TITLE_IMPORT_SRW_TRY,
+    TITLE_IMPORT_SRW_INIT,
+    TITLE_IMPORT_CV_SLEEP_SRW,
+    TITLE_IMPORT_CV_INIT,
+    TITLE_IMPORT_CV_WAKE_ONE,
+    TITLE_IMPORT_CV_WAKE_ALL,
+    TITLE_IMPORT_ISNAN,
+    TITLE_IMPORT_WCSTOK_S,
+    TITLE_IMPORT_STRTOK_S,
+    TITLE_IMPORT_STRTOL,
+    TITLE_IMPORT_STRTOUL,
+    TITLE_IMPORT_STRTOLL,
+    TITLE_IMPORT_STRTOULL,
+    TITLE_IMPORT_WCSTOULL,
+    TITLE_IMPORT_ATOI,
+    TITLE_IMPORT_ATOLL,
+    TITLE_IMPORT_WTOI,
+    TITLE_IMPORT_CRITICAL_TRY,
+    TITLE_IMPORT_CV_SLEEP_CS,
     TITLE_IMPORT_LIMIT
 };
 
@@ -772,8 +796,11 @@ static void title_processor_feature_import(Cpu *cpu) {
 #include "title_crt_streams.h"
 #include "title_crt_parameters.h"
 #include "title_crt_secure_strings.h"
+#include "title_crt_integer_imports.h"
 #include "title_root_signature.h"
 #include "title_xmem_query.h"
+#include "title_diagnostic_imports.h"
+#include "title_srw_imports.h"
 
 static void title_current_thread_import(Cpu *cpu) {
     cpu->r[0] = title_active_teb(cpu) ? UINT64_MAX - 1 : 0;
@@ -1006,6 +1033,30 @@ static const struct {
     [TITLE_IMPORT_CREATE_FILE_2] = {"CreateFile2", title_create_file_2_import},
     [TITLE_IMPORT_READ_FILE] = {"ReadFile", title_read_file_import},
     [TITLE_IMPORT_CLOSE_FILE] = {"CloseHandle", title_close_file_import},
+    [TITLE_IMPORT_DEBUG_STRING_A] = {"OutputDebugStringA", title_debug_string_a_import},
+    [TITLE_IMPORT_DEBUG_STRING_W] = {"OutputDebugStringW", title_debug_string_w_import},
+    [TITLE_IMPORT_DEBUGGER_PRESENT] = {"IsDebuggerPresent", title_debugger_present_import},
+    [TITLE_IMPORT_SRW_ACQUIRE] = {"AcquireSRWLockExclusive", title_srw_acquire_import},
+    [TITLE_IMPORT_SRW_RELEASE] = {"ReleaseSRWLockExclusive", title_srw_release_import},
+    [TITLE_IMPORT_SRW_TRY] = {"TryAcquireSRWLockExclusive", title_srw_try_import},
+    [TITLE_IMPORT_SRW_INIT] = {"InitializeSRWLock", title_srw_init_import},
+    [TITLE_IMPORT_CV_SLEEP_SRW] = {"SleepConditionVariableSRW", title_cv_sleep_srw_import},
+    [TITLE_IMPORT_CV_INIT] = {"InitializeConditionVariable", title_cv_init_import},
+    [TITLE_IMPORT_CV_WAKE_ONE] = {"WakeConditionVariable", title_cv_wake_one_import},
+    [TITLE_IMPORT_CV_WAKE_ALL] = {"WakeAllConditionVariable", title_cv_wake_all_import},
+    [TITLE_IMPORT_ISNAN] = {"_isnan", title_isnan_import},
+    [TITLE_IMPORT_WCSTOK_S] = {"wcstok_s", title_wcstok_s_import},
+    [TITLE_IMPORT_STRTOK_S] = {"strtok_s", title_strtok_s_import},
+    [TITLE_IMPORT_STRTOL] = {"strtol", title_strtol_import},
+    [TITLE_IMPORT_STRTOUL] = {"strtoul", title_strtoul_import},
+    [TITLE_IMPORT_STRTOLL] = {"strtoll", title_strtoll_import},
+    [TITLE_IMPORT_STRTOULL] = {"strtoull", title_strtoull_import},
+    [TITLE_IMPORT_WCSTOULL] = {"wcstoull", title_wcstoull_import},
+    [TITLE_IMPORT_ATOI] = {"atoi", title_atoi_import},
+    [TITLE_IMPORT_ATOLL] = {"atoll", title_atoll_import},
+    [TITLE_IMPORT_WTOI] = {"_wtoi", title_wtoi_import},
+    [TITLE_IMPORT_CRITICAL_TRY] = {"TryEnterCriticalSection", title_critical_try_import},
+    [TITLE_IMPORT_CV_SLEEP_CS] = {"SleepConditionVariableCS", title_cv_sleep_cs_import},
     [TITLE_IMPORT_SERIALIZE_ROOT_SIGNATURE] = {"d3d12_xs.dll!D3D12SerializeVersionedRootSignature", title_serialize_root_signature_import},
     [TITLE_IMPORT_XMEM_VIRTUAL_QUERY] = {"xmem.dll!XMemVirtualQuery", title_xmem_virtual_query_import},
     [TITLE_IMPORT_WCS_CPY_S] = {"wcscpy_s", title_wcs_cpy_s_import},

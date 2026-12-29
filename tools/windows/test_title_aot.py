@@ -466,6 +466,8 @@ class PinnedToolchainTests(unittest.TestCase):
                 self.assertEqual(compiled.title_crt_stream_test(), 0)
                 self.assertEqual(compiled.title_new_handler_test(), 0)
                 self.assertEqual(compiled.title_invalid_parameter_test(), 0)
+                self.assertEqual(compiled.title_diagnostic_test(), 0)
+                self.assertEqual(compiled.title_tokenize_test(), 0)
                 self.assertEqual(compiled.title_secure_string_test(), 0)
                 self.assertEqual(compiled.title_onexit_registration_test(), 0)
                 self.assertEqual(compiled.title_crt_writable_test(), 0)
@@ -519,6 +521,7 @@ class PinnedToolchainTests(unittest.TestCase):
                     self.assertEqual(convert(None, 0, 0), 22 << 32)
                 finally:
                     native_errno[0] = saved_errno
+                self.check_integer_conversions(compiled, ucrt)
                 from concurrent.futures import ThreadPoolExecutor
                 from threading import Barrier
                 self.assertEqual(compiled.title_critical_test_init(), 1)
@@ -537,10 +540,52 @@ class PinnedToolchainTests(unittest.TestCase):
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     self.assertEqual(list(pool.map(run_guest_context, range(2))), [0, 0])
                 self.assertEqual(compiled.title_critical_test_finish(), 16384)
+                sync_test = compiled.title_sync_test
+                sync_test.argtypes, sync_test.restype = [ctypes.c_uint32, ctypes.c_int], ctypes.c_uint32
+                for critical in (0, 1):
+                    self.assertEqual(sync_test(0, critical), 0)
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        calls = [pool.submit(sync_test, role, critical) for role in (1, 2)]
+                        self.assertEqual([call.result() for call in calls], [0, 0])
+                    self.assertEqual(sync_test(3, critical), 0)
             finally:
                 # Windows holds the DLL file open until the module is released.
                 import _ctypes
                 _ctypes.FreeLibrary(compiled._handle)
+
+    def check_integer_conversions(self, compiled, ucrt):
+        trial = compiled.title_integer_conversion_test
+        trial.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+                          ctypes.c_uint64, ctypes.c_uint32, ctypes.c_int]
+        trial.restype = ctypes.c_uint32
+        native_errno = ucrt._errno()
+        saved = native_errno[0]
+        names = ("strtol", "strtoul", "strtoll", "strtoull", "wcstoull", "atoi", "atoll", "_wtoi")
+        try:
+            for kind, name in enumerate(names):
+                native = getattr(ucrt, name)
+                decimal = kind >= 5
+                bits = 64 if kind in (2, 3, 4, 6) else 32
+                native.argtypes = [ctypes.c_void_p]
+                if not decimal:
+                    native.argtypes += [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+                native.restype = ctypes.c_uint64 if bits == 64 else ctypes.c_uint32
+                for value, base in (("  -42z", 10), ("", 10), ("  +Q", 10), ("-0x1af!", 0),
+                                    ("0x?", 16), ("0748", 0), ("Zz", 36), ("2147483648", 10),
+                                    ("-9223372036854775808", 10), ("18446744073709551616!", 10)):
+                    if decimal and base != 10:
+                        continue
+                    data = (ctypes.create_unicode_buffer(value) if kind in (4, 7)
+                            else ctypes.create_string_buffer(value.encode("ascii")))
+                    end = ctypes.c_void_p()
+                    native_errno[0] = 0
+                    expected = native(data) if decimal else native(data, ctypes.byref(end), base)
+                    error = native_errno[0]
+                    offset = 0 if decimal else end.value - ctypes.addressof(data)
+                    self.assertEqual(trial(data, ctypes.sizeof(data), kind, base, expected, offset, error),
+                                     0, (name, value, base))
+        finally:
+            native_errno[0] = saved
 
     def check_root_signature_against_d3d12(self, compiled):
         d3d12 = ctypes.WinDLL("d3d12.dll", winmode=0x800)

@@ -87,6 +87,33 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### Shared synchronization and CRT services (0.4.31)
+
+The shared runtime adds exclusive SRW locks, critical-section try-acquire, and condition waits over both lock types. It tracks ownership by guest TEB and keeps the waiter registry in host memory. A condition wait releases the lock, waits for a wake or timeout, and reacquires the lock before returning. Critical-section waits require a single acquisition. Shared SRW mode remains unsupported. A wait or reacquisition that exceeds the diagnostic budget stops through the existing execution boundary. Two concurrent Windows test callers verify wake, reacquisition, finite timeout and cleanup. [Pinned synchronization implementation](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/sync.rs)
+
+The thread-local CRT context now handles narrow and wide secure tokenization and checked integer conversion. The adapters preserve Windows integer widths, end pointers and overflow errno. Tests compare decimal, hexadecimal, octal, no-conversion and overflow cases against Windows UCRT. The runtime also checks narrow and UTF-16 debug strings before sending them to the host diagnostic sink. It uses exact Kernel32 aliases for already supported Win64 contracts. [Pinned UCRT conversion](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/ucrt/convert.rs) · [Pinned UCRT tokenization](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/ucrt/string.rs) · [Pinned debug services](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/modules/kernel.rs)
+
+| Reachable module | Windows IAT | Lifecycle or first startup gate |
+| --- | ---: | --- |
+| VCRuntime140 | 41/41 | Attach and detach returned 1 |
+| Bink2Scarlett | 46/60 | `XMemFree` |
+| VCRuntime140_1 | 34/34 | Attach and detach returned 1 |
+| MSVCP140 | 104/187 | `_beginthreadex` |
+| XboxBvhBuilder | 57/57 | Dependency on MSVCP140 |
+| FidelityFX loader | 22/22 | Attach and detach returned 1 |
+| libHttpClient.GDK | 143/198 | `wcstombs` |
+| Main executable | 328/587 | `CreateThread` and partial checked code coverage |
+
+XboxBvhBuilder depends on MSVCP140 and both VCRuntime DLLs. Its graphics entry remains gated by that dependency chain. The remaining executable graphics calls need D3D12 device and queue lifetimes, descriptors and GPU page mapping. The upstream D3D12.X shim assumes its own GPU and XMem providers. The existing root-signature adapter covers a smaller interface.
+
+The upstream `modules/xmem.rs::hooks`, `XMemAlloc` and `XMemFree` dispatch through the executable's allocator table. The mapped hook wrappers have checked entries. Both wrappers reach further indirect calls through slots whose initialized owners and targets are unverified. Allocator readiness requires observing the title heap setup and checking those targets and the ownership of a real allocate/free pair. The existing guest heap remains the owner of the default XMem allocations. [Pinned XMem hook implementation](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/modules/xmem.rs)
+
+The upstream `CreateThread` and `_beginthreadex` share a worker factory. The factory gives each worker a TEB and static TLS, delivers DLL thread notifications, runs FLS cleanup and signals a reference-counted handle. MetalCity's synthetic checks cover thread-local CRT state and shared locks. Binding guest worker creation requires a separate checked execution scope for each worker, a synchronized process registry, and bounded cancellation and join before image teardown. MSVCP140 also needs thread-pool, locale and stream behavior. libHttpClient.GDK still needs multibyte conversion, other CRT behavior and a network service bridge. [Pinned thread lifecycle](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-loader/src/native/run.rs) · [Pinned Win32 system services](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix.rs)
+
+**LOCALLY VALIDATED** — Two Windows sessions bound 775/1,186 ordinary imports, verified eight images and 598,282 executable relocations, passed the storage and checked runtime probes, and finished with zero live allocations or slots. Both installed three static TLS blocks. The same three DLLs returned 1 for attach and detach. Real TLS callbacks and executable entry ran zero times. The 411 unresolved slots represent 354 distinct provider and symbol pairs. Both Windows runs took 35.9 ms and 27.4 ms respectively. The maximum measured Windows working set was 258.5 MiB. All 66 Windows tests passed.
+
+[Combined diagnostic guide](CONTROLLED_DLL_INITIALIZATION.md#combined-synchronization-and-crt-diagnostic-0431)
+
 ### Checked formatting, graphics and XMem services (0.4.30)
 
 The checked CRT reuses the pinned UCRT formatting engine with validated Win64 argument slots, bounded guest strings and private output buffers. It adds narrow and wide buffer formatting, secure truncation limits, narrow scratch-stream formatting and secure narrow and wide string operations. Windows UCRT measurements established the legacy option precedence and truncation codes. Narrow formatted writes use the private scratch service. Locale overrides, unsupported format options, write-count specifiers, scanning, wide stream formatting and standard streams remain outside this subset.
