@@ -34,6 +34,22 @@ void rt_trap(const char *reason) {
     while (expected[index] && expected[index] == reason[index]) ++index;
     ExitProcess(expected[index] == reason[index] ? 93u : 94u);
 }
+
+/* The lifted comparison fixture only dispatches import tokens. The separate
+ * system-import harness exercises registered new-handler callbacks. */
+static int title_callback_available(const Cpu *cpu, u64 address) {
+    (void)cpu;
+    (void)address;
+    return 0;
+}
+
+static u32 title_call_new_handler(u64 address, u64 bytes) {
+    (void)address;
+    (void)bytes;
+    rt_trap("callback outside fixture dispatch");
+    return 0;
+}
+
 #include "title_system_imports.h"
 #include "title_attach_sequence.h"
 

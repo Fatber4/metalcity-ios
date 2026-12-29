@@ -18,6 +18,13 @@ enum TitleInspectionDiagnostic {
     private static let maximumStartupLibrary = 128 * 1024 * 1024
 
     private struct StartupModule: Decodable {
+        struct AllocationHooks: Decodable {
+            let present: Bool
+            let targets: [Int]?
+            let checkedTargets, targetsWithDynamicDispatch: Int?
+            let blocker: String?
+        }
+
         let name: String
         let imports, staticUnresolved: UInt32
         let imageBytes: UInt64
@@ -26,6 +33,8 @@ enum TitleInspectionDiagnostic {
         let inputSHA256: String
         let externalFileBytes, selectedFunctions, liftedFunctions: Int?
         let expectedRelocations: UInt32?
+        let directTargetsOutsideSlice: Int?
+        let allocationHooks: AllocationHooks?
     }
 
     private struct Dependency: Decodable {
@@ -69,6 +78,7 @@ enum TitleInspectionDiagnostic {
         let startupModules: [StartupModule]?
         let libraryBytes: UInt64?
         let startupProcessVersion: UInt32?
+        let startupBinaryStreamProbe: Bool?
     }
 
     private struct InitializationPlan: Decodable {
@@ -326,6 +336,7 @@ enum TitleInspectionDiagnostic {
                         if attempt && cleanupOK, let modules = manifest.startupModules {
                             runGroup(modules, identity: manifest.identity, handle: handle,
                                      executable: executable, processVersion: manifest.startupProcessVersion,
+                                     binaryStreamProbe: manifest.startupBinaryStreamProbe == true,
                                      folder: folder, log: &log)
                         } else {
                             log.append("Shared DLL startup unavailable for this package or closed by the execution prerequisites")
@@ -341,7 +352,8 @@ enum TitleInspectionDiagnostic {
 
     private static func runGroup(_ modules: [StartupModule], identity: String,
                                  handle: UnsafeMutableRawPointer, executable: Data?,
-                                 processVersion: UInt32?, folder: URL?, log: inout [String]) {
+                                 processVersion: UInt32?, binaryStreamProbe: Bool,
+                                 folder: URL?, log: inout [String]) {
         var report = MetalCityTitleGroupReport()
         var rows = Array(repeating: MetalCityTitleGroupModule(), count: modules.count)
         let status: Int32
@@ -385,7 +397,8 @@ enum TitleInspectionDiagnostic {
                     }
                 }
                 process = result.process
-                log.append("Shared SSD path probe \(result.storageProbePassed == 1 ? "PASS" : "FAIL"), Win32 error \(result.storageProbeError)")
+                let probe = binaryStreamProbe ? "Shared SSD Win32 and CRT binary stream probe" : "Shared SSD path probe"
+                log.append("\(probe) \(result.storageProbePassed == 1 ? "PASS" : "FAIL"), Win32 error \(result.storageProbeError)")
                 log.append("Shared SSD opened \(result.filesOpened), closed \(result.filesClosed), read calls \(result.fileReads), last Win32 error \(result.fileError)")
             } else {
                 let start = unsafeBitCast(entry, to: AttemptProcess.self)
@@ -404,6 +417,16 @@ enum TitleInspectionDiagnostic {
                 Int(mapping.functions) == main.selectedFunctions
             log.append("Executable PE mapping \(mapped ? "PASS" : "CHECK"), \(mapping.relocations) DIR64 relocations")
             log.append("Executable process context \(process.processContextReady == 1 ? "ready" : "unavailable"), checked roots \(main.selectedFunctions ?? 0)/\(main.liftedFunctions ?? 0)")
+            if let count = main.directTargetsOutsideSlice {
+                log.append("Executable checked roots reference \(count) direct targets outside the compiled slice")
+            }
+            if let hooks = main.allocationHooks, hooks.present {
+                if let blocker = hooks.blocker {
+                    log.append("Title XMem hook audit blocked. \(blocker)")
+                } else {
+                    log.append("Title XMem hook audit \(hooks.checkedTargets ?? 0)/\(hooks.targets?.count ?? 0) targets in the checked slice, \(hooks.targetsWithDynamicDispatch ?? 0) with dynamic dispatch")
+                }
+            }
             log.append("Executable entry attempted \(process.entryAttempted == 1), readiness blocker \(process.entryBlocker)")
         } else {
             guard let entry = EmbeddedARM64Library.symbol("metalcity_attempt_title_group_v1", in: handle, lines: &log)

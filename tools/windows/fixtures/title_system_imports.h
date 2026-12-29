@@ -104,6 +104,35 @@ enum TitleImportKind {
     TITLE_IMPORT_FILE_SIZE_EX,
     TITLE_IMPORT_FILE_SEEK,
     TITLE_IMPORT_FILE_SEEK_EX,
+    TITLE_IMPORT_FOPEN,
+    TITLE_IMPORT_WFOPEN,
+    TITLE_IMPORT_FSOPEN,
+    TITLE_IMPORT_WFSOPEN,
+    TITLE_IMPORT_CRT_OPEN,
+    TITLE_IMPORT_CRT_WOPEN,
+    TITLE_IMPORT_FCLOSE,
+    TITLE_IMPORT_CRT_CLOSE,
+    TITLE_IMPORT_FREAD,
+    TITLE_IMPORT_CRT_READ,
+    TITLE_IMPORT_FGETC,
+    TITLE_IMPORT_FSEEK,
+    TITLE_IMPORT_FSEEKI64,
+    TITLE_IMPORT_LSEEKI64,
+    TITLE_IMPORT_FTELL,
+    TITLE_IMPORT_FTELLI64,
+    TITLE_IMPORT_FGETPOS,
+    TITLE_IMPORT_FSETPOS,
+    TITLE_IMPORT_FERROR,
+    TITLE_IMPORT_FEOF,
+    TITLE_IMPORT_CLEARERR,
+    TITLE_IMPORT_REWIND,
+    TITLE_IMPORT_CALLNEWH,
+    TITLE_IMPORT_SET_NEW_MODE,
+    TITLE_IMPORT_QUERY_NEW_MODE,
+    TITLE_IMPORT_SET_NEW_HANDLER,
+    TITLE_IMPORT_QUERY_NEW_HANDLER,
+    TITLE_IMPORT_SET_PRIORITY_BOOST,
+    TITLE_IMPORT_GET_PRIORITY_BOOST,
     TITLE_IMPORT_LIMIT
 };
 
@@ -350,17 +379,83 @@ static void title_xmem_free_default_import(Cpu *cpu) {
 
 static void title_xmem_tools_available_import(Cpu *cpu) { cpu->r[0] = 0; }
 
+static int title_callback_available(const Cpu *cpu, u64 address);
+static u32 title_call_new_handler(u64 address, u64 bytes);
+static struct {
+    u64 handler;
+    int mode, running;
+} title_new_state;
+
+static void title_new_reset(void) { memset(&title_new_state, 0, sizeof title_new_state); }
+
+static u32 title_new_retry(Cpu *cpu, u64 bytes) {
+    if (!title_new_state.handler || title_new_state.running) return 0;
+    if (!title_callback_available(cpu, title_new_state.handler)) {
+        rt_trap("CRT new handler is no longer callable");
+        return 0;
+    }
+    title_new_state.running = 1;
+    u32 retry = title_call_new_handler(title_new_state.handler, bytes);
+    title_new_state.running = 0;
+    return retry;
+}
+
+static void title_callnewh_import(Cpu *cpu) {
+    cpu->r[0] = title_active_crt_context(cpu) ? title_new_retry(cpu, cpu->r[1]) : 0;
+}
+
+static void title_set_new_mode_import(Cpu *cpu) {
+    TitleThreadContext *thread = title_active_crt_context(cpu);
+    cpu->r[0] = UINT32_MAX;
+    if (!thread) return;
+    if ((u32)cpu->r[1] > 1) {
+        thread->crtErrno = 22;
+        return;
+    }
+    cpu->r[0] = title_new_state.mode;
+    title_new_state.mode = (u32)cpu->r[1];
+}
+
+static void title_query_new_mode_import(Cpu *cpu) { cpu->r[0] = title_new_state.mode; }
+static void title_query_new_handler_import(Cpu *cpu) { cpu->r[0] = title_new_state.handler; }
+
+static void title_set_new_handler_import(Cpu *cpu) {
+    TitleThreadContext *thread = title_active_crt_context(cpu);
+    u64 target = cpu->r[1];
+    cpu->r[0] = 0;
+    if (!thread) return;
+    if (target && !title_callback_available(cpu, target)) {
+        thread->crtErrno = 22;
+        return;
+    }
+    cpu->r[0] = title_new_state.handler;
+    title_new_state.handler = target;
+}
+
+static u64 title_crt_allocate(Cpu *cpu, u64 bytes, int zero) {
+    u64 result = title_heap_allocate(bytes, zero);
+    TitleThreadContext *thread = title_active_crt_context(cpu);
+    for (unsigned attempt = 0; !result && thread && title_new_state.mode && attempt < 8; ++attempt) {
+        if (!title_new_retry(cpu, bytes)) break;
+        result = title_heap_allocate(bytes, zero);
+    }
+    if (!result && thread) thread->crtErrno = 12;
+    return result;
+}
+
 static void title_malloc_import(Cpu *cpu) {
-    cpu->r[0] = title_heap_allocate(cpu->r[1], 0);
+    cpu->r[0] = title_crt_allocate(cpu, cpu->r[1], 0);
 }
 
 static void title_calloc_import(Cpu *cpu) {
     u64 count = cpu->r[1], width = cpu->r[2];
     if (width && count > UINT64_MAX / width) {
+        TitleThreadContext *thread = title_active_crt_context(cpu);
+        if (thread) thread->crtErrno = 12;
         cpu->r[0] = 0;
         return;
     }
-    cpu->r[0] = title_heap_allocate(count * width, 1);
+    cpu->r[0] = title_crt_allocate(cpu, count * width, 1);
 }
 
 static void title_free_import(Cpu *cpu) {
@@ -373,12 +468,17 @@ static void title_realloc_import(Cpu *cpu) {
     cpu->r[0] = 0;
     if (!thread) return;
     if (!address) {
-        cpu->r[0] = title_heap_allocate(bytes, 0);
-        if (!cpu->r[0]) thread->crtErrno = 12;
+        cpu->r[0] = title_crt_allocate(cpu, bytes, 0);
         return;
     }
-    for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i) {
-        if ((u64)title_heap[i].pointer != address || title_heap[i].attributes != UINT64_MAX) continue;
+    for (unsigned attempt = 0; attempt <= 8; ++attempt) {
+        unsigned i = 0;
+        while (i < TITLE_HEAP_SLOTS &&
+               ((u64)title_heap[i].pointer != address || title_heap[i].attributes != UINT64_MAX)) ++i;
+        if (i == TITLE_HEAP_SLOTS) {
+            thread->crtErrno = 22;
+            return;
+        }
         if (!bytes) {
             title_free_import(cpu);
             return;
@@ -399,10 +499,10 @@ static void title_realloc_import(Cpu *cpu) {
             }
             if (replacement) title_host_release(replacement);
         }
-        thread->crtErrno = 12;
-        return;
+        if (attempt == 8 || !title_new_state.mode || !title_new_retry(cpu, bytes)) break;
     }
-    thread->crtErrno = 22;
+    cpu->r[0] = 0;
+    thread->crtErrno = 12;
 }
 
 static void title_errno_import(Cpu *cpu) {
@@ -629,6 +729,34 @@ static void title_processor_feature_import(Cpu *cpu) {
 #include "title_fls_imports.h"
 #include "title_critical_imports.h"
 #include "title_file_imports.h"
+#include "title_crt_streams.h"
+
+/* Preserve the process policy without altering host application scheduling. */
+static int title_priority_process(Cpu *cpu) {
+    if (!title_active_teb(cpu)) return 0;
+    if (!title_process_state || cpu->r[1] != UINT64_MAX) {
+        title_error(cpu, 6);
+        return 0;
+    }
+    return 1;
+}
+
+static void title_set_priority_boost_import(Cpu *cpu) {
+    cpu->r[0] = title_priority_process(cpu);
+    if (cpu->r[0]) title_process_state->priorityBoostDisabled = (u32)cpu->r[2] != 0;
+}
+
+static void title_get_priority_boost_import(Cpu *cpu) {
+    cpu->r[0] = 0;
+    if (!title_priority_process(cpu)) return;
+    u8 *out = title_guest_output(cpu->r[2], 4, 4);
+    if (!out) {
+        title_error(cpu, 87);
+        return;
+    }
+    st32(out, title_process_state->priorityBoostDisabled);
+    cpu->r[0] = 1;
+}
 #endif
 
 #ifdef TITLE_CHECKED_RUNTIME
@@ -786,6 +914,35 @@ static const struct {
     [TITLE_IMPORT_CREATE_FILE_2] = {"CreateFile2", title_create_file_2_import},
     [TITLE_IMPORT_READ_FILE] = {"ReadFile", title_read_file_import},
     [TITLE_IMPORT_CLOSE_FILE] = {"CloseHandle", title_close_file_import},
+    [TITLE_IMPORT_FOPEN] = {"fopen", title_fopen_import},
+    [TITLE_IMPORT_WFOPEN] = {"_wfopen", title_wfopen_import},
+    [TITLE_IMPORT_FSOPEN] = {"_fsopen", title_fsopen_import},
+    [TITLE_IMPORT_WFSOPEN] = {"_wfsopen", title_wfsopen_import},
+    [TITLE_IMPORT_CRT_OPEN] = {"_open", title_open_import},
+    [TITLE_IMPORT_CRT_WOPEN] = {"_wopen", title_wopen_import},
+    [TITLE_IMPORT_FCLOSE] = {"fclose", title_fclose_import},
+    [TITLE_IMPORT_CRT_CLOSE] = {"_close", title_close_import},
+    [TITLE_IMPORT_FREAD] = {"fread", title_fread_import},
+    [TITLE_IMPORT_CRT_READ] = {"_read", title_read_import},
+    [TITLE_IMPORT_FGETC] = {"fgetc", title_fgetc_import},
+    [TITLE_IMPORT_FSEEK] = {"fseek", title_fseek_import},
+    [TITLE_IMPORT_FSEEKI64] = {"_fseeki64", title_fseeki64_import},
+    [TITLE_IMPORT_LSEEKI64] = {"_lseeki64", title_lseeki64_import},
+    [TITLE_IMPORT_FTELL] = {"ftell", title_ftell_import},
+    [TITLE_IMPORT_FTELLI64] = {"_ftelli64", title_ftelli64_import},
+    [TITLE_IMPORT_FGETPOS] = {"fgetpos", title_fgetpos_import},
+    [TITLE_IMPORT_FSETPOS] = {"fsetpos", title_fsetpos_import},
+    [TITLE_IMPORT_FERROR] = {"ferror", title_ferror_import},
+    [TITLE_IMPORT_FEOF] = {"feof", title_feof_import},
+    [TITLE_IMPORT_CLEARERR] = {"clearerr", title_clearerr_import},
+    [TITLE_IMPORT_REWIND] = {"rewind", title_rewind_import},
+    [TITLE_IMPORT_CALLNEWH] = {"_callnewh", title_callnewh_import},
+    [TITLE_IMPORT_SET_NEW_MODE] = {"_set_new_mode", title_set_new_mode_import},
+    [TITLE_IMPORT_QUERY_NEW_MODE] = {"_query_new_mode", title_query_new_mode_import},
+    [TITLE_IMPORT_SET_NEW_HANDLER] = {"_set_new_handler", title_set_new_handler_import},
+    [TITLE_IMPORT_QUERY_NEW_HANDLER] = {"_query_new_handler", title_query_new_handler_import},
+    [TITLE_IMPORT_SET_PRIORITY_BOOST] = {"SetProcessPriorityBoost", title_set_priority_boost_import},
+    [TITLE_IMPORT_GET_PRIORITY_BOOST] = {"GetProcessPriorityBoost", title_get_priority_boost_import},
     [TITLE_IMPORT_FILE_SIZE_EX] = {"GetFileSizeEx", title_file_size_ex_import},
     [TITLE_IMPORT_FILE_SEEK] = {"SetFilePointer", title_file_seek_import},
     [TITLE_IMPORT_FILE_SEEK_EX] = {"SetFilePointerEx", title_file_seek_ex_import},

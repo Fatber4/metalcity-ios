@@ -179,17 +179,23 @@ enum FullTitleDiagnostic {
                 if capture && input == nil {
                     executableMessage = "Executable mapping gated by memory headroom"
                 }
-                while let data = try file.read(upToCount: 1024 * 1024), !data.isEmpty {
-                    total += data.count
-                    guard total <= size else { return "SSD PE identity \(module.path) size changed during read" }
-                    checksum.update(data: data)
-                    input?.append(data)
+                while true {
+                    let count = try autoreleasepool {
+                        let data = try file.read(upToCount: 1024 * 1024) ?? Data()
+                        guard data.count <= size - total else { return -1 }
+                        checksum.update(data: data)
+                        input?.append(data)
+                        return data.count
+                    }
+                    guard count >= 0 else { return "SSD PE identity \(module.path) size changed during read" }
+                    if count == 0 { break }
+                    total += count
                 }
-                if capture { executable = input }
                 let actual = checksum.finalize().map { String(format: "%02x", $0) }.joined()
                 guard total == size, actual == module.inputSHA256 else {
                     return "SSD PE identity \(module.path) mismatch"
                 }
+                if capture { executable = input }
                 matches += 1
                 return "SSD PE identity \(module.path) PASS, \(size) bytes"
             } catch {
@@ -295,11 +301,14 @@ enum FullTitleDiagnostic {
             log.append("Process footprint \(memory.footprintBytes.map { String($0) } ?? "unavailable") bytes")
             if let blocker = budget.blocker { log.append(blocker.rawValue) }
             if let folder {
+                let beforeIdentity = MemorySnapshot.current()
                 let verification = verifyInputs(manifest.modules, folder: folder,
                                                 executablePath: includePair ? startup.entry : nil,
                                                 backingBytes: startup.guestImageBytes)
                 log.append(contentsOf: verification.lines)
                 if includePair && verification.verified {
+                    let afterIdentity = MemorySnapshot.current()
+                    log.append("SSD identity check footprint \(RDNA2CompilerDiagnostic.format(beforeIdentity.footprintBytes)) before, \(RDNA2CompilerDiagnostic.format(afterIdentity.footprintBytes)) after. Verified executable input \(verification.executable?.count ?? 0) bytes, planned guest image backing \(startup.guestImageBytes) bytes")
                     log.append(contentsOf: TitleBoundaryDiagnostic.run(includeGroup: true, executable: verification.executable,
                                                                         folder: folder))
                 } else if includePair {

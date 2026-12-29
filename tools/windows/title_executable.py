@@ -76,6 +76,31 @@ def image_layout(pe):
     return sections, ranges
 
 
+def allocation_hook_audit(pe, exports, work, checked):
+    """Record the allocator-hook targets without making the title's table callable."""
+    export = next((item for item in exports if "__XMemAllocationHooks__" in item["names"]), None)
+    if not export:
+        return {"present": False}
+    rva = export["rva"]
+    if export["forwarded"] or rva % 8 or not pe.contains_section(rva, 16, 0x40000000, 0x20000000):
+        return {"present": True, "blocker": "allocation hook table is outside readable guest data"}
+    try:
+        pointers = pe.at("<QQ", rva)
+        targets = {pointer - pe.base for pointer in pointers if pointer}
+        if not all(pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in targets):
+            raise ValueError("allocation hook target is outside executable guest code")
+        hooks = entry_sources(work, targets)
+    except ValueError as error:
+        return {"present": True, "blocker": str(error)}
+    direct_targets = {int(value, 16) for body in hooks.values() for value in DIRECT.findall(body)}
+    return {
+        "present": True, "tableRVA": rva, "targets": sorted(targets),
+        "checkedTargets": len(targets.intersection(checked)),
+        "targetsWithDynamicDispatch": sum(bool(re.search(r"\brt_dispatch\s*\(", body)) for body in hooks.values()),
+        "directTargetsOutsideSlice": len(direct_targets.difference(checked)),
+    }
+
+
 def build_main(scratch, root, batch, report, inventory, order, modules, runtime_header):
     from title_group_plan import resolve_startup_imports
     from title_inspection import image_header
@@ -162,5 +187,6 @@ def build_main(scratch, root, batch, report, inventory, order, modules, runtime_
                  firstUnresolved=f'{missing[0]["module"]}!{missing[0]["function"]}' if missing else None,
                  imageBytes=pe.image_size, entryRVA=hex(pe.entry), isExecutable=True, selectedFunctions=len(roots),
                  liftedFunctions=row["functions"], externalFileBytes=len(data), stackReserve=pe.stack_reserve,
-                 directTargetsOutsideSlice=len(pending), expectedRelocations=meta["relocations"].get("10", 0))
+                 directTargetsOutsideSlice=len(pending), expectedRelocations=meta["relocations"].get("10", 0),
+                 allocationHooks=allocation_hook_audit(pe, meta["exports"], work, selected))
     return header, [source, table], audit, plan, missing, details

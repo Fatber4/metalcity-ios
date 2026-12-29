@@ -5,7 +5,12 @@
 enum { TITLE_FILE_LIMIT = 8, TITLE_FILE_NAME = 256, TITLE_FILE_BLOCK = 4096,
        TITLE_FILE_MAX_READ = 64 * 1024 };
 
-typedef struct { u64 handle, size, offset; } TitleFile;
+enum { TITLE_FILE_WIN32, TITLE_FILE_STREAM, TITLE_FILE_DESCRIPTOR };
+typedef struct {
+    u64 handle, size, offset;
+    unsigned kind;
+    int eof, error;
+} TitleFile;
 typedef struct {
     const MetalCityTitleFileHost *host;
     MetalCityTitleStorageReport *report;
@@ -57,39 +62,38 @@ static int title_file_name(u64 address, unsigned width, char name[TITLE_FILE_NAM
     return 1;
 }
 
-static void title_open_file(Cpu *cpu, unsigned width, u64 disposition, u64 flags) {
+static u32 title_file_open(const Cpu *cpu, unsigned width, unsigned kind, u64 *handle) {
     char name[TITLE_FILE_NAME];
-    cpu->r[0] = UINT64_MAX;
-    if ((u32)cpu->r[2] != 0x80000000u || (u32)cpu->r[8] & ~7u ||
-        disposition != 3 || flags & ~0x18000080ull) {
-        title_file_error(cpu, 50);
-        return;
-    }
-    if (!title_files || !title_active_teb(cpu) || !title_file_name(cpu->r[1], width, name)) {
-        title_file_error(cpu, 123);
-        return;
-    }
+    if (!title_files) return 50;
+    if (!title_active_teb(cpu) || !title_file_name(cpu->r[1], width, name)) return 123;
+    /* Descriptors are signed 32-bit values. Never recycle tokens within a session. */
+    if (title_files->nextHandle >= INT32_MAX) return 4;
     for (u32 i = 0; i < TITLE_FILE_LIMIT; ++i) {
         TitleFile *file = &title_files->files[i];
         if (file->handle) continue;
         u64 size = 0;
         u32 error = title_files->host->open(title_files->host->context, i, name, &size);
-        if (error) {
-            title_file_error(cpu, error);
-            return;
-        }
+        if (error) return error;
         ++title_files->report->filesOpened;
         if (size > INT64_MAX) {
             title_files->host->close(title_files->host->context, i);
             ++title_files->report->filesClosed;
-            title_file_error(cpu, 87);
-            return;
+            return 87;
         }
-        *file = (TitleFile){++title_files->nextHandle, size, 0};
-        cpu->r[0] = file->handle;
-        return;
+        *file = (TitleFile){.handle = ++title_files->nextHandle, .size = size, .kind = kind};
+        *handle = file->handle;
+        return 0;
     }
-    title_file_error(cpu, 4);
+    return 4;
+}
+
+static void title_open_file(Cpu *cpu, unsigned width, u64 disposition, u64 flags) {
+    cpu->r[0] = UINT64_MAX;
+    u32 error = 50;
+    if ((u32)cpu->r[2] == 0x80000000u && !((u32)cpu->r[8] & ~7u) &&
+        disposition == 3 && !(flags & ~0x18000080ull))
+        error = title_file_open(cpu, width, TITLE_FILE_WIN32, &cpu->r[0]);
+    if (error) title_file_error(cpu, error);
 }
 
 static void title_create_file(Cpu *cpu, unsigned width) {
@@ -120,12 +124,15 @@ static void title_create_file_2_import(Cpu *cpu) {
     title_open_file(cpu, 2, (u32)cpu->r[9], flags);
 }
 
-static TitleFile *title_find_file(u64 handle) {
+static TitleFile *title_find_file_kind(u64 handle, unsigned kind) {
     if (!title_files || !handle) return NULL;
     for (unsigned i = 0; i < TITLE_FILE_LIMIT; ++i)
-        if (title_files->files[i].handle == handle) return &title_files->files[i];
+        if (title_files->files[i].handle == handle && title_files->files[i].kind == kind)
+            return &title_files->files[i];
     return NULL;
 }
+
+static TitleFile *title_find_file(u64 handle) { return title_find_file_kind(handle, TITLE_FILE_WIN32); }
 
 static u32 title_close_file(TitleFile *file) {
     u32 index = (u32)(file - title_files->files);
@@ -151,6 +158,28 @@ static void title_files_finish(void) {
     }
 }
 
+static u32 title_file_read(TitleFile *file, u8 *buffer, u32 length, u32 *actual) {
+    *actual = 0;
+    if (length > TITLE_FILE_MAX_READ) return 50;
+    ++title_files->report->fileReads;
+    u64 remaining = file->offset < file->size ? file->size - file->offset : 0;
+    u32 wanted = length < remaining ? length : (u32)remaining;
+    u8 staging[TITLE_FILE_MAX_READ];
+    u32 index = (u32)(file - title_files->files), copied = 0;
+    while (copied < wanted) {
+        u32 count = wanted - copied, received = 0;
+        if (count > TITLE_FILE_BLOCK) count = TITLE_FILE_BLOCK;
+        u32 error = title_files->host->read(title_files->host->context, index,
+                                           file->offset + copied, staging + copied, count, &received);
+        if (error || received != count) return error ? error : 30;
+        copied += count;
+    }
+    if (copied) memcpy(buffer, staging, copied);
+    file->offset += copied;
+    *actual = copied;
+    return 0;
+}
+
 static void title_read_file_import(Cpu *cpu) {
     TitleFile *file = title_find_file(cpu->r[1]);
     u8 *actual = title_guest_output(cpu->r[9], 4, 4);
@@ -164,28 +193,16 @@ static void title_read_file_import(Cpu *cpu) {
         return;
     }
     st32(actual, 0);
-    if (overlapped || length > TITLE_FILE_MAX_READ) {
+    if (overlapped) {
         title_file_error(cpu, 50);
         return;
     }
-    ++title_files->report->fileReads;
-    u64 remaining = file->offset < file->size ? file->size - file->offset : 0;
-    u32 wanted = length < remaining ? length : (u32)remaining;
-    u8 staging[TITLE_FILE_MAX_READ];
-    u32 index = (u32)(file - title_files->files), copied = 0;
-    while (copied < wanted) {
-        u32 count = wanted - copied, received = 0;
-        if (count > TITLE_FILE_BLOCK) count = TITLE_FILE_BLOCK;
-        u32 error = title_files->host->read(title_files->host->context, index,
-                                           file->offset + copied, staging + copied, count, &received);
-        if (error || received != count) {
-            title_file_error(cpu, error ? error : 30);
-            return;
-        }
-        copied += count;
+    u32 copied;
+    u32 error = title_file_read(file, buffer, length, &copied);
+    if (error) {
+        title_file_error(cpu, error);
+        return;
     }
-    if (copied) memcpy(buffer, staging, copied);
-    file->offset += copied;
     st32(actual, copied);
     cpu->r[0] = 1;
 }

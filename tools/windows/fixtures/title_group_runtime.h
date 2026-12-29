@@ -19,6 +19,35 @@ typedef struct {
 } TitleGroupSession;
 
 #if TITLE_PROCESS_ENABLED
+static int title_group_stream_probe(Cpu *cpu, u8 *name, u8 *data, u8 *mode) {
+    if (title_process_input_size < 64) return 0;
+    memcpy(mode, "rb", 3);
+    cpu->r[1] = (u64)name;
+    cpu->r[2] = (u64)mode;
+    title_fopen_import(cpu);
+    u64 stream = cpu->r[0];
+    if (!stream) return 0;
+
+    cpu->r[1] = stream;
+    cpu->r[2] = (u64)(int64_t)-64;
+    cpu->r[8] = 2;
+    title_fseeki64_import(cpu);
+    int positioned = cpu->r[0] == 0;
+    title_ftelli64_import(cpu);
+    positioned = positioned && cpu->r[0] == title_process_input_size - 64;
+
+    cpu->r[1] = (u64)data;
+    cpu->r[2] = 8;
+    cpu->r[8] = 8;
+    cpu->r[9] = stream;
+    title_fread_import(cpu);
+    int matched = cpu->r[0] == 8 &&
+        !memcmp(data, title_process_input + title_process_input_size - 64, 64);
+    cpu->r[1] = stream;
+    title_fclose_import(cpu);
+    return positioned && matched && cpu->r[0] == 0;
+}
+
 static void title_group_storage_probe(TitleGroupSession *session) {
     MetalCityTitleStorageReport *report = title_files->report;
     u8 *stack = session->stack;
@@ -46,9 +75,11 @@ static void title_group_storage_probe(TitleGroupSession *session) {
             title_read_file_import(&cpu);
             int matched = cpu.r[0] && ld32(count) == 64 && !memcmp(data, title_process_input, 64);
             title_close_file_import(&cpu);
-            report->storageProbePassed = matched && cpu.r[0];
+            report->storageProbePassed = matched && cpu.r[0] &&
+                title_group_stream_probe(&cpu, name, data, count + 4);
         }
     }
+    session->guest->crtErrno = 0;
     report->storageProbeError = report->storageProbePassed ? 0 : (report->fileError ? report->fileError : 30);
     report->filesOpened = 0;
     report->filesClosed = 0;

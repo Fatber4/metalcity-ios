@@ -463,11 +463,28 @@ class PinnedToolchainTests(unittest.TestCase):
                 native_startup(startup)
                 process_test = compiled.title_process_state_test
                 self.assertEqual(compiled.title_startup_storage_test(), 0)
+                self.assertEqual(compiled.title_crt_stream_test(), 0)
+                self.assertEqual(compiled.title_new_handler_test(), 0)
                 self.assertEqual(compiled.title_xmem_heap_test(), 0)
                 process_test.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
                 process_test.restype = ctypes.c_uint32
                 self.assertEqual(process_test(native_pid(ctypes.c_void_p(-1)), startup[0] & 0xFFFFFFFF), 0)
                 ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
+                ucrt._wfopen.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+                ucrt._wfopen.restype = ctypes.c_void_p
+                ucrt._fseeki64.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int]
+                ucrt._ftelli64.argtypes, ucrt._ftelli64.restype = [ctypes.c_void_p], ctypes.c_int64
+                ucrt.fclose.argtypes = [ctypes.c_void_p]
+                native_file = output / "binary-stream-reference"
+                native_file.write_bytes(b"AB")
+                stream = ucrt._wfopen(str(native_file), "rb")
+                self.assertTrue(stream)
+                try:
+                    self.assertEqual(ucrt._fseeki64(stream, (1 << 32) + 32, 0), 0)
+                    self.assertEqual(ucrt._fseeki64(stream, -2, 1), 0)
+                    self.assertEqual(ucrt._ftelli64(stream), (1 << 32) + 30)
+                finally:
+                    self.assertEqual(ucrt.fclose(stream), 0)
                 character_test = compiled.title_character_test
                 character_test.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
                 character_test.restype = ctypes.c_uint32

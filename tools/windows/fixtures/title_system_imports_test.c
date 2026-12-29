@@ -158,6 +158,82 @@ __declspec(dllexport) unsigned title_startup_storage_test(void) {
     return failure;
 }
 
+__declspec(dllexport) unsigned title_crt_stream_test(void) {
+    unsigned live = 0, failure = 0;
+    MetalCityTitleFileHost host = {&live, synthetic_open, synthetic_read, synthetic_close};
+    MetalCityTitleStorageReport report = {0};
+    TitleFileSession session = {.host = &host, .report = &report, .nextHandle = 0x10000};
+    title_files = &session;
+    test_teb = test_crt.teb;
+    Cpu cpu = {.gs_base = (u64)test_teb};
+    u8 *name = exception_storage, *mode = name + 32, *dest = name + 64, *position = name + 80;
+    memcpy(name, "fixture.bin", sizeof "fixture.bin");
+    memcpy(mode, "wb", 3);
+    cpu.r[1] = (u64)name;
+    cpu.r[2] = (u64)mode;
+    title_fopen_import(&cpu);
+    if (cpu.r[0] || live || test_crt.crtErrno != 40) failure = 1;
+    memcpy(mode, "rb", 3);
+    title_fopen_import(&cpu);
+    u64 stream = cpu.r[0];
+    if (!stream || !live || title_find_file(stream)) failure = 2;
+    cpu.r[1] = stream;
+    cpu.r[2] = (u64)(int64_t)-2;
+    cpu.r[8] = 2;
+    title_fseeki64_import(&cpu);
+    if (cpu.r[0]) failure = 3;
+    title_ftelli64_import(&cpu);
+    if (cpu.r[0] != (1ull << 32) + 30) failure = 4;
+    cpu.r[2] = (u64)position;
+    title_fgetpos_import(&cpu);
+    if (cpu.r[0] || ld64(position) != (1ull << 32) + 30) failure = 5;
+    cpu.r[1] = (u64)dest;
+    cpu.r[2] = 2;
+    cpu.r[8] = 2;
+    cpu.r[9] = stream;
+    title_fread_import(&cpu);
+    if (cpu.r[0] != 1 || ld16(dest) != 0x4241) failure = 6;
+    cpu.r[1] = stream;
+    title_feof_import(&cpu);
+    if (!cpu.r[0]) failure = 7;
+    cpu.r[2] = (u64)position;
+    title_fsetpos_import(&cpu);
+    if (cpu.r[0]) failure = 8;
+    title_feof_import(&cpu);
+    if (cpu.r[0]) failure = 9;
+    title_fgetc_import(&cpu); /* Fixture host rejects a one-byte read for error coverage. */
+    if ((u32)cpu.r[0] != UINT32_MAX || test_crt.crtErrno != 4) failure = 10;
+    title_ferror_import(&cpu);
+    if (!cpu.r[0]) failure = 11;
+    title_clearerr_import(&cpu);
+    title_ferror_import(&cpu);
+    if (cpu.r[0]) failure = 12;
+    title_fclose_import(&cpu);
+    if (cpu.r[0] || live) failure = 13;
+    cpu.r[1] = (u64)name;
+    cpu.r[2] = 0x8000;
+    title_open_import(&cpu);
+    u64 fd = cpu.r[0];
+    if ((u32)fd == UINT32_MAX || !live || fd == stream) failure = 14;
+    cpu.r[1] = fd;
+    cpu.r[2] = (u64)(int64_t)-2;
+    cpu.r[8] = 2;
+    title_lseeki64_import(&cpu);
+    if (cpu.r[0] != (1ull << 32) + 30) failure = 15;
+    cpu.r[2] = (u64)dest;
+    cpu.r[8] = 2;
+    title_read_import(&cpu);
+    if (cpu.r[0] != 2 || ld16(dest) != 0x4241) failure = 16;
+    cpu.r[1] = stream;
+    title_fclose_import(&cpu);
+    if ((u32)cpu.r[0] != UINT32_MAX || !live) failure = 17;
+    title_files_finish();
+    if (live || report.filesOpened != 2 || report.filesClosed != 2 || report.fileReads != 3) failure = 18;
+    title_files = NULL;
+    test_teb = NULL;
+    return failure;
+}
+
 __declspec(dllexport) unsigned title_xmem_heap_test(void) {
     Cpu cpu = {0};
     cpu.r[1] = 16;
@@ -213,6 +289,20 @@ __declspec(dllexport) unsigned title_process_state_test(u32 pid, u32 startupByte
     for (unsigned i = 4; i < startupBytes; ++i)
         if (exception_storage[i]) return 9;
     if (exception_storage[startupBytes] != 0x7f) return 10;
+    cpu.r[1] = UINT64_MAX;
+    cpu.r[2] = 1;
+    title_set_priority_boost_import(&cpu);
+    if (!cpu.r[0]) return 12;
+    cpu.r[2] = (u64)exception_storage;
+    title_get_priority_boost_import(&cpu);
+    if (!cpu.r[0] || ld32(exception_storage) != 1) return 13;
+    cpu.r[1] = 7;
+    title_get_priority_boost_import(&cpu);
+    if (cpu.r[0] || ld32(test_crt.teb + TITLE_TEB_ERROR) != 6) return 14;
+    cpu.r[1] = UINT64_MAX;
+    cpu.r[2] = 0;
+    title_set_priority_boost_import(&cpu);
+    if (!cpu.r[0] || process.priorityBoostDisabled) return 15;
     title_process_clear(&test_crt);
     test_teb = NULL;
     title_command_line_a_import(&cpu);
@@ -465,6 +555,63 @@ static u32 title_call_initializer(u64 address) {
         title_cexit_import(test_exit_cpu);
     }
     return item == 2 ? 19 : 0;
+}
+
+static unsigned test_new_calls;
+static u64 test_new_bytes;
+static u64 test_new_release;
+
+static u32 title_call_new_handler(u64 address, u64 bytes) {
+    if (address != (u64)test_image + 32) __builtin_trap();
+    ++test_new_calls;
+    test_new_bytes = bytes;
+    if (test_new_release) {
+        title_heap_free_owned(test_new_release, UINT64_MAX);
+        test_new_release = 0;
+    }
+    return 1;
+}
+
+__declspec(dllexport) unsigned title_new_handler_test(void) {
+    test_image = title_image;
+    test_teb = test_crt.teb;
+    Cpu cpu = {.gs_base = (u64)test_teb};
+    title_new_reset();
+    test_new_calls = 0;
+    title_callnewh_import(&cpu);
+    if (cpu.r[0]) return 1;
+    cpu.r[1] = (u64)test_image + 32;
+    title_set_new_handler_import(&cpu);
+    if (cpu.r[0]) return 2;
+    title_query_new_handler_import(&cpu);
+    if (cpu.r[0] != cpu.r[1]) return 3;
+    cpu.r[1] = 2;
+    title_set_new_mode_import(&cpu);
+    if ((u32)cpu.r[0] != UINT32_MAX || test_crt.crtErrno != 22) return 4;
+    cpu.r[1] = 1;
+    title_set_new_mode_import(&cpu);
+    if (cpu.r[0]) return 5;
+    title_query_new_mode_import(&cpu);
+    if (cpu.r[0] != 1) return 6;
+    cpu.r[1] = 16;
+    title_malloc_import(&cpu);
+    test_new_release = cpu.r[0];
+    if (!test_new_release) return 7;
+    title_malloc_import(&cpu);
+    if (!cpu.r[0] || test_new_calls != 1 || test_new_bytes != 16 || test_new_release) return 8;
+    cpu.r[1] = cpu.r[0];
+    title_free_import(&cpu);
+    cpu.r[1] = UINT64_MAX;
+    title_malloc_import(&cpu);
+    if (cpu.r[0] || test_new_calls != 9 || test_crt.crtErrno != 12 || title_heap_bytes) return 9;
+    title_new_reset();
+    title_query_new_mode_import(&cpu);
+    if (cpu.r[0]) return 10;
+    title_query_new_handler_import(&cpu);
+    test_teb = NULL;
+    test_image = NULL;
+    heap_releases = 0;
+    return cpu.r[0] != 0;
 }
 
 __declspec(dllexport) unsigned title_crt_exit_test(void) {

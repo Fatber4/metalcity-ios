@@ -348,6 +348,16 @@ static u32 title_call_initializer(u64 address) {
     return (u32)rt_call_guest(address, NULL, 0, 0, NULL);
 }
 
+static u32 title_call_new_handler(u64 address, u64 bytes) {
+#ifdef TITLE_CHECKED_RUNTIME
+    if (!title_module_dynamic_available(title_registered_pc_base(address))) {
+        rt_trap("CRT new handler module is not initialized");
+        return 0;
+    }
+#endif
+    return (u32)rt_call_guest(address, &bytes, 1, 0, NULL);
+}
+
 static void title_call_fls_callback(u64 target, u64 value) {
     (void)rt_call_guest(target, &value, 1, 0, NULL);
 }
@@ -530,6 +540,7 @@ static void reset_guest_services(void) {
 #endif
     title_thread_notices_reset();
     title_crt_exit_reset();
+    title_new_reset();
     title_exception_filters_reset();
     title_narrow_arguments_reset();
     title_narrow_environment_reset();

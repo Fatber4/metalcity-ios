@@ -347,6 +347,65 @@ for symbol, kind, handler, contract, signature in (
     if contract:
         STARTUP_FILE_BINDINGS[f"api-ms-win-core-{contract}.dll", symbol] = binding
 
+# File-backed CRT services are installed only when the process has an SSD host.
+for kind, handler, symbol, signature in (
+    ("FOPEN", "fopen", "fopen", "void *(const char *, const char *)"),
+    ("WFOPEN", "wfopen", "_wfopen", "void *(const wchar_t *, const wchar_t *)"),
+    ("FSOPEN", "fsopen", "_fsopen", "void *(const char *, const char *, int)"),
+    ("WFSOPEN", "wfsopen", "_wfsopen", "void *(const wchar_t *, const wchar_t *, int)"),
+    ("CRT_OPEN", "open", "_open", "int (const char *, int, ...)"),
+    ("CRT_WOPEN", "wopen", "_wopen", "int (const wchar_t *, int, ...)"),
+    ("FCLOSE", "fclose", "fclose", "int (void *)"),
+    ("CRT_CLOSE", "close", "_close", "int (int)"),
+    ("FREAD", "fread", "fread", "size_t (void *, size_t, size_t, void *)"),
+    ("CRT_READ", "read", "_read", "int (int, void *, unsigned)"),
+    ("FGETC", "fgetc", "fgetc", "int (void *)"),
+    ("FSEEK", "fseek", "fseek", "int (void *, long, int)"),
+    ("FSEEKI64", "fseeki64", "_fseeki64", "int (void *, int64_t, int)"),
+    ("LSEEKI64", "lseeki64", "_lseeki64", "int64_t (int, int64_t, int)"),
+    ("FTELL", "ftell", "ftell", "long (void *)"),
+    ("FTELLI64", "ftelli64", "_ftelli64", "int64_t (void *)"),
+    ("FGETPOS", "fgetpos", "fgetpos", "int (void *, int64_t *)"),
+    ("FSETPOS", "fsetpos", "fsetpos", "int (void *, const int64_t *)"),
+    ("FERROR", "ferror", "ferror", "int (void *)"),
+    ("FEOF", "feof", "feof", "int (void *)"),
+    ("CLEARERR", "clearerr", "clearerr", "void (void *)"),
+    ("REWIND", "rewind", "rewind", "void (void *)"),
+):
+    STARTUP_FILE_BINDINGS["api-ms-win-crt-stdio-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API,
+        "read-only binary SSD streams and descriptors under the shared handle and transfer limits",
+        f"{POSIX}/ucrt/stdio.rs::{symbol}",
+    )
+for kind, handler, symbol, signature in (
+    ("CALLNEWH", "callnewh", "_callnewh", "int (size_t)"),
+    ("SET_NEW_MODE", "set_new_mode", "_set_new_mode", "int (int)"),
+    ("QUERY_NEW_MODE", "query_new_mode", "_query_new_mode", "int (void)"),
+    ("SET_NEW_HANDLER", "set_new_handler", "_set_new_handler", "void *(void *)"),
+    ("QUERY_NEW_HANDLER", "query_new_handler", "_query_new_handler", "void *(void)"),
+):
+    BINDINGS["api-ms-win-crt-heap-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API,
+        "session-owned handler and allocation mode, checked guest callbacks with bounded retries",
+        (f"{POSIX}/ucrt/heap.rs::{symbol}" if kind != "QUERY_NEW_HANDLER"
+         else f"{POSIX}/ucrt/heap.rs::_set_new_handler"),
+    )
+    if kind in {"SET_NEW_HANDLER", "QUERY_NEW_HANDLER"}:
+        BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", symbol] = BINDINGS[
+            "api-ms-win-crt-heap-l1-1-0.dll", symbol
+        ]
+    CRT_KINDS.add(kind)
+for kind, handler, symbol, signature in (
+    ("SET_PRIORITY_BOOST", "set_priority_boost", "SetProcessPriorityBoost", "BOOL (HANDLE, BOOL)"),
+    ("GET_PRIORITY_BOOST", "get_priority_boost", "GetProcessPriorityBoost", "BOOL (HANDLE, BOOL *)"),
+):
+    binding = (kind, f"title_{handler}_import", signature,
+               MS_API + f"processthreadsapi/nf-processthreadsapi-{symbol.lower()}",
+               "guest process pseudo-handle and guest priority policy state",
+               f"{POSIX}/system.rs::SetProcessPriorityBoost")
+    STARTUP_FILE_BINDINGS["api-ms-win-core-processthreads-l1-1-2.dll", symbol] = binding
+    STARTUP_FILE_BINDINGS["kernel32.dll", symbol] = binding
+
 for symbol, kind, handler, signature in (
     ("XMemAllocDefault", "XMEM_ALLOC_DEFAULT", "alloc_default", "void *(size_t, uint64_t)"),
     ("XMemFreeDefault", "XMEM_FREE_DEFAULT", "free_default", "void (void *, uint64_t)"),
@@ -945,6 +1004,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
             }, indent=2) + "\n", encoding="utf-8")
             if include_executable:
                 manifest["startupProcessVersion"] = 2
+                manifest["startupBinaryStreamProbe"] = True
         instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
         manifest["liftedMemoryInstrumentation"] = instrument_units(instrumented)
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
@@ -975,7 +1035,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "title_seh.h", "title_seh_probe.h", "title_seh_guest.s", "title_boundary_stack.h",
                 "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                 "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
-                "title_process_image.h", "title_process_state.h", "title_file_imports.h",
+                "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -1056,7 +1116,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                      "title_checked_runtime_probe.h", "title_seh.h", "title_seh_probe.h", "title_boundary_stack.h",
                      "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                      "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
-                     "title_process_image.h", "title_process_state.h", "title_file_imports.h"):
+                     "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"

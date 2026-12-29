@@ -7,6 +7,7 @@ typedef struct {
     char command[TITLE_PROCESS_NAME_CAP + 2];
     u16 commandWide[TITLE_PROCESS_NAME_CAP + 2];
     unsigned imageLength;
+    int priorityBoostDisabled;
     u64 imageBase;
 } TitleProcessState;
 
