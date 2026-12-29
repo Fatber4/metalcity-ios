@@ -172,7 +172,7 @@ __declspec(dllexport) unsigned title_crt_stream_test(void) {
     cpu.r[1] = (u64)name;
     cpu.r[2] = (u64)mode;
     title_fopen_import(&cpu);
-    if (cpu.r[0] || live || test_crt.crtErrno != 40) failure = 1;
+    if (cpu.r[0] || live || test_crt.crtErrno != 13) failure = 1;
     memcpy(mode, "rb", 3);
     title_fopen_import(&cpu);
     u64 stream = cpu.r[0];
@@ -257,6 +257,142 @@ __declspec(dllexport) unsigned title_xmem_heap_test(void) {
     }
     heap_releases = 0;
     return 0;
+}
+
+typedef struct {
+    u8 bytes[8192];
+    u32 size, writes, syncs, opened, writable, failSync;
+} TestScratch;
+
+static u32 scratch_open(void *context, u32 index, const char *path, u32 write, u64 *size) {
+    TestScratch *scratch = context;
+    if (scratch->opened || index || strcmp(path, "fixture.bin")) return 5;
+    if (!write && !scratch->size) return 2;
+    scratch->opened = 1;
+    scratch->writable = write;
+    if (write) {
+        scratch->size = 0;
+        memset(scratch->bytes, 0, sizeof scratch->bytes);
+    }
+    *size = scratch->size;
+    return 0;
+}
+
+static u32 scratch_write(void *context, u32 index, u64 at, const u8 *bytes, u32 count) {
+    TestScratch *scratch = context;
+    if (index || !scratch->opened || !scratch->writable || at > sizeof scratch->bytes ||
+        count > sizeof scratch->bytes - at) return 29;
+    memcpy(scratch->bytes + at, bytes, count);
+    if (at + count > scratch->size) scratch->size = (u32)(at + count);
+    ++scratch->writes;
+    return 0;
+}
+
+static u32 scratch_read(void *context, u32 index, u64 at, u8 *bytes, u32 count, u32 *actual) {
+    TestScratch *scratch = context;
+    if (index || !scratch->opened || scratch->writable || at > scratch->size ||
+        count > scratch->size - at) return 30;
+    memcpy(bytes, scratch->bytes + at, count);
+    *actual = count;
+    return 0;
+}
+
+static u32 scratch_sync(void *context, u32 index) {
+    TestScratch *scratch = context;
+    if (index || !scratch->opened || !scratch->writable || scratch->failSync) return 29;
+    ++scratch->syncs;
+    return 0;
+}
+
+static u32 scratch_close(void *context, u32 index) {
+    TestScratch *scratch = context;
+    if (index || !scratch->opened) return 6;
+    scratch->opened = 0;
+    return 0;
+}
+
+__declspec(dllexport) unsigned title_crt_writable_test(void) {
+    unsigned live = 0, failure = 0;
+    TestScratch scratch = {0};
+    MetalCityTitleFileHost host = {&live, synthetic_open, synthetic_read, synthetic_close};
+    MetalCityTitleScratchHost writable = {&scratch, scratch_open, scratch_read, scratch_write, scratch_sync, scratch_close};
+    MetalCityTitleStorageReport report = {0};
+    TitleFileSession session = {.host = &host, .scratch = &writable, .report = &report, .nextHandle = 0x10000};
+    title_files = &session;
+    test_teb = test_crt.teb;
+    Cpu cpu = {.gs_base = (u64)test_teb};
+    u8 *name = exception_storage, *mode = name + 48, *data = name + 64;
+    memcpy(mode, "wb", 3);
+    cpu.r[1] = (u64)name;
+    cpu.r[2] = (u64)mode;
+    memcpy(name, "G:\\fixture.bin", sizeof "G:\\fixture.bin");
+    title_fopen_import(&cpu);
+    if (cpu.r[0] || live || test_crt.crtErrno != 13) failure = 1;
+    memcpy(name, "T:\\..\\fixture.bin", sizeof "T:\\..\\fixture.bin");
+    title_fopen_import(&cpu);
+    if (cpu.r[0] || scratch.opened || test_crt.crtErrno != 22) failure = 2;
+    memcpy(name, "T:\\fixture.bin", sizeof "T:\\fixture.bin");
+    title_fopen_import(&cpu);
+    u64 stream = cpu.r[0];
+    if (!stream || !scratch.opened) { failure = 3; goto cleanup; }
+    cpu.r[1] = stream;
+    cpu.r[2] = 1ull << 32;
+    cpu.r[8] = 0;
+    title_fseeki64_import(&cpu);
+    if (cpu.r[0]) failure = 4;
+    title_ftelli64_import(&cpu);
+    if (cpu.r[0] != 1ull << 32) failure = 5;
+    cpu.r[1] = 'A';
+    cpu.r[2] = stream;
+    title_fputc_import(&cpu);
+    if ((u32)cpu.r[0] != UINT32_MAX || test_crt.crtErrno != 28 || scratch.writes) failure = 6;
+    cpu.r[1] = stream;
+    title_clearerr_import(&cpu);
+    cpu.r[2] = 4097;
+    title_fseeki64_import(&cpu);
+    if (cpu.r[0]) failure = 7;
+    memcpy(data, "DATA", 4);
+    cpu.r[1] = (u64)data;
+    cpu.r[2] = 2;
+    cpu.r[8] = 2;
+    cpu.r[9] = stream;
+    title_fwrite_import(&cpu);
+    if (cpu.r[0] != 2 || scratch.writes) failure = 8;
+    cpu.r[1] = stream;
+    scratch.failSync = 1;
+    title_fflush_import(&cpu);
+    if ((u32)cpu.r[0] != UINT32_MAX || scratch.writes != 1 || scratch.syncs) failure = 9;
+    title_ferror_import(&cpu);
+    if (!cpu.r[0]) failure = 10;
+    scratch.failSync = 0;
+    title_fflush_import(&cpu);
+    if (cpu.r[0] || scratch.writes != 1 || scratch.syncs != 1) failure = 11;
+    title_fclose_import(&cpu);
+    if (cpu.r[0] || scratch.opened) failure = 12;
+    memcpy(mode, "rb", 3);
+    cpu.r[1] = (u64)name;
+    cpu.r[2] = (u64)mode;
+    title_fopen_import(&cpu);
+    stream = cpu.r[0];
+    if (!stream || !scratch.opened) { failure = 13; goto cleanup; }
+    cpu.r[1] = stream;
+    cpu.r[2] = (u64)(int64_t)-4;
+    cpu.r[8] = 2;
+    title_fseeki64_import(&cpu);
+    if (cpu.r[0]) failure = 14;
+    memset(data, 0, 4);
+    cpu.r[1] = (u64)data;
+    cpu.r[2] = 1;
+    cpu.r[8] = 4;
+    cpu.r[9] = stream;
+    title_fread_import(&cpu);
+    if (cpu.r[0] != 4 || memcmp(data, "DATA", 4)) failure = 15;
+cleanup:
+    title_files_finish();
+    if (scratch.opened || live || report.filesOpened != report.filesClosed) failure = 16;
+    title_files = NULL;
+    test_teb = NULL;
+    return failure;
 }
 
 __declspec(dllexport) unsigned title_process_state_test(u32 pid, u32 startupBytes) {
@@ -558,6 +694,91 @@ static u32 title_call_initializer(u64 address) {
 }
 
 static unsigned test_new_calls;
+static unsigned test_invalid_calls;
+static u64 test_invalid_target;
+static u32 test_fast_fail;
+
+static void title_call_invalid_parameter(u64 address, const u64 *arguments) {
+    if (arguments[0] || arguments[1] || arguments[2] || arguments[3] || arguments[4]) __builtin_trap();
+    ++test_invalid_calls;
+    test_invalid_target = address;
+}
+
+static void title_crt_fast_fail(Cpu *cpu, u32 status) {
+    (void)cpu;
+    test_fast_fail = status;
+}
+
+__declspec(dllexport) unsigned title_invalid_parameter_test(void) {
+    test_image = title_image;
+    test_teb = test_crt.teb;
+    Cpu cpu = {.gs_base = (u64)test_teb};
+    title_invalid_parameter_handler = 0;
+    test_invalid_calls = test_fast_fail = 0;
+    title_invalid_parameter_noinfo_import(&cpu);
+    if (test_fast_fail != 0xc0000409u || test_invalid_calls || test_crt.crtErrno != 22) return 1;
+    cpu.r[1] = (u64)test_image + 32;
+    title_set_invalid_parameter_handler_import(&cpu);
+    if (cpu.r[0]) return 2;
+    cpu.r[1] = (u64)test_image + 40;
+    title_set_thread_local_invalid_parameter_handler_import(&cpu);
+    if (cpu.r[0]) return 3;
+    test_fast_fail = 0;
+    title_invalid_parameter_noinfo_import(&cpu);
+    if (test_fast_fail || test_invalid_calls != 1 || test_invalid_target != (u64)test_image + 40) return 4;
+    cpu.r[1] = 0;
+    title_set_thread_local_invalid_parameter_handler_import(&cpu);
+    if (cpu.r[0] != (u64)test_image + 40) return 5;
+    title_invalid_parameter_noinfo_noreturn_import(&cpu);
+    if (test_fast_fail != 0xc0000409u || test_invalid_calls != 2 || test_invalid_target != (u64)test_image + 32) return 6;
+    title_invoke_watson_import(&cpu);
+    if (test_invalid_calls != 2 || test_fast_fail != 0xc0000409u) return 7;
+    title_current_thread_import(&cpu);
+    cpu.r[1] = cpu.r[0];
+    cpu.r[2] = 2;
+    title_set_thread_priority_import(&cpu);
+    if (!cpu.r[0]) return 8;
+    title_get_thread_priority_import(&cpu);
+    if (cpu.r[0] != 2) return 9;
+    cpu.r[1] = 4;
+    title_get_thread_priority_import(&cpu);
+    if (cpu.r[0] != INT32_MAX || ld32(test_teb + TITLE_TEB_ERROR) != 6) return 10;
+    test_crt.threadPriority = 0;
+    title_invalid_parameter_handler = 0;
+    test_teb = NULL;
+    test_image = NULL;
+    return 0;
+}
+
+__declspec(dllexport) unsigned title_onexit_registration_test(void) {
+    test_image = title_image;
+    test_teb = test_crt.teb;
+    Cpu cpu = {.gs_base = (u64)test_teb};
+    u8 *table = exception_storage;
+    u64 callbacks = title_heap_allocate(16, 1);
+    if (!callbacks) return 1;
+    st64(table, callbacks);
+    st64(table + 8, callbacks);
+    st64(table + 16, callbacks + 16);
+    cpu.r[1] = (u64)table;
+    cpu.r[2] = (u64)test_image + 32;
+    title_register_onexit_import(&cpu);
+    if (cpu.r[0] || ld64(table + 8) != callbacks + 8) return 2;
+    cpu.r[2] = (u64)test_image + 40;
+    title_register_onexit_import(&cpu);
+    if (cpu.r[0] || ld64(table + 8) != callbacks + 16) return 3;
+    title_register_onexit_import(&cpu);
+    if ((u32)cpu.r[0] != UINT32_MAX) return 4;
+    test_initializer_calls = test_initializer_trace = 0;
+    title_execute_onexit_import(&cpu);
+    if (cpu.r[0] || test_initializer_calls != 2 || test_initializer_trace != 21 ||
+        ld64(table) || ld64(table + 8) || ld64(table + 16) || title_heap_bytes) return 5;
+    test_teb = NULL;
+    test_image = NULL;
+    heap_releases = 0;
+    return 0;
+}
+
 static u64 test_new_bytes;
 static u64 test_new_release;
 

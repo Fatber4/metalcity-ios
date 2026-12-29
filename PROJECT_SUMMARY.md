@@ -81,6 +81,10 @@ On iPhone 17, the 0.4.27 shared process registered all eight reachable images, v
 
 The 0.4.28 Windows runtime passed 659/1,186 live bindings, including 294/587 for the executable. It adds binary read streams and file descriptors over the selected SSD, checked CRT allocation failure callbacks, and a guest priority boost setting. The combined diagnostic probes both Win32 and CRT access and logs the executable copy and planned guest image backing separately. Bink still requires the title's checked XMem allocator hooks. [Shared CRT and process services](docs/FULL_TITLE_AOT.md#shared-crt-and-process-services-0428)
 
+The reported 0.4.28 iPhone 17 run matched the 659/1,186 Windows binding count, passed the combined Win32 and CRT SSD probe, and repeated the same three DLL lifecycles with zero live guest allocations or slots. Peak sampled footprint was 498.5 MB with 5.51 GB minimum sampled headroom. The real TLS callbacks and executable entry remained gated. [Device measurements](docs/FULL_TITLE_AOT.md#shared-crt-and-process-services-0428)
+
+The 0.4.29 shared runtime adds buffered binary writes in private scratch storage, checked CRT invalid-parameter and shutdown callbacks, and controls for the active guest thread. Windows matched 688/1,186 bindings and passed both storage probes. The executable's checked slice now includes both XMem hook wrappers and their immediate direct callees. The allocator hooks, new thread creation, four remaining reachable DLL startup paths and the main executable entry remain gated. [0.4.29 runtime results](docs/FULL_TITLE_AOT.md#private-crt-scratch-and-checked-allocator-preparation-0429)
+
 Windows runs eight synthetic lifted execution cases that exercise cooperative loop budgets, invalid dispatch and guest-only termination. The corresponding ARM64 framework awaits signed device execution. [Controlled initialization diagnostic](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
 ## Launcher and diagnostics

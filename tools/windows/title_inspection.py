@@ -31,6 +31,7 @@ ATTACH_EXPORT = b"_metalcity_attempt_title_attach_v1"
 GROUP_EXPORT = b"_metalcity_attempt_title_group_v1"
 PROCESS_EXPORT = b"_metalcity_attempt_title_process_v1"
 STORAGE_EXPORT = b"_metalcity_attempt_title_process_v2"
+WRITABLE_EXPORT = b"_metalcity_attempt_title_process_v3"
 GROUP_MAX_LIBRARY = 128 * 1024 * 1024
 RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
 INITIALIZATION_REPORT_MARKER = b"MetalCity DLL initialization readiness v1"
@@ -378,6 +379,18 @@ for kind, handler, symbol, signature in (
         f"{POSIX}/ucrt/stdio.rs::{symbol}",
     )
 for kind, handler, symbol, signature in (
+    ("FWRITE", "fwrite", "fwrite", "size_t (const void *, size_t, size_t, void *)"),
+    ("CRT_WRITE", "write", "_write", "int (int, const void *, unsigned)"),
+    ("FPUTC", "fputc", "fputc", "int (int, void *)"),
+    ("FPUTS", "fputs", "fputs", "int (const char *, void *)"),
+    ("FFLUSH", "fflush", "fflush", "int (void *)"),
+):
+    STARTUP_FILE_BINDINGS["api-ms-win-crt-stdio-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API,
+        "bounded buffered binary writes in session scratch storage",
+        f"{POSIX}/ucrt/stdio.rs::{symbol}",
+    )
+for kind, handler, symbol, signature in (
     ("CALLNEWH", "callnewh", "_callnewh", "int (size_t)"),
     ("SET_NEW_MODE", "set_new_mode", "_set_new_mode", "int (int)"),
     ("QUERY_NEW_MODE", "query_new_mode", "_query_new_mode", "int (void)"),
@@ -478,6 +491,37 @@ CHECKED_BINDINGS = {
         ) for name in ("abort", "terminate")
     },
 }
+
+for kind, handler, symbol, signature in (
+    ("REGISTER_ONEXIT", "register_onexit", "_register_onexit_function", "int (void *, void (*)(void))"),
+    ("INVALID_PARAMETER", "invalid_parameter", "_invalid_parameter", "void (void *, void *, void *, unsigned, uintptr_t)"),
+    ("INVALID_PARAMETER_NOINFO", "invalid_parameter_noinfo", "_invalid_parameter_noinfo", "void (void)"),
+    ("INVALID_PARAMETER_NORETURN", "invalid_parameter_noinfo_noreturn", "_invalid_parameter_noinfo_noreturn", "void (void)"),
+    ("INVOKE_WATSON", "invoke_watson", "_invoke_watson", "void (void *, void *, void *, unsigned, uintptr_t)"),
+    ("SET_INVALID_PARAMETER_HANDLER", "set_invalid_parameter_handler", "_set_invalid_parameter_handler", "void *(void *)"),
+    ("GET_INVALID_PARAMETER_HANDLER", "get_invalid_parameter_handler", "_get_invalid_parameter_handler", "void *(void)"),
+    ("SET_THREAD_INVALID_PARAMETER_HANDLER", "set_thread_local_invalid_parameter_handler", "_set_thread_local_invalid_parameter_handler", "void *(void *)"),
+    ("GET_THREAD_INVALID_PARAMETER_HANDLER", "get_thread_local_invalid_parameter_handler", "_get_thread_local_invalid_parameter_handler", "void *(void)"),
+    ("GET_ERRNO", "get_errno", "_get_errno", "int (int *)"),
+    ("SET_ERRNO", "set_errno", "_set_errno", "int (int)"),
+):
+    CHECKED_BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API,
+        "guest-owned CRT state and supervised callback or process termination",
+        f"{POSIX}/ucrt/runtime.rs::{symbol}",
+    )
+    CRT_KINDS.add(kind)
+for kind, handler, symbol, signature, contract in (
+    ("CURRENT_THREAD", "current_thread", "GetCurrentThread", "HANDLE (void)", "l1-1-0"),
+    ("GET_THREAD_PRIORITY", "get_thread_priority", "GetThreadPriority", "int (HANDLE)", "l1-1-0"),
+    ("SET_THREAD_PRIORITY", "set_thread_priority", "SetThreadPriority", "BOOL (HANDLE, int)", "l1-1-0"),
+    ("GET_THREAD_STACK_LIMITS", "get_thread_stack_limits", "GetCurrentThreadStackLimits", "void (uintptr_t *, uintptr_t *)", "l1-1-1"),
+):
+    adapter = (kind, f"title_{handler}_import", signature,
+               MS_API + f"processthreadsapi/nf-processthreadsapi-{symbol.lower()}",
+               "active guest thread and isolated priority state", f"{POSIX}/system.rs::{symbol}")
+    CHECKED_BINDINGS[f"api-ms-win-core-processthreads-{contract}.dll", symbol] = adapter
+    CHECKED_BINDINGS["kernel32.dll", symbol] = adapter
 
 
 def import_support(row):
@@ -1003,7 +1047,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "uniqueUnresolvedImports": len(unique_unresolved), "slotsByModule": slots_by_module,
             }, indent=2) + "\n", encoding="utf-8")
             if include_executable:
-                manifest["startupProcessVersion"] = 2
+                manifest["startupProcessVersion"] = 3
                 manifest["startupBinaryStreamProbe"] = True
         instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
         manifest["liftedMemoryInstrumentation"] = instrument_units(instrumented)
@@ -1036,6 +1080,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                 "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
                 "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
+                "title_crt_parameters.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -1116,7 +1161,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                      "title_checked_runtime_probe.h", "title_seh.h", "title_seh_probe.h", "title_boundary_stack.h",
                      "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                      "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
-                     "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h"):
+                     "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
+                     "title_crt_parameters.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"
@@ -1180,7 +1226,9 @@ def inspection_exports(manifest):
         exports += (PAIR_DETAILS_EXPORT,)
     if manifest.get("controlledAttachVersion") == 1:
         exports += (ATTACH_EXPORT,)
-    if manifest.get("startupProcessVersion") == 2:
+    if manifest.get("startupProcessVersion") == 3:
+        exports += (WRITABLE_EXPORT,)
+    elif manifest.get("startupProcessVersion") == 2:
         exports += (STORAGE_EXPORT,)
     elif manifest.get("startupProcessVersion") == 1:
         exports += (PROCESS_EXPORT,)
@@ -1204,13 +1252,14 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
         raise ValueError("Prepare a paired framework with the detailed dependency interface")
     if (require_initialization_report or require_memory_report) and not manifest.get("initializationPlan"):
         raise ValueError("Prepare a paired framework with initialization metadata")
-    maximum = GROUP_MAX_LIBRARY if any(symbol in exports for symbol in (GROUP_EXPORT, PROCESS_EXPORT, STORAGE_EXPORT)) else ios.MAX_LIBRARY
+    maximum = GROUP_MAX_LIBRARY if any(symbol in exports for symbol in (GROUP_EXPORT, PROCESS_EXPORT, STORAGE_EXPORT, WRITABLE_EXPORT)) else ios.MAX_LIBRARY
     ios.inspect_macho(ios.read_library(library, maximum), expected_install_name=INSTALL_NAME,
                       required_exports=exports, forbid_initializers=True)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
                        maximum_library=maximum,
-                       required_app_marker=(STORAGE_EXPORT[1:] if STORAGE_EXPORT in exports else
+                       required_app_marker=(WRITABLE_EXPORT[1:] if WRITABLE_EXPORT in exports else
+                                            STORAGE_EXPORT[1:] if STORAGE_EXPORT in exports else
                                             PROCESS_EXPORT[1:] if PROCESS_EXPORT in exports else
                                             GROUP_EXPORT[1:] if GROUP_EXPORT in exports else
                                             ATTACH_EXPORT[1:] if ATTACH_EXPORT in exports else

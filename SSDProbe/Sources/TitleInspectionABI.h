@@ -1,4 +1,7 @@
 #pragma once
+#ifndef METALCITY_TITLE_INSPECTION_ABI_H
+#define METALCITY_TITLE_INSPECTION_ABI_H
+
 #include <stdint.h>
 
 typedef struct {
@@ -51,7 +54,23 @@ typedef struct {
 } MetalCityTitleFileHost;
 
 typedef struct {
+    void *context;
+    uint32_t (*open)(void *, uint32_t, const char *, uint32_t, uint64_t *);
+    uint32_t (*read)(void *, uint32_t, uint64_t, uint8_t *, uint32_t, uint32_t *);
+    uint32_t (*write)(void *, uint32_t, uint64_t, const uint8_t *, uint32_t);
+    uint32_t (*sync)(void *, uint32_t);
+    uint32_t (*close)(void *, uint32_t);
+} MetalCityTitleScratchHost;
+
+typedef struct {
     MetalCityTitleProcessReport process;
     uint32_t filesOpened, filesClosed, fileReads, fileError;
     uint32_t storageProbePassed, storageProbeError;
 } MetalCityTitleStorageReport;
+
+typedef struct {
+    MetalCityTitleStorageReport storage;
+    uint32_t scratchProbePassed, scratchProbeError;
+} MetalCityTitleWritableReport;
+
+#endif

@@ -87,6 +87,68 @@ static void title_group_storage_probe(TitleGroupSession *session) {
     report->fileError = 0;
     rt_thread_init(session->guest->teb, NULL, NULL);
 }
+
+static void title_group_scratch_probe(TitleGroupSession *session, MetalCityTitleWritableReport *report) {
+    u8 *stack = session->stack, *name = stack + 64, *mode = stack + 128, *data = stack + 160;
+    rt_thread_init(session->guest->teb, stack, stack + session->stackBytes);
+    st64(session->guest->teb + 8, (u64)tl_hi);
+    st64(session->guest->teb + 16, (u64)tl_lo);
+    Cpu cpu = {.gs_base = (u64)session->guest->teb};
+    memcpy(name, "T:\\metalcity-check.bin", sizeof "T:\\metalcity-check.bin");
+    memcpy(mode, "wb", 3);
+    cpu.r[1] = (u64)name;
+    cpu.r[2] = (u64)mode;
+    title_fopen_import(&cpu);
+    u64 stream = cpu.r[0];
+    if (stream) {
+        cpu.r[1] = stream;
+        cpu.r[2] = 4097;
+        title_fseeki64_import(&cpu);
+        int positioned = cpu.r[0] == 0;
+        memcpy(data, "MCIO", 4);
+        cpu.r[1] = (u64)data;
+        cpu.r[2] = 2;
+        cpu.r[8] = 2;
+        cpu.r[9] = stream;
+        title_fwrite_import(&cpu);
+        int wrote = cpu.r[0] == 2;
+        cpu.r[1] = stream;
+        title_fflush_import(&cpu);
+        int flushed = cpu.r[0] == 0;
+        title_fclose_import(&cpu);
+        if (positioned && wrote && flushed && !cpu.r[0]) {
+            memcpy(mode, "rb", 3);
+            cpu.r[1] = (u64)name;
+            cpu.r[2] = (u64)mode;
+            title_fopen_import(&cpu);
+            stream = cpu.r[0];
+            if (stream) {
+                cpu.r[1] = stream;
+                cpu.r[2] = (u64)(int64_t)-4;
+                cpu.r[8] = 2;
+                title_fseeki64_import(&cpu);
+                positioned = !cpu.r[0];
+                memset(data, 0, 4);
+                cpu.r[1] = (u64)data;
+                cpu.r[2] = 1;
+                cpu.r[8] = 4;
+                cpu.r[9] = stream;
+                title_fread_import(&cpu);
+                int matched = cpu.r[0] == 4 && !memcmp(data, "MCIO", 4);
+                cpu.r[1] = stream;
+                title_fclose_import(&cpu);
+                report->scratchProbePassed = positioned && matched && !cpu.r[0];
+            }
+        }
+    }
+    report->scratchProbeError = report->scratchProbePassed ? 0 :
+        session->guest->crtErrno ? session->guest->crtErrno : 5;
+    session->guest->crtErrno = 0;
+    title_files->scratchWritten = 0;
+    report->storage.filesOpened = report->storage.filesClosed = 0;
+    report->storage.fileReads = report->storage.fileError = 0;
+    rt_thread_init(session->guest->teb, NULL, NULL);
+}
 #endif
 
 static int title_group_invoke(TitleGroupSession *session, const TitleImage *image, u32 rva,
@@ -180,7 +242,11 @@ static int title_group_tls(TitleTlsThread *thread, TitleThreadContext *guest,
 
 static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *report,
                                MetalCityTitleGroupModule *rows, u32 capacity,
-                               MetalCityTitleProcessReport *processReport) {
+                               MetalCityTitleProcessReport *processReport
+#if TITLE_PROCESS_ENABLED
+                               , MetalCityTitleWritableReport *writable
+#endif
+                               ) {
     const unsigned count = sizeof startup_images / sizeof *startup_images;
     if (count >= TITLE_MODULE_LIMIT || capacity != count || !rows || !report || !identity ||
         __atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) return 1;
@@ -273,6 +339,11 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
             status = 7;
             goto cleanup;
         }
+        title_group_scratch_probe(&session, writable);
+        if (!writable->scratchProbePassed) {
+            status = 8;
+            goto cleanup;
+        }
 #endif
         enum TitleAttachState states[TITLE_MODULE_LIMIT] = {0};
         int transitioning = 0;
@@ -331,18 +402,21 @@ done:
 }
 
 #if TITLE_PROCESS_ENABLED
-int32_t metalcity_attempt_title_process_v2(const char *identity, MetalCityTitleStorageReport *report,
+int32_t metalcity_attempt_title_process_v3(const char *identity, MetalCityTitleWritableReport *report,
                                           MetalCityTitleGroupModule *rows, u32 capacity,
                                           const uint8_t *input, size_t length,
-                                          const MetalCityTitleFileHost *host) {
+                                          const MetalCityTitleFileHost *host,
+                                          const MetalCityTitleScratchHost *scratch) {
     if (!report || !input || length != TITLE_MAIN_FILE_BYTES || title_process_input || title_files ||
-        !host || !host->open || !host->read || !host->close) return 1;
+        !host || !host->open || !host->read || !host->close ||
+        !scratch || !scratch->open || !scratch->read || !scratch->write || !scratch->sync || !scratch->close) return 1;
     memset(report, 0, sizeof *report);
-    TitleFileSession files = {.host = host, .report = report, .nextHandle = 0x4d430000};
+    TitleFileSession files = {.host = host, .scratch = scratch, .report = &report->storage, .nextHandle = 0x4d430000};
     title_files = &files;
     title_process_input = input;
     title_process_input_size = length;
-    int32_t result = title_run_group(identity, &report->process.group, rows, capacity, &report->process);
+    int32_t result = title_run_group(identity, &report->storage.process.group, rows, capacity,
+                                     &report->storage.process, report);
     title_files = NULL;
     title_process_input = NULL;
     title_process_input_size = 0;

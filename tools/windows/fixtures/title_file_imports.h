@@ -6,16 +6,21 @@ enum { TITLE_FILE_LIMIT = 8, TITLE_FILE_NAME = 256, TITLE_FILE_BLOCK = 4096,
        TITLE_FILE_MAX_READ = 64 * 1024 };
 
 enum { TITLE_FILE_WIN32, TITLE_FILE_STREAM, TITLE_FILE_DESCRIPTOR };
+enum { TITLE_SCRATCH_FILE_MAX = 16 * 1024 * 1024, TITLE_SCRATCH_WRITE_BUDGET = 8 * 1024 * 1024 };
 typedef struct {
     u64 handle, size, offset;
     unsigned kind;
-    int eof, error;
+    int eof, error, scratch, writable;
+    u32 pending;
+    u8 buffer[TITLE_FILE_BLOCK];
 } TitleFile;
 typedef struct {
     const MetalCityTitleFileHost *host;
+    const MetalCityTitleScratchHost *scratch;
     MetalCityTitleStorageReport *report;
     TitleFile files[TITLE_FILE_LIMIT];
     u64 nextHandle;
+    u32 scratchWritten;
 } TitleFileSession;
 static _Thread_local TitleFileSession *title_files;
 
@@ -36,7 +41,8 @@ static int title_file_stack(const Cpu *cpu, unsigned index, u64 *value) {
     return 1;
 }
 
-static int title_file_name(u64 address, unsigned width, char name[TITLE_FILE_NAME]) {
+static int title_file_name(u64 address, unsigned width, char name[TITLE_FILE_NAME],
+                           int *scratch) {
     char input[TITLE_FILE_NAME + 3];
     unsigned length = 0;
     for (; length < sizeof input; ++length) {
@@ -48,8 +54,9 @@ static int title_file_name(u64 address, unsigned width, char name[TITLE_FILE_NAM
         input[length] = (char)value;
     }
     if (length == sizeof input) return 0;
-    unsigned start = length >= 3 && (input[0] == 'G' || input[0] == 'g') &&
-                     input[1] == ':' && (input[2] == '\\' || input[2] == '/') ? 3 : 0;
+    int drive = length >= 3 && input[1] == ':' && (input[2] == '\\' || input[2] == '/');
+    *scratch = drive && (input[0] == 'T' || input[0] == 't');
+    unsigned start = drive && (*scratch || input[0] == 'G' || input[0] == 'g') ? 3 : 0;
     unsigned used = length - start;
     if (!used || used >= TITLE_FILE_NAME || input[length - 1] == '.' || input[length - 1] == ' ') return 0;
     for (unsigned i = 0; i < used; ++i) {
@@ -62,25 +69,31 @@ static int title_file_name(u64 address, unsigned width, char name[TITLE_FILE_NAM
     return 1;
 }
 
-static u32 title_file_open(const Cpu *cpu, unsigned width, unsigned kind, u64 *handle) {
+static u32 title_file_open(const Cpu *cpu, unsigned width, unsigned kind, int write, u64 *handle) {
     char name[TITLE_FILE_NAME];
+    int scratch;
     if (!title_files) return 50;
-    if (!title_active_teb(cpu) || !title_file_name(cpu->r[1], width, name)) return 123;
+    if (!title_active_teb(cpu) || !title_file_name(cpu->r[1], width, name, &scratch)) return 123;
+    if ((write && !scratch) || (scratch && (!title_files->scratch || kind == TITLE_FILE_WIN32))) return 5;
     /* Descriptors are signed 32-bit values. Never recycle tokens within a session. */
     if (title_files->nextHandle >= INT32_MAX) return 4;
     for (u32 i = 0; i < TITLE_FILE_LIMIT; ++i) {
         TitleFile *file = &title_files->files[i];
         if (file->handle) continue;
         u64 size = 0;
-        u32 error = title_files->host->open(title_files->host->context, i, name, &size);
+        const MetalCityTitleScratchHost *host = title_files->scratch;
+        u32 error = scratch ? host->open(host->context, i, name, write, &size) :
+            title_files->host->open(title_files->host->context, i, name, &size);
         if (error) return error;
         ++title_files->report->filesOpened;
-        if (size > INT64_MAX) {
-            title_files->host->close(title_files->host->context, i);
+        if (size > INT64_MAX || (scratch && size > TITLE_SCRATCH_FILE_MAX)) {
+            if (scratch) host->close(host->context, i);
+            else title_files->host->close(title_files->host->context, i);
             ++title_files->report->filesClosed;
             return 87;
         }
-        *file = (TitleFile){.handle = ++title_files->nextHandle, .size = size, .kind = kind};
+        *file = (TitleFile){.handle = ++title_files->nextHandle, .size = size, .kind = kind,
+                            .scratch = scratch, .writable = write};
         *handle = file->handle;
         return 0;
     }
@@ -92,7 +105,7 @@ static void title_open_file(Cpu *cpu, unsigned width, u64 disposition, u64 flags
     u32 error = 50;
     if ((u32)cpu->r[2] == 0x80000000u && !((u32)cpu->r[8] & ~7u) &&
         disposition == 3 && !(flags & ~0x18000080ull))
-        error = title_file_open(cpu, width, TITLE_FILE_WIN32, &cpu->r[0]);
+        error = title_file_open(cpu, width, TITLE_FILE_WIN32, 0, &cpu->r[0]);
     if (error) title_file_error(cpu, error);
 }
 
@@ -134,12 +147,27 @@ static TitleFile *title_find_file_kind(u64 handle, unsigned kind) {
 
 static TitleFile *title_find_file(u64 handle) { return title_find_file_kind(handle, TITLE_FILE_WIN32); }
 
+static u32 title_file_flush(TitleFile *file, int sync) {
+    if (!file->writable) return 0;
+    const MetalCityTitleScratchHost *host = title_files->scratch;
+    u32 index = (u32)(file - title_files->files);
+    if (file->pending) {
+        u32 error = host->write(host->context, index, file->offset - file->pending, file->buffer, file->pending);
+        if (error) return error;
+        file->pending = 0;
+    }
+    return sync ? host->sync(host->context, index) : 0;
+}
+
 static u32 title_close_file(TitleFile *file) {
     u32 index = (u32)(file - title_files->files);
-    u32 error = title_files->host->close(title_files->host->context, index);
+    u32 error = title_file_flush(file, 0);
+    const MetalCityTitleScratchHost *host = title_files->scratch;
+    u32 close = file->scratch ? host->close(host->context, index) :
+        title_files->host->close(title_files->host->context, index);
     *file = (TitleFile){0};
     ++title_files->report->filesClosed;
-    return error;
+    return error ? error : close;
 }
 
 static void title_close_file_import(Cpu *cpu) {
@@ -160,6 +188,7 @@ static void title_files_finish(void) {
 
 static u32 title_file_read(TitleFile *file, u8 *buffer, u32 length, u32 *actual) {
     *actual = 0;
+    if (file->writable) return 6;
     if (length > TITLE_FILE_MAX_READ) return 50;
     ++title_files->report->fileReads;
     u64 remaining = file->offset < file->size ? file->size - file->offset : 0;
@@ -169,14 +198,40 @@ static u32 title_file_read(TitleFile *file, u8 *buffer, u32 length, u32 *actual)
     while (copied < wanted) {
         u32 count = wanted - copied, received = 0;
         if (count > TITLE_FILE_BLOCK) count = TITLE_FILE_BLOCK;
-        u32 error = title_files->host->read(title_files->host->context, index,
-                                           file->offset + copied, staging + copied, count, &received);
+        const MetalCityTitleScratchHost *host = title_files->scratch;
+        u32 error = file->scratch ? host->read(host->context, index, file->offset + copied,
+                                              staging + copied, count, &received) :
+            title_files->host->read(title_files->host->context, index, file->offset + copied,
+                                    staging + copied, count, &received);
         if (error || received != count) return error ? error : 30;
         copied += count;
     }
     if (copied) memcpy(buffer, staging, copied);
     file->offset += copied;
     *actual = copied;
+    return 0;
+}
+
+static u32 title_file_write(TitleFile *file, const u8 *data, u32 bytes, u32 *accepted) {
+    *accepted = 0;
+    if (!file->writable) return 6;
+    if (bytes > TITLE_FILE_MAX_READ) return 50;
+    if (file->offset > TITLE_SCRATCH_FILE_MAX || bytes > TITLE_SCRATCH_FILE_MAX - file->offset ||
+        bytes > TITLE_SCRATCH_WRITE_BUDGET - title_files->scratchWritten) return 112;
+    while (*accepted < bytes) {
+        if (file->pending == TITLE_FILE_BLOCK) {
+            u32 error = title_file_flush(file, 0);
+            if (error) return error;
+        }
+        u32 width = bytes - *accepted, free = TITLE_FILE_BLOCK - file->pending;
+        if (width > free) width = free;
+        memcpy(file->buffer + file->pending, data + *accepted, width);
+        file->pending += width;
+        file->offset += width;
+        *accepted += width;
+        title_files->scratchWritten += width;
+        if (file->offset > file->size) file->size = file->offset;
+    }
     return 0;
 }
 

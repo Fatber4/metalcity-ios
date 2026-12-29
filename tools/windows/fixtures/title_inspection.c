@@ -358,6 +358,23 @@ static u32 title_call_new_handler(u64 address, u64 bytes) {
     return (u32)rt_call_guest(address, &bytes, 1, 0, NULL);
 }
 
+static void title_call_invalid_parameter(u64 address, const u64 *arguments) {
+#ifdef TITLE_CHECKED_RUNTIME
+    if (!title_module_dynamic_available(title_registered_pc_base(address))) {
+        rt_trap("invalid-parameter handler module is not initialized");
+        return;
+    }
+#endif
+    (void)rt_call_guest(address, arguments, 5, 0, NULL);
+}
+
+static void title_crt_fast_fail(Cpu *cpu, u32 status) {
+#ifdef TITLE_CHECKED_RUNTIME
+    if (title_active_teb(cpu)) title_boundary_stop(METALCITY_BOUNDARY_TERMINATED, status);
+#endif
+    rt_trap("invalid CRT parameter outside a supervised execution scope");
+}
+
 static void title_call_fls_callback(u64 target, u64 value) {
     (void)rt_call_guest(target, &value, 1, 0, NULL);
 }
@@ -541,6 +558,7 @@ static void reset_guest_services(void) {
     title_thread_notices_reset();
     title_crt_exit_reset();
     title_new_reset();
+    title_invalid_parameter_handler = 0;
     title_exception_filters_reset();
     title_narrow_arguments_reset();
     title_narrow_environment_reset();

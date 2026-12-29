@@ -6,6 +6,7 @@ import mmap
 import os
 from pathlib import Path, PureWindowsPath
 import stat
+from tempfile import TemporaryDirectory
 
 
 def fields(kind, names):
@@ -62,6 +63,86 @@ CloseFile = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32)
 class FileHost(ctypes.Structure):
     _fields_ = [("context", ctypes.c_void_p), ("open", OpenFile), ("read", ReadFile), ("close", CloseFile)]
 
+class WritableReport(ctypes.Structure):
+    _fields_ = [("storage", StorageReport)] + fields(ctypes.c_uint32, "scratchProbePassed scratchProbeError")
+
+
+ScratchOpen = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p,
+                              ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint64))
+ScratchWrite = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint64,
+                               ctypes.c_void_p, ctypes.c_uint32)
+
+
+class ScratchHost(ctypes.Structure):
+    _fields_ = [("context", ctypes.c_void_p), ("open", ScratchOpen), ("read", ReadFile),
+                ("write", ScratchWrite), ("sync", CloseFile), ("close", CloseFile)]
+
+
+def scratch_host(root):
+    names, files = {}, {}
+
+    @ScratchOpen
+    def open_file(_, index, name, write, size):
+        key = name.decode("ascii").lower()
+        if index >= 8 or index in files or any(key == v[0] for v in files.values()):
+            return 5
+        path = names.get(key)
+        if path is None:
+            if not write:
+                return 2
+            if len(names) >= 8:
+                return 4
+            path = root / str(len(names))
+        try:
+            handle = path.open("wb" if write else "rb", buffering=0)
+            size[0] = os.fstat(handle.fileno()).st_size
+        except OSError:
+            return 30
+        names[key] = path
+        files[index] = key, handle
+        return 0
+
+    @ReadFile
+    def read_file(_, index, offset, target, length, actual):
+        try:
+            handle = files[index][1]
+            handle.seek(offset)
+            data = handle.read(length)
+            ctypes.memmove(target, data, len(data))
+            actual[0] = len(data)
+            return 0
+        except (KeyError, OSError):
+            return 30
+
+    @ScratchWrite
+    def write_file(_, index, offset, source, length):
+        limit = 16 * 1024 * 1024
+        if length > 4096 or offset + length > limit:
+            return 112
+        try:
+            handle = files[index][1]
+            handle.seek(offset)
+            return 0 if handle.write(ctypes.string_at(source, length)) == length else 29
+        except (KeyError, OSError):
+            return 29
+
+    @CloseFile
+    def sync(_, index):
+        try:
+            os.fsync(files[index][1].fileno())
+            return 0
+        except (KeyError, OSError):
+            return 29
+
+    @CloseFile
+    def close(_, index):
+        try:
+            files.pop(index)[1].close()
+            return 0
+        except (KeyError, OSError):
+            return 30
+
+    return ScratchHost(None, open_file, read_file, write_file, sync, close), files
 
 def file_host(root):
     files = {}
@@ -186,9 +267,9 @@ def run_group(path, identity, names):
 def run_process(path, identity, main_path, expected, plan):
     names = [entry["name"] for entry in plan]
     library = ctypes.WinDLL(str(path))
-    run = library.metalcity_attempt_title_process_v2
-    run.argtypes = [ctypes.c_char_p, ctypes.POINTER(StorageReport), ctypes.POINTER(Module), ctypes.c_uint32,
-                    ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(FileHost)]
+    run = library.metalcity_attempt_title_process_v3
+    run.argtypes = [ctypes.c_char_p, ctypes.POINTER(WritableReport), ctypes.POINTER(Module), ctypes.c_uint32,
+                    ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(FileHost), ctypes.POINTER(ScratchHost)]
     run.restype = ctypes.c_int32
     host, files = file_host(Path(main_path).resolve().parent)
     with open(main_path, "rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_COPY) as data:
@@ -197,21 +278,33 @@ def run_process(path, identity, main_path, expected, plan):
         input_region = (ctypes.c_ubyte * len(data)).from_buffer(data)
         try:
             for _ in range(2):
-                storage, modules = StorageReport(), (Module * len(names))()
+                writable, modules = WritableReport(), (Module * len(names))()
                 before = memory_snapshot()
-                status = run(identity.encode("ascii"), ctypes.byref(storage), modules, len(names),
-                             ctypes.addressof(input_region), len(data), ctypes.byref(host))
+                with TemporaryDirectory() as scratch_root:
+                    scratch, scratch_files = scratch_host(Path(scratch_root))
+                    try:
+                        status = run(identity.encode("ascii"), ctypes.byref(writable), modules, len(names),
+                                     ctypes.addressof(input_region), len(data), ctypes.byref(host), ctypes.byref(scratch))
+                        if scratch_files:
+                            raise ValueError("Scratch handles leaked")
+                    finally:
+                        for _, handle in scratch_files.values():
+                            handle.close()
+                storage = writable.storage
                 report = storage.process
                 print(json.dumps({"status": status, **as_dict(report),
                                   "storage": {key: getattr(storage, key) for key in
                                               ("filesOpened", "filesClosed", "fileReads", "fileError",
                                                "storageProbePassed", "storageProbeError")},
+                                  "scratchProbePassed": writable.scratchProbePassed,
+                                  "scratchProbeError": writable.scratchProbeError,
                                   "memory": {"before": before, "after": memory_snapshot()},
                                   "modules": {name: as_dict(row) for name, row in zip(names, modules)}}, indent=2),
                       flush=True)
                 if (status or report.group.registered != len(names) or not report.processContextReady or
                         report.group.liveAllocations or report.group.liveSlots or files or
-                        storage.filesOpened != storage.filesClosed or not storage.storageProbePassed or storage.storageProbeError):
+                        storage.filesOpened != storage.filesClosed or not storage.storageProbePassed or storage.storageProbeError or
+                        not writable.scratchProbePassed or writable.scratchProbeError):
                     raise ValueError("Guarded executable session failed mapping, binding or cleanup")
                 for entry, row in zip(plan, modules):
                     if (row.inspection.imports != entry["imports"] or row.inspection.invalidBindings or

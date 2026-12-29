@@ -82,6 +82,34 @@ static void title_initterm_e_import(Cpu *cpu) {
     cpu->r[0] = title_run_initializers(cpu, 1);
 }
 
+static void title_register_onexit_import(Cpu *cpu) {
+    u64 address = cpu->r[1], callback = cpu->r[2];
+    u8 *table = title_guest_output(address, 24, 8);
+    cpu->r[0] = UINT32_MAX;
+    if (!table || !callback || !title_callback_available(cpu, callback) ||
+        !title_access(address, 24, 0x40000000u, 0)) return;
+    u64 first = ld64(table), last = ld64(table + 8), end = ld64(table + 16);
+    if (!first && !last && !end) {
+        first = title_heap_allocate(TITLE_INITIALIZER_LIMIT * 8, 1);
+        if (!first) return;
+        last = first;
+        end = first + TITLE_INITIALIZER_LIMIT * 8;
+        st64(table, first);
+        st64(table + 16, end);
+    }
+    if (!first || (first | last | end) % 8 || first > last || last >= end ||
+        end - first > TITLE_INITIALIZER_LIMIT * 8 ||
+        (address >= first ? address - first < end - first : first - address < 24)) return;
+    for (unsigned i = 0; i < TITLE_HEAP_SLOTS; ++i) {
+        if ((u64)title_heap[i].pointer != first || title_heap[i].attributes != UINT64_MAX ||
+            end - first > title_heap[i].bytes) continue;
+        st64((void *)last, callback);
+        st64(table + 8, last + 8);
+        cpu->r[0] = 0;
+        return;
+    }
+}
+
 /* Adapted from host_posix/ucrt/runtime.rs::_execute_onexit_table.
  * The callback storage must belong to this session's CRT heap. */
 static void title_execute_onexit_import(Cpu *cpu) {
@@ -100,7 +128,8 @@ static void title_execute_onexit_import(Cpu *cpu) {
     unsigned allocation = 0;
     while (allocation < TITLE_HEAP_SLOTS && (u64)title_heap[allocation].pointer != first)
         ++allocation;
-    if (allocation == TITLE_HEAP_SLOTS || end - first > title_heap[allocation].bytes) return;
+    if (allocation == TITLE_HEAP_SLOTS || title_heap[allocation].attributes != UINT64_MAX ||
+        end - first > title_heap[allocation].bytes) return;
     for (u64 entry = first; entry < last; entry += 8) {
         u64 target = ld64((const u8 *)entry);
         if (target && !title_callback_available(cpu, target)) return;

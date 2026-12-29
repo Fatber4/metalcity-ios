@@ -76,29 +76,36 @@ def image_layout(pe):
     return sections, ranges
 
 
-def allocation_hook_audit(pe, exports, work, checked):
-    """Record the allocator-hook targets without making the title's table callable."""
+def allocation_hook_slice(pe, exports, work):
+    """Prepare the exported wrappers and their immediate direct callees for checking."""
     export = next((item for item in exports if "__XMemAllocationHooks__" in item["names"]), None)
     if not export:
-        return {"present": False}
+        return {"present": False}, {}
     rva = export["rva"]
     if export["forwarded"] or rva % 8 or not pe.contains_section(rva, 16, 0x40000000, 0x20000000):
-        return {"present": True, "blocker": "allocation hook table is outside readable guest data"}
+        return {"present": True, "blocker": "allocation hook table is outside readable guest data"}, {}
     try:
         pointers = pe.at("<QQ", rva)
         targets = {pointer - pe.base for pointer in pointers if pointer}
         if not all(pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in targets):
             raise ValueError("allocation hook target is outside executable guest code")
         hooks = entry_sources(work, targets)
+        direct = {int(value, 16) for body in hooks.values() for value in DIRECT.findall(body)}
+        callees = direct.difference(hooks)
+        if len(callees) > 16 or not all(
+            pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in callees
+        ):
+            raise ValueError("allocation hook direct calls exceed the checked slice limit")
+        hooks.update(entry_sources(work, callees))
     except ValueError as error:
-        return {"present": True, "blocker": str(error)}
+        return {"present": True, "blocker": str(error)}, {}
     direct_targets = {int(value, 16) for body in hooks.values() for value in DIRECT.findall(body)}
     return {
         "present": True, "tableRVA": rva, "targets": sorted(targets),
-        "checkedTargets": len(targets.intersection(checked)),
+        "checkedTargets": len(targets), "checkedDirectCallees": len(callees),
         "targetsWithDynamicDispatch": sum(bool(re.search(r"\brt_dispatch\s*\(", body)) for body in hooks.values()),
-        "directTargetsOutsideSlice": len(direct_targets.difference(checked)),
-    }
+        "directTargetsOutsideSlice": len(direct_targets.difference(hooks)),
+    }, hooks
 
 
 def build_main(scratch, root, batch, report, inventory, order, modules, runtime_header):
@@ -126,6 +133,9 @@ def build_main(scratch, root, batch, report, inventory, order, modules, runtime_
     if (work / "rt.h").read_bytes() != runtime_header:
         raise ValueError("Executable lift uses a different runtime ABI")
     selected = entry_sources(work, roots)
+    hook_plan, hook_functions = allocation_hook_slice(pe, meta["exports"], work)
+    selected.update(hook_functions)
+    roots = sorted(selected)
     pending = set()
 
     def replace_direct(match):
@@ -175,8 +185,8 @@ def build_main(scratch, root, batch, report, inventory, order, modules, runtime_
     if not 65536 <= pe.stack_reserve <= 8 * 1024 * 1024 or not 0 < pe.stack_commit <= pe.stack_reserve:
         raise ValueError("Executable initial stack exceeds the controlled runtime limits")
     header += f"#define TITLE_MAIN_STACK_BYTES {pe.stack_reserve}u\n"
-    # Full entry remains gated. The three compiled roots use the checked
-    # dispatch boundary, which rejects targets outside the selected slice.
+    # Compiling the first allocator dependencies and checking their dispatch
+    # entries does not authorize calling them or the executable entry.
     header += "#define TITLE_MAIN_COMPLETE 0\n"
     tls_values = [tls[key] if tls else 0 for key in
                   ("templateRVA", "templateBytes", "zeroFillBytes", "alignment", "indexRVA")]
@@ -188,5 +198,5 @@ def build_main(scratch, root, batch, report, inventory, order, modules, runtime_
                  imageBytes=pe.image_size, entryRVA=hex(pe.entry), isExecutable=True, selectedFunctions=len(roots),
                  liftedFunctions=row["functions"], externalFileBytes=len(data), stackReserve=pe.stack_reserve,
                  directTargetsOutsideSlice=len(pending), expectedRelocations=meta["relocations"].get("10", 0),
-                 allocationHooks=allocation_hook_audit(pe, meta["exports"], work, selected))
+                 allocationHooks=hook_plan)
     return header, [source, table], audit, plan, missing, details

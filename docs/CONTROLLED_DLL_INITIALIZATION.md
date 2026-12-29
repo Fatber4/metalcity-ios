@@ -211,3 +211,28 @@ Get-Item $ipa | Select-Object -ExpandProperty FullName
 1. Sign and install the final IPA. Connect the SSD and select the title folder from **Diagnostics → CPU and System APIs → Run combined startup diagnostic**.
 2. Check 18/18 SSD PE identities, the synthetic boundary and the paired lifecycle. The shared process should report 8/8 registrations, 598,282 executable relocations, 659 live bindings, three static TLS blocks and three successful DLL attaches and detaches. Check `Shared SSD Win32 and CRT binary stream probe PASS` and the separate guest file counters. The real TLS callbacks and executable entry remain gated. Cleanup should report zero live allocations and slots.
 3. Repeat the combined diagnostic without restarting. Return both complete logs, including the SSD identity footprint line and memory samples, plus the workflow link, app version and build, iOS version and signing method. Keep the IPA and private reports local.
+
+## Combined scratch and allocator diagnostic (0.4.29)
+
+After publication, run **BareMetalVI AOT Subsystem CI** on `feature/controlled-initialization`. It takes no inputs. Download **windows-ios-toolchain** and extract it to `build/generic-full-title-0.4.29`. Use the 0.4.29 generic IPA from that run. The new private framework uses startup process ABI v3, and the packager checks that the generic app exposes the matching diagnostic.
+
+~~~powershell
+Set-Location 'C:\Users\Fatber\Documents\MetalCity'
+$generic = '.\build\generic-full-title-0.4.29\MetalCity-generic-unsigned.ipa'
+$shared = '.\build\title-inspection\startup-services-0.4.29-release'
+$boundary = '.\build\title-execution\controlled-trap-pair-0.4.20-final'
+$paired = '.\build\title-inspection\MetalCity-startup-services-0.4.29-unsigned.ipa'
+$audit = '.\build\title-full\startup-audit-0.4.24\startup-audit.json'
+$ipa = '.\build\title-full\MetalCity-combined-startup-services-0.4.29-unsigned.ipa'
+python .\tools\windows\title_boundary.py package $generic $shared $boundary $paired
+if ($LASTEXITCODE -ne 0) { throw 'Startup framework packaging failed' }
+python .\tools\windows\title_batch.py package $paired .\build\title-full\local $ipa --startup-audit $audit
+if ($LASTEXITCODE -ne 0) { throw 'Full-title packaging failed' }
+python -m zipfile -t $ipa
+if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
+Get-Item $ipa | Select-Object -ExpandProperty FullName
+~~~
+
+1. Sign and install the final IPA, connect the SSD, and select the title folder from **Diagnostics → CPU and System APIs → Run combined startup diagnostic**.
+2. Check both `Private CRT scratch probe PASS` and `Shared SSD Win32 and CRT binary stream probe PASS`. Expect 18/18 SSD PE identities, eight registered images, 598,282 executable relocations, 688 bindings, three DLL attaches and detaches, and zero live allocations or slots. Both XMem wrappers and their immediate callees should be present in the checked slice. The main entry and real TLS callbacks remain gated.
+3. Repeat within the same app session. Return both complete logs including memory data, the workflow link, app version and build, iOS version, and signing method. Keep the IPA and private reports local.

@@ -131,7 +131,7 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
     dll = scratch / "lifted-exception-oracle.dll"
     export = "metalcity_verify_title_dependency_v2" if dependency else "metalcity_verify_title_imports_v2"
     attach_export = ["/export:metalcity_attempt_title_attach_v1"] if attach else []
-    group_symbol = "metalcity_attempt_title_process_v2" if process_root is not None else "metalcity_attempt_title_group_v1"
+    group_symbol = "metalcity_attempt_title_process_v3" if process_root is not None else "metalcity_attempt_title_group_v1"
     if group:
         attach_export.append(f"/export:{group_symbol}")
     experiment.command("link", "win-seh-link", [
@@ -160,7 +160,7 @@ def windows_lifted_reference(path, identity, export, *module_names):
         from title_group_reference import run_group
         run_group(path, identity, module_names)
         return
-    if export == "metalcity_attempt_title_process_v2":
+    if export == "metalcity_attempt_title_process_v3":
         import json
         from pathlib import Path
 

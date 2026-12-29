@@ -16,12 +16,16 @@ enum TitleInspectionDiagnostic {
                                                                UnsafePointer<UInt8>, Int,
                                                                UnsafePointer<MetalCityTitleFileHost>) -> Int32
     private static let maximumStartupLibrary = 128 * 1024 * 1024
+    private typealias AttemptWritableProcess = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<MetalCityTitleWritableReport>,
+                                                               UnsafeMutablePointer<MetalCityTitleGroupModule>, UInt32,
+                                                               UnsafePointer<UInt8>, Int, UnsafePointer<MetalCityTitleFileHost>,
+                                                               UnsafePointer<MetalCityTitleScratchHost>) -> Int32
 
     private struct StartupModule: Decodable {
         struct AllocationHooks: Decodable {
             let present: Bool
             let targets: [Int]?
-            let checkedTargets, targetsWithDynamicDispatch: Int?
+            let checkedTargets, checkedDirectCallees, targetsWithDynamicDispatch, directTargetsOutsideSlice: Int?
             let blocker: String?
         }
 
@@ -183,7 +187,7 @@ enum TitleInspectionDiagnostic {
                                   $0.staticUnresolved <= $0.imports &&
                                   $0.name.range(of: #"^[a-zA-Z0-9._+\-]{1,125}\.(dll|exe)$"#,
                                                 options: .regularExpression) != nil }),
-                              (value.startupProcessVersion == 1 || value.startupProcessVersion == 2
+                              ([1, 2, 3].contains(value.startupProcessVersion ?? 0)
                                 ? processes.count == 1 && modules.last?.isExecutable == true
                                 : value.startupProcessVersion == nil && processes.isEmpty),
                               let bytes = value.libraryBytes, bytes <= UInt64(maximumStartupLibrary),
@@ -372,11 +376,12 @@ enum TitleInspectionDiagnostic {
                 log.append("Executable process preflight requires verified PE bytes from the selected SSD")
                 return
             }
-            let symbol = processVersion == 2 ? "metalcity_attempt_title_process_v2" : "metalcity_attempt_title_process_v1"
+            let symbol = processVersion == 3 ? "metalcity_attempt_title_process_v3" :
+                processVersion == 2 ? "metalcity_attempt_title_process_v2" : "metalcity_attempt_title_process_v1"
             guard let entry = EmbeddedARM64Library.symbol(symbol, in: handle, lines: &log)
             else { return }
             var process = MetalCityTitleProcessReport()
-            if processVersion == 2 {
+            if processVersion == 2 || processVersion == 3 {
                 guard let folder, folder.startAccessingSecurityScopedResource() else {
                     log.append("Shared startup gated because the selected SSD folder could not be reopened.")
                     return
@@ -384,14 +389,38 @@ enum TitleInspectionDiagnostic {
                 defer { folder.stopAccessingSecurityScopedResource() }
                 let storage = TitleSSDStorage(folder: folder)
                 var callbacks = storage.callbacks()
-                let start = unsafeBitCast(entry, to: AttemptStorageProcess.self)
                 var result = MetalCityTitleStorageReport()
-                status = withExtendedLifetime(storage) {
-                    executable.withUnsafeBytes { bytes in
-                        guard let source = bytes.bindMemory(to: UInt8.self).baseAddress else { return 1 }
-                        return identity.withCString { input in
-                            rows.withUnsafeMutableBufferPointer { buffer in
-                                start(input, &result, buffer.baseAddress!, UInt32(buffer.count), source, bytes.count, &callbacks)
+                if processVersion == 3 {
+                    guard let scratch = try? TitleScratchStorage() else {
+                        log.append("Shared startup gated because private scratch storage could not be created.")
+                        return
+                    }
+                    var scratchCallbacks = scratch.callbacks()
+                    var writable = MetalCityTitleWritableReport()
+                    let start = unsafeBitCast(entry, to: AttemptWritableProcess.self)
+                    status = withExtendedLifetime((storage, scratch)) {
+                        executable.withUnsafeBytes { bytes in
+                            guard let source = bytes.bindMemory(to: UInt8.self).baseAddress else { return 1 }
+                            return identity.withCString { input in
+                                rows.withUnsafeMutableBufferPointer { buffer in
+                                    start(input, &writable, buffer.baseAddress!, UInt32(buffer.count), source,
+                                          bytes.count, &callbacks, &scratchCallbacks)
+                                }
+                            }
+                        }
+                    }
+                    result = writable.storage
+                    log.append("Private CRT scratch probe \(writable.scratchProbePassed == 1 ? "PASS" : "FAIL"), CRT error \(writable.scratchProbeError)")
+                } else {
+                    let start = unsafeBitCast(entry, to: AttemptStorageProcess.self)
+                    status = withExtendedLifetime(storage) {
+                        executable.withUnsafeBytes { bytes in
+                            guard let source = bytes.bindMemory(to: UInt8.self).baseAddress else { return 1 }
+                            return identity.withCString { input in
+                                rows.withUnsafeMutableBufferPointer { buffer in
+                                    start(input, &result, buffer.baseAddress!, UInt32(buffer.count), source,
+                                          bytes.count, &callbacks)
+                                }
                             }
                         }
                     }
@@ -416,7 +445,7 @@ enum TitleInspectionDiagnostic {
             let mapped = mapping.registered == 1 && mapping.relocations == main.expectedRelocations &&
                 Int(mapping.functions) == main.selectedFunctions
             log.append("Executable PE mapping \(mapped ? "PASS" : "CHECK"), \(mapping.relocations) DIR64 relocations")
-            log.append("Executable process context \(process.processContextReady == 1 ? "ready" : "unavailable"), checked roots \(main.selectedFunctions ?? 0)/\(main.liftedFunctions ?? 0)")
+            log.append("Executable process context \(process.processContextReady == 1 ? "ready" : "unavailable"), checked functions \(main.selectedFunctions ?? 0)/\(main.liftedFunctions ?? 0)")
             if let count = main.directTargetsOutsideSlice {
                 log.append("Executable checked roots reference \(count) direct targets outside the compiled slice")
             }
@@ -424,7 +453,7 @@ enum TitleInspectionDiagnostic {
                 if let blocker = hooks.blocker {
                     log.append("Title XMem hook audit blocked. \(blocker)")
                 } else {
-                    log.append("Title XMem hook audit \(hooks.checkedTargets ?? 0)/\(hooks.targets?.count ?? 0) targets in the checked slice, \(hooks.targetsWithDynamicDispatch ?? 0) with dynamic dispatch")
+                    log.append("Title XMem hook audit \(hooks.checkedTargets ?? 0)/\(hooks.targets?.count ?? 0) exported targets in the checked slice, \(hooks.checkedDirectCallees ?? 0) included direct callees, \(hooks.targetsWithDynamicDispatch ?? 0) functions with dynamic dispatch, \(hooks.directTargetsOutsideSlice ?? 0) further direct targets outside the slice")
                 }
             }
             log.append("Executable entry attempted \(process.entryAttempted == 1), readiness blocker \(process.entryBlocker)")

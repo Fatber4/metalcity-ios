@@ -465,6 +465,9 @@ class PinnedToolchainTests(unittest.TestCase):
                 self.assertEqual(compiled.title_startup_storage_test(), 0)
                 self.assertEqual(compiled.title_crt_stream_test(), 0)
                 self.assertEqual(compiled.title_new_handler_test(), 0)
+                self.assertEqual(compiled.title_invalid_parameter_test(), 0)
+                self.assertEqual(compiled.title_onexit_registration_test(), 0)
+                self.assertEqual(compiled.title_crt_writable_test(), 0)
                 self.assertEqual(compiled.title_xmem_heap_test(), 0)
                 process_test.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
                 process_test.restype = ctypes.c_uint32

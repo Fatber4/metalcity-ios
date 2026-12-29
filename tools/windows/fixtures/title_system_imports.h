@@ -133,6 +133,26 @@ enum TitleImportKind {
     TITLE_IMPORT_QUERY_NEW_HANDLER,
     TITLE_IMPORT_SET_PRIORITY_BOOST,
     TITLE_IMPORT_GET_PRIORITY_BOOST,
+    TITLE_IMPORT_REGISTER_ONEXIT,
+    TITLE_IMPORT_INVALID_PARAMETER,
+    TITLE_IMPORT_INVALID_PARAMETER_NOINFO,
+    TITLE_IMPORT_INVALID_PARAMETER_NORETURN,
+    TITLE_IMPORT_INVOKE_WATSON,
+    TITLE_IMPORT_SET_INVALID_PARAMETER_HANDLER,
+    TITLE_IMPORT_GET_INVALID_PARAMETER_HANDLER,
+    TITLE_IMPORT_SET_THREAD_INVALID_PARAMETER_HANDLER,
+    TITLE_IMPORT_GET_THREAD_INVALID_PARAMETER_HANDLER,
+    TITLE_IMPORT_GET_ERRNO,
+    TITLE_IMPORT_SET_ERRNO,
+    TITLE_IMPORT_CURRENT_THREAD,
+    TITLE_IMPORT_GET_THREAD_PRIORITY,
+    TITLE_IMPORT_SET_THREAD_PRIORITY,
+    TITLE_IMPORT_GET_THREAD_STACK_LIMITS,
+    TITLE_IMPORT_FWRITE,
+    TITLE_IMPORT_CRT_WRITE,
+    TITLE_IMPORT_FPUTC,
+    TITLE_IMPORT_FPUTS,
+    TITLE_IMPORT_FFLUSH,
     TITLE_IMPORT_LIMIT
 };
 
@@ -143,6 +163,9 @@ enum { TITLE_TEB_ID = 0x48, TITLE_TEB_ERROR = 0x68, TITLE_TEB_BYTES = 0x70 };
 typedef struct {
     _Alignas(16) u8 teb[TITLE_TEB_BYTES];
     u32 crtErrno;
+    u64 invalidParameterHandler;
+    int inInvalidParameter;
+    int threadPriority;
 } TitleThreadContext;
 
 /* The bounded runtime owns this record. The CRT field is outside the TEB. */
@@ -730,6 +753,49 @@ static void title_processor_feature_import(Cpu *cpu) {
 #include "title_critical_imports.h"
 #include "title_file_imports.h"
 #include "title_crt_streams.h"
+#include "title_crt_parameters.h"
+
+static void title_current_thread_import(Cpu *cpu) {
+    cpu->r[0] = title_active_teb(cpu) ? UINT64_MAX - 1 : 0;
+}
+
+static TitleThreadContext *title_priority_thread(Cpu *cpu) {
+    TitleThreadContext *thread = title_active_crt_context(cpu);
+    if (!thread || cpu->r[1] != UINT64_MAX - 1) {
+        title_error(cpu, 6);
+        return NULL;
+    }
+    return thread;
+}
+
+static void title_get_thread_priority_import(Cpu *cpu) {
+    TitleThreadContext *thread = title_priority_thread(cpu);
+    cpu->r[0] = thread ? (u32)thread->threadPriority : INT32_MAX;
+}
+
+static void title_set_thread_priority_import(Cpu *cpu) {
+    TitleThreadContext *thread = title_priority_thread(cpu);
+    int32_t priority = (int32_t)cpu->r[2];
+    cpu->r[0] = 0;
+    if (!thread) return;
+    if ((priority < -2 || priority > 2) && priority != -15 && priority != 15) {
+        title_error(cpu, 87);
+        return;
+    }
+    thread->threadPriority = priority;
+    cpu->r[0] = 1;
+}
+
+static void title_get_thread_stack_limits_import(Cpu *cpu) {
+    const u8 *teb = title_active_teb(cpu);
+    u8 *low = title_guest_output(cpu->r[1], 8, 8), *high = title_guest_output(cpu->r[2], 8, 8);
+    if (!teb || !low || !high || low == high) {
+        rt_trap("invalid guest stack-limit output");
+        return;
+    }
+    st64(low, ld64(teb + 16));
+    st64(high, ld64(teb + 8));
+}
 
 /* Preserve the process policy without altering host application scheduling. */
 static int title_priority_process(Cpu *cpu) {
@@ -914,6 +980,26 @@ static const struct {
     [TITLE_IMPORT_CREATE_FILE_2] = {"CreateFile2", title_create_file_2_import},
     [TITLE_IMPORT_READ_FILE] = {"ReadFile", title_read_file_import},
     [TITLE_IMPORT_CLOSE_FILE] = {"CloseHandle", title_close_file_import},
+    [TITLE_IMPORT_FWRITE] = {"fwrite", title_fwrite_import},
+    [TITLE_IMPORT_CRT_WRITE] = {"_write", title_write_import},
+    [TITLE_IMPORT_FPUTC] = {"fputc", title_fputc_import},
+    [TITLE_IMPORT_FPUTS] = {"fputs", title_fputs_import},
+    [TITLE_IMPORT_FFLUSH] = {"fflush", title_fflush_import},
+    [TITLE_IMPORT_REGISTER_ONEXIT] = {"_register_onexit_function", title_register_onexit_import},
+    [TITLE_IMPORT_INVALID_PARAMETER] = {"_invalid_parameter", title_invalid_parameter_import},
+    [TITLE_IMPORT_INVALID_PARAMETER_NOINFO] = {"_invalid_parameter_noinfo", title_invalid_parameter_noinfo_import},
+    [TITLE_IMPORT_INVALID_PARAMETER_NORETURN] = {"_invalid_parameter_noinfo_noreturn", title_invalid_parameter_noinfo_noreturn_import},
+    [TITLE_IMPORT_INVOKE_WATSON] = {"_invoke_watson", title_invoke_watson_import},
+    [TITLE_IMPORT_SET_INVALID_PARAMETER_HANDLER] = {"_set_invalid_parameter_handler", title_set_invalid_parameter_handler_import},
+    [TITLE_IMPORT_GET_INVALID_PARAMETER_HANDLER] = {"_get_invalid_parameter_handler", title_get_invalid_parameter_handler_import},
+    [TITLE_IMPORT_SET_THREAD_INVALID_PARAMETER_HANDLER] = {"_set_thread_local_invalid_parameter_handler", title_set_thread_local_invalid_parameter_handler_import},
+    [TITLE_IMPORT_GET_THREAD_INVALID_PARAMETER_HANDLER] = {"_get_thread_local_invalid_parameter_handler", title_get_thread_local_invalid_parameter_handler_import},
+    [TITLE_IMPORT_GET_ERRNO] = {"_get_errno", title_get_errno_import},
+    [TITLE_IMPORT_SET_ERRNO] = {"_set_errno", title_set_errno_import},
+    [TITLE_IMPORT_CURRENT_THREAD] = {"GetCurrentThread", title_current_thread_import},
+    [TITLE_IMPORT_GET_THREAD_PRIORITY] = {"GetThreadPriority", title_get_thread_priority_import},
+    [TITLE_IMPORT_SET_THREAD_PRIORITY] = {"SetThreadPriority", title_set_thread_priority_import},
+    [TITLE_IMPORT_GET_THREAD_STACK_LIMITS] = {"GetCurrentThreadStackLimits", title_get_thread_stack_limits_import},
     [TITLE_IMPORT_FOPEN] = {"fopen", title_fopen_import},
     [TITLE_IMPORT_WFOPEN] = {"_wfopen", title_wfopen_import},
     [TITLE_IMPORT_FSOPEN] = {"_fsopen", title_fsopen_import},

@@ -14,6 +14,7 @@ static int title_file_errno(u32 error) {
         case 6: return 9;         /* EBADF */
         case 50: return 40;       /* ENOSYS */
         case 87: case 123: case 131: return 22;
+        case 112: return 28;      /* ENOSPC */
         case 995: return 4;       /* EINTR */
         default: return 5;        /* EIO */
     }
@@ -21,6 +22,7 @@ static int title_file_errno(u32 error) {
 
 static void title_crt_open(Cpu *cpu, unsigned width, unsigned kind, int shared) {
     u64 mode = cpu->r[2], handle = 0;
+    int write = 0;
     cpu->r[0] = kind == TITLE_FILE_STREAM ? 0 : UINT32_MAX;
     if (!title_active_crt_context(cpu)) return;
     if (kind == TITLE_FILE_STREAM) {
@@ -32,15 +34,19 @@ static void title_crt_open(Cpu *cpu, unsigned width, unsigned kind, int shared) 
         unsigned first = width == 2 ? ld16(p) : p[0];
         unsigned second = width == 2 ? ld16(p + 2) : p[1];
         unsigned last = width == 2 ? ld16(p + 4) : p[2];
-        if (first != 'r' || second != 'b' || last || (shared && (u32)cpu->r[8] != 0x40)) {
+        if ((first != 'r' && first != 'w') || second != 'b' || last || (shared && (u32)cpu->r[8] != 0x40)) {
             title_stream_errno(cpu, NULL, 40);
             return;
         }
-    } else if ((u32)mode != 0x8000) {
-        title_stream_errno(cpu, NULL, 40);
-        return;
+        write = first == 'w';
+    } else {
+        write = (u32)mode == 0x8301; /* _O_BINARY | _O_WRONLY | _O_CREAT | _O_TRUNC */
+        if (!write && (u32)mode != 0x8000) {
+            title_stream_errno(cpu, NULL, 40);
+            return;
+        }
     }
-    u32 error = title_file_open(cpu, width, kind, &handle);
+    u32 error = title_file_open(cpu, width, kind, write, &handle);
     if (error) title_stream_errno(cpu, NULL, title_file_errno(error));
     else cpu->r[0] = handle;
 }
@@ -122,11 +128,108 @@ static void title_fgetc_import(Cpu *cpu) {
     if (file && title_crt_read(cpu, file, &byte, 1, &count) && count) cpu->r[0] = byte;
 }
 
+static u32 title_crt_write(Cpu *cpu, TitleFile *file, const u8 *source, u64 bytes) {
+    u32 accepted = 0;
+    u32 error = bytes > TITLE_FILE_MAX_READ ? 50 : !source ? 87 :
+        title_file_write(file, source, (u32)bytes, &accepted);
+    if (error) {
+        title_files->report->fileError = error;
+        title_stream_errno(cpu, file, title_file_errno(error));
+    }
+    return accepted;
+}
+
+static const u8 *title_crt_write_source(u64 address, u64 bytes) {
+    return bytes <= TITLE_FILE_MAX_READ && title_access(address, (u32)bytes, 0x40000000u, 0) ?
+        (const u8 *)address : NULL;
+}
+
+static void title_fwrite_import(Cpu *cpu) {
+    u64 width = cpu->r[2], count = cpu->r[8];
+    cpu->r[0] = 0;
+    if (!width || !count) return;
+    TitleFile *file = title_stream(cpu, cpu->r[9], TITLE_FILE_STREAM);
+    if (!file) return;
+    if (count > UINT64_MAX / width) {
+        title_stream_errno(cpu, file, 22);
+        return;
+    }
+    u64 bytes = count * width;
+    cpu->r[0] = title_crt_write(cpu, file, title_crt_write_source(cpu->r[1], bytes), bytes) / width;
+}
+
+static void title_write_import(Cpu *cpu) {
+    TitleFile *file = title_stream(cpu, (u32)cpu->r[1], TITLE_FILE_DESCRIPTOR);
+    cpu->r[0] = UINT32_MAX;
+    if (!file) return;
+    u32 bytes = (u32)cpu->r[8];
+    if (!bytes) {
+        cpu->r[0] = 0;
+        return;
+    }
+    u32 accepted = title_crt_write(cpu, file, title_crt_write_source(cpu->r[2], bytes), bytes);
+    if (!accepted) return;
+    u32 error = title_file_flush(file, 0);
+    if (error) title_stream_errno(cpu, file, title_file_errno(error));
+    else cpu->r[0] = accepted;
+}
+
+static void title_fputc_import(Cpu *cpu) {
+    TitleFile *file = title_stream(cpu, cpu->r[2], TITLE_FILE_STREAM);
+    u8 byte = (u8)cpu->r[1];
+    cpu->r[0] = file && title_crt_write(cpu, file, &byte, 1) == 1 ? byte : UINT32_MAX;
+}
+
+static void title_fputs_import(Cpu *cpu) {
+    TitleFile *file = title_stream(cpu, cpu->r[2], TITLE_FILE_STREAM);
+    cpu->r[0] = UINT32_MAX;
+    if (!file) return;
+    u64 address = cpu->r[1];
+    for (u32 length = 0; length < TITLE_FILE_MAX_READ; ++length) {
+        u64 at = address + length;
+        if (at < address || !title_access(at, 1, 0x40000000u, 0)) break;
+        if (*(const u8 *)at) continue;
+        if (!file->writable) title_stream_errno(cpu, file, 9);
+        else if (!length || title_crt_write(cpu, file, title_crt_write_source(address, length), length) == length)
+            cpu->r[0] = 0;
+        return;
+    }
+    title_stream_errno(cpu, file, 22);
+}
+
+static void title_fflush_import(Cpu *cpu) {
+    cpu->r[0] = 0;
+    if (!title_files) {
+        title_stream_errno(cpu, NULL, 9);
+        cpu->r[0] = UINT32_MAX;
+        return;
+    }
+    TitleFile *stream = cpu->r[1] ? title_stream(cpu, cpu->r[1], TITLE_FILE_STREAM) : NULL;
+    if (cpu->r[1] && !stream) {
+        cpu->r[0] = UINT32_MAX;
+        return;
+    }
+    for (unsigned i = 0; i < TITLE_FILE_LIMIT; ++i) {
+        TitleFile *file = &title_files->files[i];
+        if (!file->handle || file->kind != TITLE_FILE_STREAM || (stream && file != stream)) continue;
+        u32 error = title_file_flush(file, 1);
+        if (error) {
+            title_stream_errno(cpu, file, title_file_errno(error));
+            cpu->r[0] = UINT32_MAX;
+        }
+    }
+}
+
 static int title_crt_seek(Cpu *cpu, TitleFile *file, int64_t delta, u32 origin) {
     u64 position;
     u32 error = title_file_offset(file, delta, origin, &position);
     if (error) {
         title_stream_errno(cpu, NULL, title_file_errno(error));
+        return 0;
+    }
+    error = title_file_flush(file, 0);
+    if (error) {
+        title_stream_errno(cpu, file, title_file_errno(error));
         return 0;
     }
     file->offset = position;

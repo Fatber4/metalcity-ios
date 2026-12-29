@@ -87,6 +87,29 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### Private CRT scratch and checked allocator preparation (0.4.29)
+
+The shared runtime supports binary create and truncate, buffered writes, flush, seek and reopen on the guest `T:\` drive. The iOS host translates guest names to local filenames inside a temporary directory owned by one combined diagnostic. The SSD remains read-only. Scratch storage supports up to eight named files per session, including the probe, 16 MiB per file and an 8 MiB cumulative guest write budget. File positions remain 64-bit. Writes beyond the quota or outside the scratch drive fail. Text streams, append and update modes, persistent output, and standard CRT streams remain unsupported. The device diagnostic checks scratch writes and Win32 and CRT SSD reads as separate stages.
+
+The CRT adapters add checked invalid-parameter dispatch, guest termination for the fatal path, thread-local errno access and bounded on-exit table registration. Current-thread pseudo-handles, priority state and checked stack limits are available on the supervised thread. These services adapt the pinned BareMetalVI-iOS POSIX CRT and thread interfaces to the existing guest boundary. Windows process scheduling, worker threads and the title's process entry remain outside the scope of the attached path. [Pinned UCRT runtime](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/ucrt/runtime.rs) · [Pinned thread interfaces](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/system.rs)
+
+| Reachable module | Windows IAT | Lifecycle or first unresolved import |
+| --- | ---: | --- |
+| VCRuntime140 | 41/41 | Attach and detach returned 1 |
+| Bink2Scarlett | 41/60 | `XMemFree` |
+| VCRuntime140_1 | 34/34 | Attach and detach returned 1 |
+| MSVCP140 | 92/187 | `_beginthreadex` |
+| XboxBvhBuilder | 45/57 | `D3D12SerializeVersionedRootSignature` |
+| FidelityFX loader | 22/22 | Attach and detach returned 1 |
+| libHttpClient.GDK | 107/198 | `__stdio_common_vsprintf` |
+| Main executable | 306/587 | `CreateThread` |
+
+The runtime binds 688/1,186 ordinary imports, leaving 498 slots across 421 distinct provider and symbol pairs. The checked slice contains seven of 440,610 lifted executable functions, including both XMem hook wrappers and their two direct callees. The allocator subset has two functions with indirect dispatch and three further direct targets outside the slice. XMem binding requires verified dynamic targets and title heap initialization. Worker-thread startup needs its own stack, TEB, TLS and execution scope before any thread creation adapter can be bound.
+
+BareMetalVI-iOS `root.rs::serialize_versioned` delegates to `rootser.rs::serialize_to`, which serializes root-signature versions 1.0 and 1.1 and owns a native blob. The checked guest adapter still needs validation for nested parameters, ranges and samplers, plus guest-dispatchable `QueryInterface`, `AddRef`, `Release`, `GetBufferPointer` and `GetBufferSize` methods with separately owned guest-readable blob bytes. [Pinned root serializer and blob methods](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-gpu/src/rootser.rs)
+
+**LOCALLY VALIDATED — 0.4.29.** All 66 Windows tests passed. The two private runs verified both storage probes, 8/8 registered images, 598,282 executable relocations, three DLL lifecycles and zero live guest allocations or slots. They took 47.9 ms and 46.1 ms, and the Windows process peaked at about 320.3 MiB working set. Three static TLS blocks were installed. No real TLS callbacks or executable entry ran. The Swift scratch-storage tests are configured for the simulator job, and device results for 0.4.29 are pending. [Combined diagnostic and packaging](CONTROLLED_DLL_INITIALIZATION.md#combined-scratch-and-allocator-diagnostic-0429)
+
 ### Shared CRT and process services (0.4.28)
 
 **DEVICE VERIFIED — 0.4.27.** The iPhone 17 combined diagnostic registered 8/8 reachable images, checked 598,282 executable DIR64 relocations, bound 620/1,186 ordinary imports and installed three static TLS blocks. VCRuntime140, VCRuntime140_1 and the FidelityFX loader returned 1 on attach and detach. No real TLS callbacks or executable entry ran. The session finished with zero live guest allocations or slots. The combined run took 159.142 ms. Its peak sampled footprint was 778.8 MB and minimum sampled headroom was 5.24 GB.
@@ -106,7 +129,11 @@ The heap adapter shares one new-handler and allocation mode across the guest pro
 | libHttpClient.GDK | 101/198 | `fwrite` |
 | Main executable | 294/587 | `CreateThread` |
 
-**LOCALLY VALIDATED — 0.4.28.** All 66 Windows tests passed, including CRT ownership, error indicators, checked allocation callbacks and a native Win64 UCRT comparison for 64-bit positioning. Two private Windows sessions passed the Win32 and CRT SSD probe, bound 659/1,186 slots and finished with zero live allocations or slots. Both preserved the same three DLL lifecycles. The sessions took 49.3 ms and 50.1 ms, and the process peak working set was about 319.5 MiB. No real TLS callbacks ran. The executable entry stayed gated. A total of 527 unresolved slots represent 437 distinct provider and symbol pairs. iPhone verification of this build is pending.
+**LOCALLY VALIDATED — 0.4.28.** All 66 Windows tests passed, including CRT ownership, error indicators, checked allocation callbacks and a native Win64 UCRT comparison for 64-bit positioning. Two private Windows sessions passed the Win32 and CRT SSD probe, bound 659/1,186 slots and finished with zero live allocations or slots. Both preserved the same three DLL lifecycles. The sessions took 49.3 ms and 50.1 ms, and the process peak working set was about 319.5 MiB. No real TLS callbacks ran. The executable entry stayed gated. A total of 527 unresolved slots represent 437 distinct provider and symbol pairs.
+
+**DEVICE VERIFIED — reported 0.4.28 iPhone 17 run.** The Win32 and CRT binary SSD stream probe passed, and the 659/1,186 live bindings matched the Windows plan. The main executable mapped with 598,282 relocations and 294/587 bindings. Three TLS blocks were installed, and no real TLS callbacks ran. VCRuntime140, VCRuntime140_1 and the FidelityFX loader returned 1 on attach and detach. Cleanup reported zero live guest allocations and slots. The executable entry stayed gated. The excerpt does not contain the build banner, signing method, SSD identity totals or a second run.
+
+The reported combined diagnostic took 154.334 ms. The outer sampler began at 228.6 MB, observed a 498.5 MB peak and recorded at least 5.51 GB headroom. The 0.4.27 run began at 470.9 MB and peaked at 778.8 MB. The lower starting footprint makes these runs unsuitable for attributing the peak difference to the chunk autorelease change alone. The excerpt omits the dedicated SSD identity footprint line. The final footprint sample remained at 498.5 MB after temporary resource release, even though guest allocation and slot counts reached zero.
 
 The private executable audit found two allocation-hook targets outside the checked slice. Each wrapper leads to another direct target. The upstream `modules/xmem.rs` routes general allocation and release through that table. Using the default CPU heap in its place could mismatch the title's allocation ownership. The upstream `baremetal-gpu/src/rootser.rs` serializer returns an `ID3DBlob` with native methods. Integration requires guest pointer and count validation, a guest-callable blob interface and lifetime tracking. Both groups remain unbound. The executable has three checked roots and four direct targets outside the slice. The main entry and TLS callbacks stay gated. [Pinned XMem](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/modules/xmem.rs) · [Pinned root serializer](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-gpu/src/rootser.rs)
 
