@@ -15,13 +15,14 @@ import title_inspection as inspection
 
 class CombinedPackageTests(unittest.TestCase):
     def test_process_framework_requires_the_process_aware_app(self):
-        for version, supported, interop in ((2, inspection.STORAGE_EXPORT, False),
-                                            (3, inspection.WRITABLE_EXPORT, False),
-                                            (3, inspection.WRITABLE_EXPORT, True)):
-            with self.subTest(version=version, interop=interop):
-                self.assert_process_framework_markers(version, supported, interop)
+        for version, supported, interop, workers in ((2, inspection.STORAGE_EXPORT, False, False),
+                                                     (3, inspection.WRITABLE_EXPORT, False, False),
+                                                     (3, inspection.WRITABLE_EXPORT, True, False),
+                                                     (3, inspection.WRITABLE_EXPORT, True, True)):
+            with self.subTest(version=version, interop=interop, workers=workers):
+                self.assert_process_framework_markers(version, supported, interop, workers)
 
-    def assert_process_framework_markers(self, version, supported, interop):
+    def assert_process_framework_markers(self, version, supported, interop, workers):
         directory = aot.ROOT / "build/title-inspection"
         directory.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=directory) as temporary:
@@ -30,6 +31,7 @@ class CombinedPackageTests(unittest.TestCase):
                 "schemaVersion": 1, "abiVersion": 2, "initializationEnabled": False,
                 "startupProcessVersion": version,
                 "startupInteropProbe": interop,
+                "supervisedWorkerProbe": workers,
             }
             binary = root / "analysis.dylib"
             binary.write_bytes(sample_macho(install_name=inspection.INSTALL_NAME,
@@ -39,6 +41,7 @@ class CombinedPackageTests(unittest.TestCase):
             variants = [(symbol[1:],) for symbol in (inspection.PROCESS_EXPORT, inspection.STORAGE_EXPORT,
                                                      inspection.WRITABLE_EXPORT)]
             variants.append((inspection.WRITABLE_EXPORT[1:], inspection.INTEROP_APP_MARKER))
+            variants.append((*variants[-1], inspection.WORKER_APP_MARKER))
             for index, markers in enumerate(variants):
                 source, output = root / f"generic-{index}.ipa", root / f"result-{index}.ipa"
                 with zipfile.ZipFile(source, "w") as archive:
@@ -49,7 +52,12 @@ class CombinedPackageTests(unittest.TestCase):
                     app.create_system = 3
                     app.external_attr = (stat.S_IFREG | 0o755) << 16
                     archive.writestr(app, sample_macho(library=False) + b"\0" + b"\0".join(markers))
-                if supported[1:] not in markers or (interop and inspection.INTEROP_APP_MARKER not in markers):
+                expected = {supported[1:]}
+                if interop:
+                    expected.add(inspection.INTEROP_APP_MARKER)
+                if workers:
+                    expected.add(inspection.WORKER_APP_MARKER)
+                if not expected.issubset(markers):
                     with self.assertRaisesRegex(ValueError, "predates the requested diagnostic"):
                         inspection.package(source, root, output)
                     self.assertFalse(output.exists())

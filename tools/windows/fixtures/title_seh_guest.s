@@ -286,6 +286,58 @@ tls_fixture_callback:
 tls_callback_return:
         retq
 
+        .globl thread_loop
+thread_loop:
+        testq   %rcx, %rcx
+        je      thread_loop_return
+        addq    $1, %rax
+        jmp     thread_loop
+thread_loop_return:
+        retq
+
+        .globl thread_create_guest
+        .seh_proc thread_create_guest
+thread_create_guest:
+        subq    $56, %rsp
+        .seh_stackalloc 56
+        .seh_endprologue
+        movq    %r8, %r10
+        andl    $0x7fffffff, %r8d
+        movq    %r8, 32(%rsp)
+        movl    $0, 48(%rsp)
+        leaq    48(%rsp), %rax
+        movq    %rax, 40(%rsp)
+        movq    %rcx, %r8
+        movq    %rdx, %r9
+        xorl    %ecx, %ecx
+        xorl    %edx, %edx
+        testl   %r10d, %r10d
+        js      thread_begin_crt
+        callq   *__imp_CreateThread(%rip)
+        jmp     thread_created
+thread_begin_crt:
+        callq   *__imp__beginthreadex(%rip)
+thread_created:
+        cmpl    $0, 48(%rsp)
+        jne     thread_create_return
+        xorl    %eax, %eax
+thread_create_return:
+        addq    $56, %rsp
+        retq
+        .seh_endproc
+
+        .globl thread_exit_guest
+        .seh_proc thread_exit_guest
+thread_exit_guest:
+        subq    $40, %rsp
+        .seh_stackalloc 40
+        .seh_endprologue
+        callq   *__imp__endthreadex(%rip)
+        int3
+        addq    $40, %rsp
+        retq
+        .seh_endproc
+
         .data
 seh_mode:       .long 0
 seh_cleanups:   .long 0

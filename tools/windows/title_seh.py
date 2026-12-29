@@ -15,10 +15,10 @@ IMPORTS = {
     "api-ms-win-core-errorhandling-l1-1-0.dll": ("RaiseException",),
     "api-ms-win-core-rtlsupport-l1-1-0.dll": ("RtlUnwind", "RtlUnwindEx"),
     "api-ms-win-crt-heap-l1-1-0.dll": ("malloc", "free"),
-    "api-ms-win-crt-runtime-l1-1-0.dll": ("_crt_atexit", "_cexit"),
+    "api-ms-win-crt-runtime-l1-1-0.dll": ("_crt_atexit", "_cexit", "_beginthreadex", "_endthreadex"),
     "api-ms-win-core-fibers-l1-1-0.dll": ("FlsAlloc",),
     "api-ms-win-core-synch-l1-1-0.dll": ("InitializeCriticalSectionEx", "EnterCriticalSection"),
-    "api-ms-win-core-processthreads-l1-1-0.dll": ("TerminateProcess",),
+    "api-ms-win-core-processthreads-l1-1-0.dll": ("TerminateProcess", "CreateThread"),
 }
 
 
@@ -52,7 +52,8 @@ def build_fixture(experiment, compiler, scratch, llvm):
     ios.run_tool([clang, "--target=x86_64-pc-windows-msvc", "-c",
                   ios.FIXTURES / "title_seh_guest.s", "-o", obj])
     ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/timestamp:0", "/export:seh_guest", "/export:memory_guest",
-                  "/export:tls_probe", "/export:tls_fixture_callback",
+                  "/export:tls_probe", "/export:tls_fixture_callback", "/export:thread_loop",
+                  "/export:thread_create_guest", "/export:thread_exit_guest",
                   f"/out:{pe}", obj, *libraries])
     # A separate process contains a failed native exception test.
     experiment.command("lift", "native-seh-reference", [sys.executable, __file__, pe])
@@ -179,7 +180,7 @@ def windows_lifted_reference(path, identity, export, *module_names):
         status = run(identity.encode("ascii"), *outputs)
         if status:
             raise ValueError(f"Windows lifted exception diagnostic failed with inspection status {status}")
-    print("Lifted Windows exception 11/11, memory/rollback 9/9 and static TLS isolation passed twice.")
+    print("Lifted Windows exception 11/11, memory/rollback 9/9, static TLS isolation and supervised workers passed twice.")
 
 
 def windows_attach_reference(path, identity):

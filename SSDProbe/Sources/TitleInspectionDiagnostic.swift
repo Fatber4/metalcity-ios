@@ -78,6 +78,7 @@ enum TitleInspectionDiagnostic {
         let exceptionDispatchChecks: UInt32?
         let memoryRollbackChecks, controlledAttachVersion: UInt32?
         let staticTLSFixtureVersion: UInt32?
+        let supervisedWorkerProbe: Bool?
         let attachModuleNames: [String: String]?
         let startupModules: [StartupModule]?
         let libraryBytes: UInt64?
@@ -257,7 +258,7 @@ enum TitleInspectionDiagnostic {
                     }
                 }
                 if manifest.memoryRollbackChecks == 9 {
-                    if status == 0 || status == 40 {
+                    if status == 0 || status >= 40 {
                         log.append("Checked lifted memory and CRT rollback PASS, 9/9")
                     } else if (31...39).contains(status) {
                         log.append("Checked lifted memory and CRT rollback FAIL, case \(status - 30)/9")
@@ -266,8 +267,17 @@ enum TitleInspectionDiagnostic {
                     }
                 }
                 if manifest.staticTLSFixtureVersion == 1 {
-                    let result = status == 0 ? "PASS" : (status == 40 ? "FAIL" : "NOT RUN")
+                    let result = status == 0 || status > 40 ? "PASS" : (status == 40 ? "FAIL" : "NOT RUN")
                     log.append("Synthetic static TLS setup, notifications, thread isolation and rollback \(result)")
+                }
+                if manifest.supervisedWorkerProbe == true {
+                    if status == 0 {
+                        log.append("Supervised synthetic workers PASS (TLS, wait/resume, exit, budget, cancellation and join)")
+                    } else if (41...46).contains(status) {
+                        log.append("Supervised synthetic workers FAIL, case \(status - 40)/6")
+                    } else {
+                        log.append("Supervised synthetic workers NOT RUN")
+                    }
                 }
                 log.append("Primary DLL")
                 if manifest.pairDetailsVersion == 2 {

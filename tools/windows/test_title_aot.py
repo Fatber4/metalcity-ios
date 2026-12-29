@@ -1,5 +1,6 @@
 import ctypes
 import json
+import math
 from io import BytesIO
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from analyze_title import inspect_module, PE
@@ -18,7 +20,7 @@ import aot_fixture as aot
 import aot_multimodule as multi
 import ios_toolchain as ios
 from title_aot import Experiment, MAX_IMAGE, run, select_module
-from title_executable import function_at, image_layout
+from title_executable import allocation_hook_slice, function_at, image_layout
 from title_import_resolver import ImportResolver
 from title_unwind_metadata import audit_unwind_metadata
 import title_inspection
@@ -33,6 +35,25 @@ def module(path, code=4096, image=32768, tls=False):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_allocator_slice_keeps_validated_frontiers_when_next_is_too_large(self):
+        fake_pe = SimpleNamespace(base=0x10000, at=lambda *_: (0x11000, 0x12000),
+                                  contains_section=lambda rva, *_: 0x1000 <= rva <= 0x4000)
+        export = {"names": ["__XMemAllocationHooks__"], "rva": 0x3000, "forwarded": False}
+        bodies = {
+            0x1000: "f_1001(c);", 0x2000: "rt_dispatch(c, target);",
+            0x1001: "f_1002(c);", 0x1002: "f_1003(c);",
+            0x1003: "".join(f"f_{value:x}(c);" for value in range(0x1010, 0x1030)),
+        }
+        with patch("title_executable.entry_sources",
+                   side_effect=lambda _, roots: {root: bodies[root] for root in roots}):
+            plan, selected = allocation_hook_slice(fake_pe, [export], Path("private"))
+        self.assertEqual(selected, bodies)
+        self.assertEqual(plan["checkedTargets"], 2)
+        self.assertEqual(plan["checkedDirectCallees"], 3)
+        self.assertEqual(plan["directTargetsOutsideSlice"], 32)
+        self.assertEqual(plan["targetsWithDynamicDispatch"], 1)
+        self.assertEqual(plan["directCoverageBlocker"], "next complete frontier exceeds the checked slice limit")
+
     @unittest.skipUnless(os.name == "nt", "uses the Windows file host")
     def test_startup_file_host_confirms_descriptor_and_detects_changes(self):
         from title_group_reference import file_host
@@ -522,6 +543,8 @@ class PinnedToolchainTests(unittest.TestCase):
                 finally:
                     native_errno[0] = saved_errno
                 self.check_integer_conversions(compiled, ucrt)
+                self.check_c_locale_conversions(compiled, ucrt)
+                self.check_crt_math(compiled, ucrt)
                 from concurrent.futures import ThreadPoolExecutor
                 from threading import Barrier
                 self.assertEqual(compiled.title_critical_test_init(), 1)
@@ -584,6 +607,103 @@ class PinnedToolchainTests(unittest.TestCase):
                     offset = 0 if decimal else end.value - ctypes.addressof(data)
                     self.assertEqual(trial(data, ctypes.sizeof(data), kind, base, expected, offset, error),
                                      0, (name, value, base))
+        finally:
+            native_errno[0] = saved
+
+    def check_c_locale_conversions(self, compiled, ucrt):
+        trial = compiled.title_c_locale_test
+        trial.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
+                          ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int)]
+        trial.restype = ctypes.c_uint64
+        ucrt.setlocale.argtypes, ucrt.setlocale.restype = [ctypes.c_int, ctypes.c_char_p], ctypes.c_char_p
+        original_locale, native_errno = ucrt.setlocale(0, None), ucrt._errno()
+        saved = native_errno[0]
+        self.assertEqual(ucrt.setlocale(0, b"C"), b"C")
+        try:
+            for mode, name, inputs in (
+                (0, "wcstombs", ["ABC", "", "a\u00ffz", "a\u0100z", "a\ud800z"]),
+                (1, "mbstowcs", [b"ABC", b"", b"a\xffz"]),
+            ):
+                native = getattr(ucrt, name)
+                native.argtypes, native.restype = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t], ctypes.c_size_t
+                for value in inputs:
+                    data = ctypes.create_unicode_buffer(value) if mode == 0 else ctypes.create_string_buffer(value)
+                    for count in (0, 1, 3, 5):
+                        for query in (False, True):
+                            out = ctypes.create_string_buffer(b"@" * 16)
+                            expected = ctypes.create_string_buffer(b"@" * 16)
+                            native_errno[0] = 0
+                            result = native(None if query else expected, data, count)
+                            error = ctypes.c_int()
+                            observed = trial(mode, data, ctypes.sizeof(data), None if query else out,
+                                             16, count, ctypes.byref(error))
+                            self.assertEqual((observed, error.value, out.raw), (result, native_errno[0], expected.raw),
+                                             (name, value, count, query))
+            for mode, name, width in ((2, "btowc", 16), (3, "wctob", 32)):
+                native = getattr(ucrt, name)
+                native.argtypes = [ctypes.c_int if mode == 2 else ctypes.c_uint16]
+                native.restype = ctypes.c_uint16 if mode == 2 else ctypes.c_uint32
+                for value in (-1, 0, 0x7f, 0x80, 0xff, 0x100, 0xffff):
+                    error = ctypes.c_int()
+                    result = trial(mode, None, 0, None, 0, value & 0xFFFFFFFF, ctypes.byref(error))
+                    self.assertEqual(result, native(value), (name, width, value))
+            ucrt.strerror.argtypes, ucrt.strerror.restype = [ctypes.c_int], ctypes.c_char_p
+            for value in range(-1, 142):
+                out, error = ctypes.create_string_buffer(64), ctypes.c_int()
+                self.assertEqual(trial(4, None, 0, out, 64, value & 0xFFFFFFFF, ctypes.byref(error)), 1)
+                self.assertEqual(out.value, ucrt.strerror(value), value)
+        finally:
+            ucrt.setlocale(0, original_locale)
+            native_errno[0] = saved
+
+    def check_crt_math(self, compiled, ucrt):
+        trial = compiled.title_math_test
+        trial.argtypes = [ctypes.c_uint, ctypes.c_uint64, ctypes.c_uint64,
+                          ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+        trial.restype = ctypes.c_uint64
+        native_errno = ucrt._errno()
+        saved = native_errno[0]
+        try:
+            for mode, (name, vectors) in enumerate((
+                ("ceilf", [(-0.2, 0), (1.25, 0)]),
+                ("log", [(1.0, 0), (0.0, 0), (-1.0, 0), (float("nan"), 0)]),
+                ("logf", [(1.0, 0), (0.0, 0), (-1.0, 0)]),
+                ("pow", [(3.0, 2.0), (-2.0, 0.5), (1e200, 2), (1e-200, 2)]),
+                ("powf", [(3.0, 2), (0.0, -2), (1e20, 2), (1e-30, 2)]),
+                ("ldexp", [(1.5, 2), (1.0, 1024), (1.0, -1100)]),
+                ("frexp", [(1.5, 0), (-1e-310, 0), (float("inf"), 0), (float("nan"), 0)]),
+            )):
+                dtype, code = ((ctypes.c_float, "f") if name.endswith("f") else (ctypes.c_double, "d"))
+                native = getattr(ucrt, name)
+                native.restype = dtype
+                native.argtypes = [dtype]
+                if mode in (3, 4):
+                    native.argtypes += [dtype]
+                elif mode == 5:
+                    native.argtypes += [ctypes.c_int]
+                elif mode == 6:
+                    native.argtypes += [ctypes.POINTER(ctypes.c_int)]
+                for a, b in vectors:
+                    expected_exp, observed_exp, observed_errno = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+                    native_errno[0] = 0
+                    second = b & 0xFFFFFFFF if mode == 5 else int.from_bytes(struct.pack("<" + code, b), "little")
+                    if mode == 6:
+                        expected = native(a, ctypes.byref(expected_exp))
+                    elif len(native.argtypes) == 2:
+                        expected = native(a, b)
+                    else:
+                        expected = native(a)
+                    expected_errno = native_errno[0]
+                    raw = trial(mode, int.from_bytes(struct.pack("<" + code, a), "little"), second,
+                                ctypes.byref(observed_exp), ctypes.byref(observed_errno))
+                    observed = struct.unpack_from("<" + code, raw.to_bytes(8, "little"))[0]
+                    if math.isnan(expected):
+                        self.assertTrue(math.isnan(observed), name)
+                    else:
+                        self.assertEqual(observed, expected, (name, a, b))
+                        self.assertEqual(math.copysign(1, observed), math.copysign(1, expected), name)
+                    self.assertEqual((observed_errno.value, observed_exp.value),
+                                     (expected_errno, expected_exp.value), (name, a, b))
         finally:
             native_errno[0] = saved
 

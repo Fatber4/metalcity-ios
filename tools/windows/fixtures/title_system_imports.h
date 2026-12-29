@@ -194,6 +194,21 @@ enum TitleImportKind {
     TITLE_IMPORT_WTOI,
     TITLE_IMPORT_CRITICAL_TRY,
     TITLE_IMPORT_CV_SLEEP_CS,
+    TITLE_IMPORT_WCSTOMBS,
+    TITLE_IMPORT_MBSTOWCS,
+    TITLE_IMPORT_BTOWC,
+    TITLE_IMPORT_WCTOB,
+    TITLE_IMPORT_STRERROR,
+    TITLE_IMPORT_CEILF,
+    TITLE_IMPORT_LOG,
+    TITLE_IMPORT_LOGF,
+    TITLE_IMPORT_POW,
+    TITLE_IMPORT_POWF,
+    TITLE_IMPORT_LDEXP,
+    TITLE_IMPORT_FREXP,
+    TITLE_IMPORT_WORKER_CREATE,
+    TITLE_IMPORT_WORKER_BEGIN_CRT,
+    TITLE_IMPORT_WORKER_END_CRT,
     TITLE_IMPORT_LIMIT
 };
 
@@ -207,6 +222,7 @@ typedef struct {
     u64 invalidParameterHandler;
     int inInvalidParameter;
     int threadPriority;
+    char crtMessage[64];
 } TitleThreadContext;
 
 /* The bounded runtime owns this record. The CRT field is outside the TEB. */
@@ -797,6 +813,8 @@ static void title_processor_feature_import(Cpu *cpu) {
 #include "title_crt_parameters.h"
 #include "title_crt_secure_strings.h"
 #include "title_crt_integer_imports.h"
+#include "title_crt_locale_imports.h"
+#include "title_crt_math_imports.h"
 #include "title_root_signature.h"
 #include "title_xmem_query.h"
 #include "title_diagnostic_imports.h"
@@ -879,6 +897,9 @@ static void title_virtual_unwind_import(Cpu *cpu);
 static void title_raise_exception_import(Cpu *cpu);
 static void title_rtl_unwind_import(Cpu *cpu);
 static void title_rtl_unwind_ex_import(Cpu *cpu);
+static void title_worker_create_import(Cpu *cpu);
+static void title_worker_begin_crt_import(Cpu *cpu);
+static void title_worker_end_crt_import(Cpu *cpu);
 #include "title_checked_runtime.h"
 
 /* Matches upstream _seh_filter_dll for the default DLL CRT policy.
@@ -982,6 +1003,9 @@ static const struct {
     [TITLE_IMPORT_RAISE_EXCEPTION] = {"api-ms-win-core-errorhandling-l1-1-0.dll!RaiseException", title_raise_exception_import},
     [TITLE_IMPORT_RTL_UNWIND] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlUnwind", title_rtl_unwind_import},
     [TITLE_IMPORT_RTL_UNWIND_EX] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlUnwindEx", title_rtl_unwind_ex_import},
+    [TITLE_IMPORT_WORKER_CREATE] = {"CreateThread", title_worker_create_import},
+    [TITLE_IMPORT_WORKER_BEGIN_CRT] = {"_beginthreadex", title_worker_begin_crt_import},
+    [TITLE_IMPORT_WORKER_END_CRT] = {"_endthreadex", title_worker_end_crt_import},
 #endif
     [TITLE_IMPORT_COPY] = {"vcruntime140.dll!memcpy", title_copy_import},
     [TITLE_IMPORT_COUNTER] = {"api-ms-win-core-profile-l1-1-0.dll!QueryPerformanceCounter", title_counter_import},
@@ -1057,6 +1081,18 @@ static const struct {
     [TITLE_IMPORT_WTOI] = {"_wtoi", title_wtoi_import},
     [TITLE_IMPORT_CRITICAL_TRY] = {"TryEnterCriticalSection", title_critical_try_import},
     [TITLE_IMPORT_CV_SLEEP_CS] = {"SleepConditionVariableCS", title_cv_sleep_cs_import},
+    [TITLE_IMPORT_WCSTOMBS] = {"wcstombs", title_wcstombs_import},
+    [TITLE_IMPORT_MBSTOWCS] = {"mbstowcs", title_mbstowcs_import},
+    [TITLE_IMPORT_BTOWC] = {"btowc", title_btowc_import},
+    [TITLE_IMPORT_WCTOB] = {"wctob", title_wctob_import},
+    [TITLE_IMPORT_STRERROR] = {"strerror", title_strerror_import},
+    [TITLE_IMPORT_CEILF] = {"ceilf", title_ceilf_import},
+    [TITLE_IMPORT_LOG] = {"log", title_log_import},
+    [TITLE_IMPORT_LOGF] = {"logf", title_logf_import},
+    [TITLE_IMPORT_POW] = {"pow", title_pow_import},
+    [TITLE_IMPORT_POWF] = {"powf", title_powf_import},
+    [TITLE_IMPORT_LDEXP] = {"ldexp", title_ldexp_import},
+    [TITLE_IMPORT_FREXP] = {"frexp", title_frexp_import},
     [TITLE_IMPORT_SERIALIZE_ROOT_SIGNATURE] = {"d3d12_xs.dll!D3D12SerializeVersionedRootSignature", title_serialize_root_signature_import},
     [TITLE_IMPORT_XMEM_VIRTUAL_QUERY] = {"xmem.dll!XMemVirtualQuery", title_xmem_virtual_query_import},
     [TITLE_IMPORT_WCS_CPY_S] = {"wcscpy_s", title_wcs_cpy_s_import},

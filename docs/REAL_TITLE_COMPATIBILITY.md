@@ -6,6 +6,8 @@ The Windows 0.4.29 diagnostic adds checked CRT failure handling and binary write
 
 In the Windows 0.4.31 diagnostic, XboxBvhBuilder resolves all 57 of its imports and remains gated by MSVCP140. The runtime verifies static TLS setup separately from real TLS callback invocation. Guest workers and title-owned allocation still require verified startup and teardown before more real entry points become eligible. [0.4.31 runtime results](FULL_TITLE_AOT.md#shared-synchronization-and-crt-services-0431)
 
+The 0.4.32 diagnostic drives the Windows thread ABI through a synthetic lift and exercises normal return, explicit CRT exit, cancellation and joined teardown. Commercial worker imports still require integration with the shared process and module lifecycle. The wider allocator slice verifies additional code coverage while the actual indirect targets and heap ownership remain open. [0.4.32 runtime results](FULL_TITLE_AOT.md#supervised-workers-and-crt-services-0432)
+
 The 0.4.25 shared Windows session ran all three eligible DLL initializers together. The bounded compatibility layer now covers guest-owned realloc, per-thread errno, C-locale narrow character predicates and comparisons, checked UTF-16 length and duplication, and a performance-counter frequency matched to the guest clock. Native Windows differential tests validate the character operations. File and handle operations, guest thread creation and graphics retain their own unresolved classifications. [Shared startup results](FULL_TITLE_AOT.md#shared-guarded-dll-startup-0425)
 
 Run the inventory locally from the repository root. Supply a fresh output directory outside the game folder.

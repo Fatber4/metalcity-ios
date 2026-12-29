@@ -12,6 +12,7 @@ from title_startup_audit import contained, source_file_receipts
 
 DIRECT = re.compile(r"\bf_([0-9a-f]+)\(c\)")
 TOKEN = re.compile(rb'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*|[{}]', re.S)
+HOOK_SLICE_LIMIT = 32
 
 
 def function_at(data, start):
@@ -90,18 +91,27 @@ def allocation_hook_slice(pe, exports, work):
         if not all(pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in targets):
             raise ValueError("allocation hook target is outside executable guest code")
         hooks = entry_sources(work, targets)
-        frontier = hooks.copy()
-        for _ in range(2):
-            direct = {int(value, 16) for body in frontier.values() for value in DIRECT.findall(body)}
-            callees = direct.difference(hooks)
-            if len(hooks) + len(callees) > 16 or not all(
-                pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in callees
-            ):
-                raise ValueError("allocation hook direct calls exceed the checked slice limit")
-            frontier = entry_sources(work, callees)
-            hooks.update(frontier)
     except ValueError as error:
         return {"present": True, "blocker": str(error)}, {}
+    frontier = hooks
+    coverage_blocker = None
+    while frontier:
+        direct = {int(value, 16) for body in frontier.values() for value in DIRECT.findall(body)}
+        callees = direct.difference(hooks)
+        if not callees:
+            break
+        if len(hooks) + len(callees) > HOOK_SLICE_LIMIT:
+            coverage_blocker = "next complete frontier exceeds the checked slice limit"
+            break
+        if not all(pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in callees):
+            coverage_blocker = "direct target leaves executable guest code"
+            break
+        try:
+            frontier = entry_sources(work, callees)
+        except ValueError as error:
+            coverage_blocker = str(error)
+            break
+        hooks.update(frontier)
     direct_targets = {int(value, 16) for body in hooks.values() for value in DIRECT.findall(body)}
     return {
         "present": True, "tableRVA": rva, "targets": sorted(targets),
@@ -109,6 +119,7 @@ def allocation_hook_slice(pe, exports, work):
         "checkedTargets": len(targets), "checkedDirectCallees": len(hooks) - len(targets),
         "targetsWithDynamicDispatch": sum(bool(re.search(r"\brt_dispatch\s*\(", body)) for body in hooks.values()),
         "directTargetsOutsideSlice": len(direct_targets.difference(hooks)),
+        "directCoverageBlocker": coverage_blocker,
     }, hooks
 
 

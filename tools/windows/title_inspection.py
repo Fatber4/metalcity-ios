@@ -33,6 +33,7 @@ PROCESS_EXPORT = b"_metalcity_attempt_title_process_v1"
 STORAGE_EXPORT = b"_metalcity_attempt_title_process_v2"
 WRITABLE_EXPORT = b"_metalcity_attempt_title_process_v3"
 INTEROP_APP_MARKER = b"MetalCity checked runtime interoperability v1"
+WORKER_APP_MARKER = b"Supervised synthetic workers PASS"
 GROUP_MAX_LIBRARY = 128 * 1024 * 1024
 RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
 INITIALIZATION_REPORT_MARKER = b"MetalCity DLL initialization readiness v1"
@@ -618,6 +619,26 @@ for kind, handler, symbol, signature in (
     )
     CRT_KINDS.add(kind)
 
+for kind, handler, symbol, contract, signature, policy in (
+    ("WCSTOMBS", "wcstombs", "wcstombs", "convert", "size_t (char *, const wchar_t *, size_t)", "checked C-locale byte conversion"),
+    ("MBSTOWCS", "mbstowcs", "mbstowcs", "convert", "size_t (wchar_t *, const char *, size_t)", "checked C-locale byte conversion"),
+    ("BTOWC", "btowc", "btowc", "convert", "wint_t (int)", "C-locale byte or WEOF"),
+    ("WCTOB", "wctob", "wctob", "convert", "int (wint_t)", "C-locale byte or EOF"),
+    ("STRERROR", "strerror", "strerror", "string", "char *(int)", "Windows C-locale error text in guest-owned thread storage"),
+    ("CEILF", "ceilf", "ceilf", "math", "float (float)", "typed XMM return"),
+    ("LOG", "log", "log", "math", "double (double)", "typed XMM and guest errno"),
+    ("LOGF", "logf", "logf", "math", "float (float)", "typed XMM and guest errno"),
+    ("POW", "pow", "pow", "math", "double (double, double)", "typed XMM and guest errno"),
+    ("POWF", "powf", "powf", "math", "float (float, float)", "typed XMM and guest errno"),
+    ("LDEXP", "ldexp", "ldexp", "math", "double (double, int)", "typed XMM, Win64 exponent and guest errno"),
+    ("FREXP", "frexp", "frexp", "math", "double (double, int *)", "typed XMM and checked exponent output"),
+):
+    CHECKED_BINDINGS[f"api-ms-win-crt-{contract}-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API, policy,
+        f"{POSIX}/ucrt/{contract}.rs::{symbol}",
+    )
+    CRT_KINDS.add(kind)
+
 # The direct Kernel32 name and its public API-set contract share the same
 # Win64 signature. Only explicit aliases reuse the existing guest policy.
 for contract, symbols in (
@@ -1117,7 +1138,16 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                                              [0] * len(dep_bindings), dep_pe.name, dep_meta, dependency_resume)
         primary_resume = prepare_resume_points(sorted(scratch.glob("tu_*.c")), scratch / "table.c", preferred)
         seh_data, seh_meta, seh_functions, seh_sources = build_fixture(experiment, compiler, scratch, llvm)
-        seh_bindings = [binding_for(row) for row in seh_meta["imports"]]
+        # Allow these callbacks only in the project-owned worker fixture.
+        worker_fixture_kinds = {
+            ("api-ms-win-core-processthreads-l1-1-0.dll", "CreateThread"): "WORKER_CREATE",
+            ("api-ms-win-crt-runtime-l1-1-0.dll", "_beginthreadex"): "WORKER_BEGIN_CRT",
+            ("api-ms-win-crt-runtime-l1-1-0.dll", "_endthreadex"): "WORKER_END_CRT",
+        }
+        seh_bindings = []
+        for row in seh_meta["imports"]:
+            kind = worker_fixture_kinds.get((row["module"].lower(), row["function"]))
+            seh_bindings.append((kind,) if kind else binding_for(row))
         if not all(seh_bindings):
             raise ValueError("Synthetic exception fixture has an unsupported import")
         seh_inventory = dict(imports=seh_meta["imports"],
@@ -1136,6 +1166,9 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         memory_entry = next(row["rva"] for row in seh_meta["exports"] if "memory_guest" in row["names"])
         tls_entry = next(row["rva"] for row in seh_meta["exports"] if "tls_probe" in row["names"])
         tls_callback = next(row["rva"] for row in seh_meta["exports"] if "tls_fixture_callback" in row["names"])
+        thread_loop = next(row["rva"] for row in seh_meta["exports"] if "thread_loop" in row["names"])
+        thread_create = next(row["rva"] for row in seh_meta["exports"] if "thread_create_guest" in row["names"])
+        thread_exit = next(row["rva"] for row in seh_meta["exports"] if "thread_exit_guest" in row["names"])
         group_header = ""
         if startup_batch:
             from title_group_plan import build_group
@@ -1182,6 +1215,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         manifest["exceptionDispatchChecks"] = 1
         manifest["memoryRollbackChecks"] = 9
         manifest["staticTLSFixtureVersion"] = 1
+        manifest["supervisedWorkerProbe"] = True
         manifest["exceptionFixtureSHA256"] = sha256(seh_data).hexdigest()
         manifest["runtimeAdapterSourcesSHA256"] = {
             name: aot.digest(ios.FIXTURES / name) for name in (
@@ -1195,6 +1229,8 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
                 "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h",
                 "title_diagnostic_imports.h", "title_srw_imports.h", "title_crt_integer_imports.h",
+                "title_worker_session.h", "title_worker_probe.h",
+                "title_crt_locale_imports.h", "title_crt_math_imports.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -1256,6 +1292,9 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         header += f"#define TITLE_MEMORY_FIXTURE_ENTRY {memory_entry}u\n"
         header += f"#define TITLE_TLS_FIXTURE_ENTRY {tls_entry}u\n"
         header += f"#define TITLE_TLS_FIXTURE_CALLBACK {tls_callback}u\n"
+        header += f"#define TITLE_THREAD_LOOP {thread_loop}u\n"
+        header += f"#define TITLE_THREAD_CREATE {thread_create}u\n"
+        header += f"#define TITLE_THREAD_EXIT {thread_exit}u\n"
         header += f"#define TITLE_ATTACH_ELIGIBLE {int(attach_eligible)}\n"
         header += group_header
         # Upstream emits primary names unprefixed.
@@ -1277,7 +1316,9 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                      "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
                      "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
                      "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h",
-                     "title_diagnostic_imports.h", "title_srw_imports.h", "title_crt_integer_imports.h"):
+                     "title_diagnostic_imports.h", "title_srw_imports.h", "title_crt_integer_imports.h",
+                     "title_worker_session.h", "title_worker_probe.h",
+                     "title_crt_locale_imports.h", "title_crt_math_imports.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"
@@ -1321,7 +1362,9 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                     archive_providers=providers,
                     archive_host_symbols=("_posix_memalign", "__Unwind_Resume", "_memmove", "_memcmp"),
                     extra_host_symbols=("_arc4random_buf", "_calloc", "_clock_gettime", "_free", "_getpid", "_memcmp", "_nanosleep", "_strcmp",
-                                        "_pthread_mutex_init", "_pthread_mutex_destroy", "_pthread_mutex_trylock", "__longjmp"))
+                                        "_pthread_mutex_init", "_pthread_mutex_destroy", "_pthread_mutex_trylock",
+                                        "_pthread_create", "_pthread_join", "_ceilf", "_log", "_logf", "_pow",
+                                        "_powf", "_ldexp", "_frexp", "_strlen", "__longjmp"))
 
     if not title_aot.run(experiment, pe_path, dict(path=pe_path.name, sha256=prior["inputSHA256"]),
                          compiler, upstream, llvm, None, inspection_adapter=adapt):
@@ -1372,20 +1415,23 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
                       required_exports=exports, forbid_initializers=True)
     if manifest.get("startupInteropProbe") is True and WRITABLE_EXPORT not in exports:
         raise ValueError("The checked runtime probe requires startup process ABI v3")
+    marker = (WRITABLE_EXPORT[1:] if WRITABLE_EXPORT in exports else
+              STORAGE_EXPORT[1:] if STORAGE_EXPORT in exports else
+              PROCESS_EXPORT[1:] if PROCESS_EXPORT in exports else
+              GROUP_EXPORT[1:] if GROUP_EXPORT in exports else
+              ATTACH_EXPORT[1:] if ATTACH_EXPORT in exports else
+              INITIALIZATION_MEMORY_MARKER if require_memory_report else
+              INITIALIZATION_REPORT_MARKER if require_initialization_report else
+              RUNTIME_REPORT_MARKER if require_runtime_report else
+              (PAIR_DETAILS_EXPORT if require_pair_diagnostics else EXPORTS[0])[1:])
+    markers = (marker,)
+    if manifest.get("startupInteropProbe") is True:
+        markers += (INTEROP_APP_MARKER,)
+    if manifest.get("supervisedWorkerProbe") is True:
+        markers += (WORKER_APP_MARKER,)
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
-                       maximum_library=maximum,
-                       required_app_marker=((WRITABLE_EXPORT[1:], INTEROP_APP_MARKER)
-                                            if manifest.get("startupInteropProbe") is True else
-                                            WRITABLE_EXPORT[1:] if WRITABLE_EXPORT in exports else
-                                            STORAGE_EXPORT[1:] if STORAGE_EXPORT in exports else
-                                            PROCESS_EXPORT[1:] if PROCESS_EXPORT in exports else
-                                            GROUP_EXPORT[1:] if GROUP_EXPORT in exports else
-                                            ATTACH_EXPORT[1:] if ATTACH_EXPORT in exports else
-                                            INITIALIZATION_MEMORY_MARKER if require_memory_report else
-                                            INITIALIZATION_REPORT_MARKER if require_initialization_report else
-                                            RUNTIME_REPORT_MARKER if require_runtime_report else
-                                            (PAIR_DETAILS_EXPORT if require_pair_diagnostics else EXPORTS[0])[1:]))
+                       maximum_library=maximum, required_app_marker=markers)
 
 
 def main():

@@ -281,6 +281,10 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
     if (title_session_context && title_session_teb == tl_gs &&
         !(required & ~0xc0000000u) && !(forbidden & 0xc0000000u) &&
         title_in_storage(ptr, width, &title_session_context->crtErrno, sizeof(u32))) return 1;
+    if (title_session_context && title_session_teb && title_session_teb == tl_gs &&
+        required == 0x40000000u && !(forbidden & 0x40000000u) &&
+        title_in_storage(ptr, width, title_session_context->crtMessage, sizeof title_session_context->crtMessage))
+        return 1;
 #ifdef TITLE_CHECKED_RUNTIME
     if (title_session_tls && title_session_teb && title_session_teb == tl_gs &&
         title_tls_access(title_session_tls, ptr, width, required, forbidden)) return 1;
@@ -641,6 +645,8 @@ static void clear_registry(void) {
 #ifdef TITLE_CHECKED_RUNTIME
 #include "title_checked_runtime_probe.h"
 #include "title_seh_probe.h"
+#include "title_worker_session.h"
+#include "title_worker_probe.h"
 #include "title_real_attach.h"
 #if TITLE_GROUP_ENABLED
 #include "title_group_runtime.h"
@@ -732,6 +738,11 @@ static int32_t verify(const char *identity, MetalCityTitleInspection *report, Me
     }
     if (!title_check_tls_fixture(&guest)) {
         status = 40;
+        goto cleanup;
+    }
+    int workers = title_check_workers(&guest);
+    if (workers) {
+        status = 40 + workers;
         goto cleanup;
     }
 #if TITLE_HAS_DEPENDENCY && TITLE_ATTACH_ELIGIBLE

@@ -11,6 +11,7 @@ typedef struct {
 } TitleBoundaryScope;
 
 static _Thread_local TitleBoundaryScope *title_boundary_active;
+static _Thread_local const uint32_t *title_boundary_cancel;
 
 static void title_boundary_stop(uint32_t outcome, uint32_t status) {
     TitleBoundaryScope *scope = title_boundary_active;
@@ -37,6 +38,8 @@ static void title_boundary_runtime_trap(const char *reason) {
 void __sanitizer_cov_trace_pc(void) {
     TitleBoundaryScope *scope = title_boundary_active;
     if (!scope) return;
+    if (title_boundary_cancel && __atomic_load_n(title_boundary_cancel, __ATOMIC_ACQUIRE))
+        title_boundary_stop(METALCITY_BOUNDARY_THREAD_CANCELLED, 0);
     if (scope->result->checks == scope->limit)
         title_boundary_stop(METALCITY_BOUNDARY_BUDGET, 0);
     uintptr_t frame = (uintptr_t)__builtin_frame_address(0);

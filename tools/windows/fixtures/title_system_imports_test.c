@@ -166,6 +166,52 @@ __declspec(dllexport) unsigned title_integer_conversion_test(const u8 *input, u3
 }
 
 static unsigned test_cv_ready;
+__declspec(dllexport) u64 title_c_locale_test(unsigned mode, const u8 *input, u32 bytes,
+        u8 *output, u32 capacity, unsigned count, int *error) {
+    u8 *guest_out = exception_storage + 128;
+    if (bytes > 128 || capacity > 64) return UINT64_MAX;
+    if (input) memcpy(exception_storage, input, bytes);
+    if (output) memset(guest_out, '@', capacity);
+    Cpu cpu = {.gs_base = (u64)test_crt.teb};
+    test_crt.crtErrno = 0;
+    if (mode < 2) {
+        cpu.r[1] = output ? (u64)guest_out : 0;
+        cpu.r[2] = (u64)exception_storage;
+        cpu.r[8] = count;
+        if (mode == 0) title_wcstombs_import(&cpu);
+        else title_mbstowcs_import(&cpu);
+        if (output) memcpy(output, guest_out, capacity);
+    } else {
+        cpu.r[1] = count;
+        if (mode == 2) title_btowc_import(&cpu);
+        else if (mode == 3) title_wctob_import(&cpu);
+        else {
+            title_strerror_import(&cpu);
+            if (output && cpu.r[0]) {
+                u32 length = (u32)strlen((const char *)cpu.r[0]) + 1;
+                if (length <= capacity) memcpy(output, (const void *)cpu.r[0], length);
+            }
+        }
+    }
+    *error = test_crt.crtErrno;
+    return mode == 4 ? cpu.r[0] != 0 : cpu.r[0];
+}
+
+__declspec(dllexport) u64 title_math_test(unsigned mode, u64 first, u64 second, int *exponent, int *error) {
+    void (*handlers[])(Cpu *) = {title_ceilf_import, title_log_import, title_logf_import, title_pow_import,
+        title_powf_import, title_ldexp_import, title_frexp_import};
+    if (mode >= sizeof handlers / sizeof *handlers) return UINT64_MAX;
+    Cpu cpu = {.gs_base = (u64)test_crt.teb};
+    test_crt.crtErrno = 0;
+    cpu.x[0].q[0] = first;
+    cpu.x[1].q[0] = second;
+    cpu.r[2] = mode == 6 ? (u64)exception_storage : second;
+    handlers[mode](&cpu);
+    if (mode == 6) *exponent = (int32_t)ld32(exception_storage);
+    *error = test_crt.crtErrno;
+    return cpu.x[0].q[0];
+}
+
 __declspec(dllexport) unsigned title_sync_test(unsigned role, int critical) {
     u8 *lock = exception_storage, *condition = lock + 64;
     Cpu cpu = {0};
