@@ -32,6 +32,7 @@ GROUP_EXPORT = b"_metalcity_attempt_title_group_v1"
 PROCESS_EXPORT = b"_metalcity_attempt_title_process_v1"
 STORAGE_EXPORT = b"_metalcity_attempt_title_process_v2"
 WRITABLE_EXPORT = b"_metalcity_attempt_title_process_v3"
+INTEROP_APP_MARKER = b"MetalCity checked runtime interoperability v1"
 GROUP_MAX_LIBRARY = 128 * 1024 * 1024
 RUNTIME_REPORT_MARKER = b"MetalCity runtime binding report v1"
 INITIALIZATION_REPORT_MARKER = b"MetalCity DLL initialization readiness v1"
@@ -493,6 +494,20 @@ CHECKED_BINDINGS = {
 }
 
 for kind, handler, symbol, signature in (
+    ("VSPRINTF", "vsprintf", "__stdio_common_vsprintf", "int (uint64_t, char *, size_t, const char *, void *, va_list)"),
+    ("VSWPRINTF", "vswprintf", "__stdio_common_vswprintf", "int (uint64_t, wchar_t *, size_t, const wchar_t *, void *, va_list)"),
+    ("VSWPRINTF_S", "vswprintf_s", "__stdio_common_vswprintf_s", "int (uint64_t, wchar_t *, size_t, const wchar_t *, void *, va_list)"),
+    ("VSNPRINTF_S", "vsnprintf_s", "__stdio_common_vsnprintf_s", "int (uint64_t, char *, size_t, size_t, const char *, void *, va_list)"),
+    ("VSNWPRINTF_S", "vsnwprintf_s", "__stdio_common_vsnwprintf_s", "int (uint64_t, wchar_t *, size_t, size_t, const wchar_t *, void *, va_list)"),
+    ("VFPRINTF", "vfprintf", "__stdio_common_vfprintf", "int (uint64_t, FILE *, const char *, void *, va_list)"),
+):
+    adapter = (kind, f"title_{handler}_import", signature, CRT_API,
+               "bounded checked Win64 arguments and C locale; stream writes require private scratch storage",
+               f"{POSIX}/ucrt/stdio.rs::{symbol}")
+    table = STARTUP_FILE_BINDINGS if kind == "VFPRINTF" else CHECKED_BINDINGS
+    table["api-ms-win-crt-stdio-l1-1-0.dll", symbol] = adapter
+    CRT_KINDS.add(kind)
+for kind, handler, symbol, signature in (
     ("REGISTER_ONEXIT", "register_onexit", "_register_onexit_function", "int (void *, void (*)(void))"),
     ("INVALID_PARAMETER", "invalid_parameter", "_invalid_parameter", "void (void *, void *, void *, unsigned, uintptr_t)"),
     ("INVALID_PARAMETER_NOINFO", "invalid_parameter_noinfo", "_invalid_parameter_noinfo", "void (void)"),
@@ -522,6 +537,32 @@ for kind, handler, symbol, signature, contract in (
                "active guest thread and isolated priority state", f"{POSIX}/system.rs::{symbol}")
     CHECKED_BINDINGS[f"api-ms-win-core-processthreads-{contract}.dll", symbol] = adapter
     CHECKED_BINDINGS["kernel32.dll", symbol] = adapter
+
+CHECKED_BINDINGS["d3d12_xs.dll", "D3D12SerializeVersionedRootSignature"] = (
+    "SERIALIZE_ROOT_SIGNATURE", "title_serialize_root_signature_import",
+    "HRESULT (const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *, ID3DBlob **, ID3DBlob **)",
+    MS_API + "d3d12/nf-d3d12-d3d12serializeversionedrootsignature",
+    "bounded upstream-compatible RTS0 payload and checked guest ID3DBlob ownership",
+    "crates/baremetal-gpu/src/rootser.rs::serialize_to",
+)
+CHECKED_BINDINGS["xmem.dll", "XMemVirtualQuery"] = (
+    "XMEM_VIRTUAL_QUERY", "title_xmem_virtual_query_import", "BOOL (HANDLE, const void *, void *)",
+    "https://github.com/Zapre/BareMetalVI-iOS/tree/e704259a1e9da89fb20d0daf8e182c8268bab8b3",
+    "isolated process and registered guest stack, image sections and heap; untracked addresses fail",
+    "crates/baremetal-hle/src/modules/xmem_posix.rs::XMemVirtualQuery",
+)
+for kind, handler, symbol, signature in (
+    ("WCS_CPY_S", "wcs_cpy_s", "wcscpy_s", "int (wchar_t *, size_t, const wchar_t *)"),
+    ("WCS_CAT_S", "wcs_cat_s", "wcscat_s", "int (wchar_t *, size_t, const wchar_t *)"),
+    ("STR_CAT_S", "str_cat_s", "strcat_s", "int (char *, size_t, const char *)"),
+    ("STRN_CPY_S", "strn_cpy_s", "strncpy_s", "int (char *, size_t, const char *, size_t)"),
+):
+    CHECKED_BINDINGS["api-ms-win-crt-string-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API,
+        "bounded checked writable destination, validated source and guest invalid-parameter policy",
+        f"{POSIX}/ucrt/string.rs::{symbol}",
+    )
+    CRT_KINDS.add(kind)
 
 
 def import_support(row):
@@ -1049,6 +1090,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
             if include_executable:
                 manifest["startupProcessVersion"] = 3
                 manifest["startupBinaryStreamProbe"] = True
+                manifest["startupInteropProbe"] = True
         instrumented = [*scratch.glob("tu_*.c"), *(path for path in sources if "_tu_" in path.name)]
         manifest["liftedMemoryInstrumentation"] = instrument_units(instrumented)
         supported = sum(binding is not None or target != 0 for binding, target in zip(planned, targets))
@@ -1080,7 +1122,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                 "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
                 "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
-                "title_crt_parameters.h",
+                "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h",
             )
         }
         manifest.update(imageBytes=len(image), relocationCount=len(fixups), importCount=len(slots),
@@ -1162,7 +1204,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                      "title_lifted_memory.h", "title_memory_guard.h", "title_real_attach.h", "title_attach_sequence.h",
                      "title_tls_session.h", "title_group_runtime.h", "title_crt_text_imports.h",
                      "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
-                     "title_crt_parameters.h"):
+                     "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
         adapter = scratch / "title_inspection.c"
@@ -1192,7 +1234,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                            startup_batch[0] if include_executable else None)
         archive = build_runtime_archive(experiment, scratch, upstream)
         archives = (archive,)
-        providers = ("_metalcity_secure_format", "_metalcity_virtual_unwind")
+        providers = ("_metalcity_secure_format", "_metalcity_buffer_format", "_metalcity_virtual_unwind")
         if startup_batch:
             archives += (darwin_division_archive(experiment, llvm),)
             providers += ("___divti3",)
@@ -1205,7 +1247,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                     native_archives=archives,
                     archive_providers=providers,
                     archive_host_symbols=("_posix_memalign", "__Unwind_Resume", "_memmove", "_memcmp"),
-                    extra_host_symbols=("_arc4random_buf", "_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp",
+                    extra_host_symbols=("_arc4random_buf", "_calloc", "_clock_gettime", "_free", "_getpid", "_memcmp", "_strcmp",
                                         "_pthread_mutex_init", "_pthread_mutex_destroy", "__longjmp"))
 
     if not title_aot.run(experiment, pe_path, dict(path=pe_path.name, sha256=prior["inputSHA256"]),
@@ -1255,10 +1297,14 @@ def package(generic, build, output, *, require_pair_diagnostics=False, require_r
     maximum = GROUP_MAX_LIBRARY if any(symbol in exports for symbol in (GROUP_EXPORT, PROCESS_EXPORT, STORAGE_EXPORT, WRITABLE_EXPORT)) else ios.MAX_LIBRARY
     ios.inspect_macho(ios.read_library(library, maximum), expected_install_name=INSTALL_NAME,
                       required_exports=exports, forbid_initializers=True)
+    if manifest.get("startupInteropProbe") is True and WRITABLE_EXPORT not in exports:
+        raise ValueError("The checked runtime probe requires startup process ABI v3")
     return ios.package(generic, library, output, executable_name=FRAMEWORK, bundle_suffix="title-inspection",
                        required_exports=exports, provenance=manifest,
                        maximum_library=maximum,
-                       required_app_marker=(WRITABLE_EXPORT[1:] if WRITABLE_EXPORT in exports else
+                       required_app_marker=((WRITABLE_EXPORT[1:], INTEROP_APP_MARKER)
+                                            if manifest.get("startupInteropProbe") is True else
+                                            WRITABLE_EXPORT[1:] if WRITABLE_EXPORT in exports else
                                             STORAGE_EXPORT[1:] if STORAGE_EXPORT in exports else
                                             PROCESS_EXPORT[1:] if PROCESS_EXPORT in exports else
                                             GROUP_EXPORT[1:] if GROUP_EXPORT in exports else

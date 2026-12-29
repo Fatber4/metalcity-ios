@@ -26,6 +26,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Controlled real DLL initialization | iPhone 17 verified attach and detach for VCRuntime140, VCRuntime140_1, and the FidelityFX loader in the 0.4.27 shared process |
 | Shared guarded process preflight | iPhone 17 verified 8/8 registered images, 598,282 executable relocations, 659/1,186 bindings, the Win32 and CRT SSD probe, and cleanup on 0.4.28 |
 | Private CRT scratch files | The 0.4.29 Windows diagnostic verifies binary writes to session-owned scratch storage alongside read-only SSD access |
+| Checked runtime services | The 0.4.30 Windows diagnostic verifies bounded CRT formatting, a guest-callable root-signature blob, XMem region queries and the rebased allocator hook table |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |

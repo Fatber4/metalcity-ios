@@ -85,6 +85,8 @@ The reported 0.4.28 iPhone 17 run matched the 659/1,186 Windows binding count, p
 
 The 0.4.29 shared runtime adds buffered binary writes in private scratch storage, checked CRT invalid-parameter and shutdown callbacks, and controls for the active guest thread. Windows matched 688/1,186 bindings and passed both storage probes. The executable's checked slice now includes both XMem hook wrappers and their immediate direct callees. The allocator hooks, new thread creation, four remaining reachable DLL startup paths and the main executable entry remain gated. [0.4.29 runtime results](docs/FULL_TITLE_AOT.md#private-crt-scratch-and-checked-allocator-preparation-0429)
 
+The 0.4.30 runtime adds checked CRT formatting and secure strings, versioned root-signature serialization with a guest-owned blob, and XMem queries for registered regions. Windows verified 705/1,186 live bindings, the rebased allocator table and a 10-function checked executable slice. Peak Windows working set fell to 258.3 MiB with zero-initialized PE backing. The allocator callbacks, new guest threads and main executable entry still require additional runtime work. [0.4.30 runtime results](docs/FULL_TITLE_AOT.md#checked-formatting-graphics-and-xmem-services-0430)
+
 Windows runs eight synthetic lifted execution cases that exercise cooperative loop budgets, invalid dispatch and guest-only termination. The corresponding ARM64 framework awaits signed device execution. [Controlled initialization diagnostic](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
 ## Launcher and diagnostics

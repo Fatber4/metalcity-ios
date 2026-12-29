@@ -6,7 +6,6 @@ static _Thread_local size_t title_process_input_size;
 static int title_process_map(const TitleImage *image, u8 *backing) {
     if (image != &groupmain_image || !title_process_input ||
         title_process_input_size != TITLE_MAIN_FILE_BYTES) return 0;
-    memset(backing, 0, image->size);
     for (unsigned i = 0; i < sizeof startup_main_ranges / sizeof *startup_main_ranges; ++i) {
         const TitleRawRange *range = &startup_main_ranges[i];
         if (range->rva > image->size || range->width > image->size - range->rva ||
@@ -15,6 +14,29 @@ static int title_process_map(const TitleImage *image, u8 *backing) {
         memcpy(backing + range->rva, title_process_input + range->offset, range->width);
     }
     return 1;
+}
+
+static int title_process_xmem_table(const TitleImage *image, const RtImg *mapped) {
+#ifdef TITLE_MAIN_XMEM_TABLE_RVA
+    u32 table = TITLE_MAIN_XMEM_TABLE_RVA;
+    if (image != &groupmain_image || !in_section(image, table, 16, 0x40000000u, 0x20000000u)) return -1;
+    for (unsigned i = 0; i < 2; ++i) {
+        u32 target = startup_main_xmem_targets[i];
+        u64 expected = 0;
+        if (target) {
+            if (!in_section(image, target, 1, 0x20000000u, 0x80000000u)) return -1;
+            const RtEntry *entry = lookup(mapped, target);
+            if (!entry || entry->pad) return -1;
+            expected = (u64)mapped->base + target;
+        }
+        if (ld64(mapped->base + table + 8 * i) != expected) return -1;
+    }
+    return 1;
+#else
+    (void)image;
+    (void)mapped;
+    return 0;
+#endif
 }
 
 static int title_process_relocate(const TitleImage *image, u8 *backing, u32 *applied) {

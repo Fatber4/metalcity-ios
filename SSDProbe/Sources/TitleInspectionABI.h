@@ -41,6 +41,13 @@ typedef struct {
     uint32_t registered, bound, attached, detached, tlsBlocks, liveAllocations, liveSlots;
 } MetalCityTitleGroupReport;
 
+enum {
+    METALCITY_TITLE_PROBE_XMEM_TABLE = 1u,
+    METALCITY_TITLE_PROBE_FORMAT = 2u,
+    METALCITY_TITLE_PROBE_ROOT_BLOB = 4u,
+    METALCITY_TITLE_PROBE_XMEM_QUERY = 8u,
+};
+
 typedef struct {
     MetalCityTitleGroupReport group;
     uint32_t entryBlocker, entryAttempted, processContextReady, reserved;

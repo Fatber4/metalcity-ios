@@ -153,6 +153,23 @@ enum TitleImportKind {
     TITLE_IMPORT_FPUTC,
     TITLE_IMPORT_FPUTS,
     TITLE_IMPORT_FFLUSH,
+    TITLE_IMPORT_VSPRINTF,
+    TITLE_IMPORT_VSWPRINTF,
+    TITLE_IMPORT_VSWPRINTF_S,
+    TITLE_IMPORT_VSNPRINTF_S,
+    TITLE_IMPORT_VSNWPRINTF_S,
+    TITLE_IMPORT_VFPRINTF,
+    TITLE_IMPORT_SERIALIZE_ROOT_SIGNATURE,
+    TITLE_IMPORT_XMEM_VIRTUAL_QUERY,
+    TITLE_IMPORT_WCS_CPY_S,
+    TITLE_IMPORT_WCS_CAT_S,
+    TITLE_IMPORT_STR_CAT_S,
+    TITLE_IMPORT_STRN_CPY_S,
+    TITLE_IMPORT_BLOB_QUERY,
+    TITLE_IMPORT_BLOB_ADDREF,
+    TITLE_IMPORT_BLOB_RELEASE,
+    TITLE_IMPORT_BLOB_POINTER,
+    TITLE_IMPORT_BLOB_SIZE,
     TITLE_IMPORT_LIMIT
 };
 
@@ -754,6 +771,9 @@ static void title_processor_feature_import(Cpu *cpu) {
 #include "title_file_imports.h"
 #include "title_crt_streams.h"
 #include "title_crt_parameters.h"
+#include "title_crt_secure_strings.h"
+#include "title_root_signature.h"
+#include "title_xmem_query.h"
 
 static void title_current_thread_import(Cpu *cpu) {
     cpu->r[0] = title_active_teb(cpu) ? UINT64_MAX - 1 : 0;
@@ -921,6 +941,12 @@ static const struct {
 } title_import_adapters[TITLE_IMPORT_LIMIT] = {
 #ifdef TITLE_CHECKED_RUNTIME
     [TITLE_IMPORT_SECURE_FORMAT] = {"api-ms-win-crt-stdio-l1-1-0.dll!__stdio_common_vsprintf_s", title_secure_format_import},
+    [TITLE_IMPORT_VSPRINTF] = {"api-ms-win-crt-stdio-l1-1-0.dll!__stdio_common_vsprintf", title_vsprintf_import},
+    [TITLE_IMPORT_VSWPRINTF] = {"api-ms-win-crt-stdio-l1-1-0.dll!__stdio_common_vswprintf", title_vswprintf_import},
+    [TITLE_IMPORT_VSWPRINTF_S] = {"api-ms-win-crt-stdio-l1-1-0.dll!__stdio_common_vswprintf_s", title_vswprintf_s_import},
+    [TITLE_IMPORT_VSNPRINTF_S] = {"api-ms-win-crt-stdio-l1-1-0.dll!__stdio_common_vsnprintf_s", title_vsnprintf_s_import},
+    [TITLE_IMPORT_VSNWPRINTF_S] = {"api-ms-win-crt-stdio-l1-1-0.dll!__stdio_common_vsnwprintf_s", title_vsnwprintf_s_import},
+    [TITLE_IMPORT_VFPRINTF] = {"api-ms-win-crt-stdio-l1-1-0.dll!__stdio_common_vfprintf", title_vfprintf_import},
     [TITLE_IMPORT_VIRTUAL_UNWIND] = {"api-ms-win-core-rtlsupport-l1-1-0.dll!RtlVirtualUnwind", title_virtual_unwind_import},
     [TITLE_IMPORT_TERMINATE_PROCESS] = {"api-ms-win-core-processthreads-l1-1-0.dll!TerminateProcess", title_terminate_process_import},
     [TITLE_IMPORT_ABORT] = {"api-ms-win-crt-runtime-l1-1-0.dll!abort", title_abort_import},
@@ -980,6 +1006,17 @@ static const struct {
     [TITLE_IMPORT_CREATE_FILE_2] = {"CreateFile2", title_create_file_2_import},
     [TITLE_IMPORT_READ_FILE] = {"ReadFile", title_read_file_import},
     [TITLE_IMPORT_CLOSE_FILE] = {"CloseHandle", title_close_file_import},
+    [TITLE_IMPORT_SERIALIZE_ROOT_SIGNATURE] = {"d3d12_xs.dll!D3D12SerializeVersionedRootSignature", title_serialize_root_signature_import},
+    [TITLE_IMPORT_XMEM_VIRTUAL_QUERY] = {"xmem.dll!XMemVirtualQuery", title_xmem_virtual_query_import},
+    [TITLE_IMPORT_WCS_CPY_S] = {"wcscpy_s", title_wcs_cpy_s_import},
+    [TITLE_IMPORT_WCS_CAT_S] = {"wcscat_s", title_wcs_cat_s_import},
+    [TITLE_IMPORT_STR_CAT_S] = {"strcat_s", title_str_cat_s_import},
+    [TITLE_IMPORT_STRN_CPY_S] = {"strncpy_s", title_strn_cpy_s_import},
+    [TITLE_IMPORT_BLOB_QUERY] = {"ID3DBlob::QueryInterface", title_blob_query_import},
+    [TITLE_IMPORT_BLOB_ADDREF] = {"ID3DBlob::AddRef", title_blob_addref_import},
+    [TITLE_IMPORT_BLOB_RELEASE] = {"ID3DBlob::Release", title_blob_release_import},
+    [TITLE_IMPORT_BLOB_POINTER] = {"ID3DBlob::GetBufferPointer", title_blob_pointer_import},
+    [TITLE_IMPORT_BLOB_SIZE] = {"ID3DBlob::GetBufferSize", title_blob_size_import},
     [TITLE_IMPORT_FWRITE] = {"fwrite", title_fwrite_import},
     [TITLE_IMPORT_CRT_WRITE] = {"_write", title_write_import},
     [TITLE_IMPORT_FPUTC] = {"fputc", title_fputc_import},

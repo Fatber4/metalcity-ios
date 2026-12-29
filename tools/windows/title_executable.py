@@ -77,7 +77,7 @@ def image_layout(pe):
 
 
 def allocation_hook_slice(pe, exports, work):
-    """Prepare the exported wrappers and their immediate direct callees for checking."""
+    """Prepare the exported wrappers and a bounded direct-call slice."""
     export = next((item for item in exports if "__XMemAllocationHooks__" in item["names"]), None)
     if not export:
         return {"present": False}, {}
@@ -90,19 +90,23 @@ def allocation_hook_slice(pe, exports, work):
         if not all(pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in targets):
             raise ValueError("allocation hook target is outside executable guest code")
         hooks = entry_sources(work, targets)
-        direct = {int(value, 16) for body in hooks.values() for value in DIRECT.findall(body)}
-        callees = direct.difference(hooks)
-        if len(callees) > 16 or not all(
-            pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in callees
-        ):
-            raise ValueError("allocation hook direct calls exceed the checked slice limit")
-        hooks.update(entry_sources(work, callees))
+        frontier = hooks.copy()
+        for _ in range(2):
+            direct = {int(value, 16) for body in frontier.values() for value in DIRECT.findall(body)}
+            callees = direct.difference(hooks)
+            if len(hooks) + len(callees) > 16 or not all(
+                pe.contains_section(target, 1, 0x20000000, 0x80000000) for target in callees
+            ):
+                raise ValueError("allocation hook direct calls exceed the checked slice limit")
+            frontier = entry_sources(work, callees)
+            hooks.update(frontier)
     except ValueError as error:
         return {"present": True, "blocker": str(error)}, {}
     direct_targets = {int(value, 16) for body in hooks.values() for value in DIRECT.findall(body)}
     return {
         "present": True, "tableRVA": rva, "targets": sorted(targets),
-        "checkedTargets": len(targets), "checkedDirectCallees": len(callees),
+        "orderedTargets": [pointer - pe.base if pointer else 0 for pointer in pointers],
+        "checkedTargets": len(targets), "checkedDirectCallees": len(hooks) - len(targets),
         "targetsWithDynamicDispatch": sum(bool(re.search(r"\brt_dispatch\s*\(", body)) for body in hooks.values()),
         "directTargetsOutsideSlice": len(direct_targets.difference(hooks)),
     }, hooks
@@ -182,6 +186,10 @@ def build_main(scratch, root, batch, report, inventory, order, modules, runtime_
     header += f"#define TITLE_MAIN_FILE_BYTES {len(data)}u\n"
     header += f"#define TITLE_MAIN_RELOC_RVA {reloc_rva}u\n#define TITLE_MAIN_RELOC_BYTES {reloc_bytes}u\n"
     header += f"#define TITLE_MAIN_RELOC_COUNT {meta['relocations'].get('10', 0)}u\n"
+    if "orderedTargets" in hook_plan:
+        header += f"#define TITLE_MAIN_XMEM_TABLE_RVA {hook_plan['tableRVA']}u\n"
+        header += "static const u32 startup_main_xmem_targets[2] = {" + \
+            ",".join(f"{rva}u" for rva in hook_plan["orderedTargets"]) + "};\n"
     if not 65536 <= pe.stack_reserve <= 8 * 1024 * 1024 or not 0 < pe.stack_commit <= pe.stack_reserve:
         raise ValueError("Executable initial stack exceeds the controlled runtime limits")
     header += f"#define TITLE_MAIN_STACK_BYTES {pe.stack_reserve}u\n"

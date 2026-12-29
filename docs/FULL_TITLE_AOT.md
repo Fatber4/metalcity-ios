@@ -87,6 +87,38 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### Checked formatting, graphics and XMem services (0.4.30)
+
+The checked CRT reuses the pinned UCRT formatting engine with validated Win64 argument slots, bounded guest strings and private output buffers. It adds narrow and wide buffer formatting, secure truncation limits, narrow scratch-stream formatting and secure narrow and wide string operations. Windows UCRT measurements established the legacy option precedence and truncation codes. Narrow formatted writes use the private scratch service. Locale overrides, unsupported format options, write-count specifiers, scanning, wide stream formatting and standard streams remain outside this subset.
+
+The guest graphics adapter produces the pinned upstream fallback's raw RTS0 payload for root-signature versions 1.0 and 1.1. It validates guest parameter, range and sampler storage, then exposes a read-only guest `ID3DBlob` with checked dispatch tokens, reference counting and an optional diagnostic error blob. Tests compared both payload versions against the RTS0 chunk emitted by the Windows D3D12 serializer. This covers the upstream fallback payload. Direct3D device creation, the Windows DXBC container API contract and game graphics execution remain separate work. [Microsoft serializer contract](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12serializeversionedrootsignature) · [Pinned fallback serializer](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-gpu/src/rootser.rs)
+
+The memory adapter answers `XMemVirtualQuery` from the guest registry's stack, heap and mapped PE regions. It uses the pinned XMem information layout and reports logical guest ranges. It rejects untracked addresses and omits GPU mappings and host address-space information. The loader also verifies the two rebased allocator-hook pointers against checked dispatch entries. The 10 checked executable functions include two allocator wrappers and five callees. Four further direct targets and two indirect-dispatch functions remain on those hook paths. The two indirect calls read function pointers from guest memory. Their targets and the required title heap state still need verification before `XMemAlloc` or `XMemFree` can be called. [Pinned XMem services](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/modules/xmem_posix.rs)
+
+| Upstream subsystem | Reuse decision |
+| --- | --- |
+| POSIX UCRT formatting and strings | Port the bounded engine and buffer delivery rules. Use Windows reference results for behavior that differs from the fallback. |
+| Graphics root serializer | Adapt its RTS0 format and blob lifetime. Use guest dispatch tokens and validated guest addresses for the interface. |
+| Loader, registry and XMem hooks | Reuse the pinned RT_MULTI dispatch and verify the live rebased table. Keep calls gated until the title heap and indirect targets are ready. |
+| Worker thread lifecycle | Reuse the TEB and TLS design. MetalCity now keeps active TEB and CRT context pointers thread-local, with a concurrent host fixture for errno isolation. Worker creation still needs owned handles, static TLS notifications, independent checked execution scopes and rollback that joins workers before unmapping shared images. |
+
+The BareMetalVI-iOS public head still matched the pinned revision. The reviewed serializer and buffer-delivery code also matched the original BareMetalVI revision `fd67e105`. Its thread entry uses the same unsupervised spawn pattern for this purpose. The iOS fork adds priority and profiling integration. The pin stays at `e704259a`. [Original BareMetalVI](https://github.com/BareMetalVI/BareMetalVI) · [BareMetalVI-iOS](https://github.com/Zapre/BareMetalVI-iOS)
+
+| Reachable module | Windows IAT | Lifecycle or first unresolved import |
+| --- | ---: | --- |
+| VCRuntime140 | 41/41 | Attach and detach returned 1 |
+| Bink2Scarlett | 41/60 | `XMemFree` |
+| VCRuntime140_1 | 34/34 | Attach and detach returned 1 |
+| MSVCP140 | 93/187 | `_beginthreadex` |
+| XboxBvhBuilder | 49/57 | `OutputDebugStringW` |
+| FidelityFX loader | 22/22 | Attach and detach returned 1 |
+| libHttpClient.GDK | 110/198 | `wcstok_s` |
+| Main executable | 315/587 | `CreateThread` |
+
+**LOCALLY VALIDATED — 0.4.30.** Two Windows sessions bound 705/1,186 ordinary imports, verified 8/8 images and 598,282 executable relocations, passed both storage probes and four checked runtime probes, and finished with zero live guest allocations or slots. Both preserved the same three DLL lifecycles and three static TLS blocks. The executable entry remained gated and no real TLS callbacks ran. The 481 unresolved slots represent 409 distinct provider and symbol pairs. All 66 Windows tests passed.
+
+The Windows runs took 34.3 ms and 26.5 ms. Peak working set was approximately 258.3 MiB, down from 320.3 MiB in the 0.4.29 Windows run. The zero-initialized backing leaves PE gaps and unused BSS untouched before mapping. The input executable, guest mappings, stack and heap budgets remain separate. The iPhone app continues sampling process footprint around the diagnostic. Device memory impact is pending 0.4.30 results. [Combined diagnostic guide](CONTROLLED_DLL_INITIALIZATION.md#combined-runtime-services-diagnostic-0430)
+
 ### Private CRT scratch and checked allocator preparation (0.4.29)
 
 The shared runtime supports binary create and truncate, buffered writes, flush, seek and reopen on the guest `T:\` drive. The iOS host translates guest names to local filenames inside a temporary directory owned by one combined diagnostic. The SSD remains read-only. Scratch storage supports up to eight named files per session, including the probe, 16 MiB per file and an 8 MiB cumulative guest write budget. File positions remain 64-bit. Writes beyond the quota or outside the scratch drive fail. Text streams, append and update modes, persistent output, and standard CRT streams remain unsupported. The device diagnostic checks scratch writes and Win32 and CRT SSD reads as separate stages.

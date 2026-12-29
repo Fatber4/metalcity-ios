@@ -83,6 +83,7 @@ enum TitleInspectionDiagnostic {
         let libraryBytes: UInt64?
         let startupProcessVersion: UInt32?
         let startupBinaryStreamProbe: Bool?
+        let startupInteropProbe: Bool?
     }
 
     private struct InitializationPlan: Decodable {
@@ -341,6 +342,7 @@ enum TitleInspectionDiagnostic {
                             runGroup(modules, identity: manifest.identity, handle: handle,
                                      executable: executable, processVersion: manifest.startupProcessVersion,
                                      binaryStreamProbe: manifest.startupBinaryStreamProbe == true,
+                                     interopProbe: manifest.startupInteropProbe == true,
                                      folder: folder, log: &log)
                         } else {
                             log.append("Shared DLL startup unavailable for this package or closed by the execution prerequisites")
@@ -357,6 +359,7 @@ enum TitleInspectionDiagnostic {
     private static func runGroup(_ modules: [StartupModule], identity: String,
                                  handle: UnsafeMutableRawPointer, executable: Data?,
                                  processVersion: UInt32?, binaryStreamProbe: Bool,
+                                 interopProbe: Bool,
                                  folder: URL?, log: inout [String]) {
         var report = MetalCityTitleGroupReport()
         var rows = Array(repeating: MetalCityTitleGroupModule(), count: modules.count)
@@ -441,6 +444,15 @@ enum TitleInspectionDiagnostic {
                 }
             }
             report = process.group
+            if interopProbe {
+                log.append("MetalCity checked runtime interoperability v1")
+                log.append("Checked CRT formatting probe \(process.reserved & 2 != 0 ? "PASS" : "FAIL")")
+                log.append("Checked root-signature blob probe \(process.reserved & 4 != 0 ? "PASS" : "FAIL")")
+                log.append("Guest XMem region query probe \(process.reserved & 8 != 0 ? "PASS" : "FAIL")")
+                if (main.allocationHooks?.checkedTargets ?? 0) > 0 {
+                    log.append("Rebased XMem hook table verification \(process.reserved & 1 != 0 ? "PASS" : "FAIL")")
+                }
+            }
             let mapping = rows[rows.count - 1].inspection
             let mapped = mapping.registered == 1 && mapping.relocations == main.expectedRelocations &&
                 Int(mapping.functions) == main.selectedFunctions

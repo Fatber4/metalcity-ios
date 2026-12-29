@@ -149,6 +149,83 @@ static void title_group_scratch_probe(TitleGroupSession *session, MetalCityTitle
     report->storage.fileReads = report->storage.fileError = 0;
     rt_thread_init(session->guest->teb, NULL, NULL);
 }
+
+static void title_probe_dispatch(Cpu *cpu, u8 *frame, u64 token) {
+    cpu->r[4] = (u64)frame;
+    rt_dispatch(cpu, token);
+}
+
+static uint32_t title_group_interop_body(void *input) {
+    TitleGroupSession *session = input;
+    u8 *frame = session->stack + 256, *args = frame + 64, *fmt = args + 32, *output = fmt + 32;
+    Cpu cpu = {.gs_base = (u64)session->guest->teb};
+    u32 result = 0;
+    u64 printf_token = host_token(TITLE_IMPORT_VSPRINTF);
+    if (printf_token) {
+        memcpy(fmt, "%d", 3);
+        st64(args, 12345);
+        st64(frame + 40, 0);
+        st64(frame + 48, (u64)args);
+        cpu.r[1] = 2;
+        cpu.r[2] = (u64)output;
+        cpu.r[8] = 4;
+        cpu.r[9] = (u64)fmt;
+        title_probe_dispatch(&cpu, frame, printf_token);
+        if (cpu.r[0] == 5 && !memcmp(output, "123", 4)) result |= METALCITY_TITLE_PROBE_FORMAT;
+    }
+
+    u64 root_token = host_token(TITLE_IMPORT_SERIALIZE_ROOT_SIGNATURE);
+    if (root_token) {
+        u8 *desc = output + 32, *blob_slot = desc + 48;
+        memset(desc, 0, 64);
+        st32(desc, 2);
+        cpu.r[1] = (u64)desc;
+        cpu.r[2] = (u64)blob_slot;
+        cpu.r[8] = (u64)blob_slot + 8;
+        title_probe_dispatch(&cpu, frame, root_token);
+        u64 blob = ld64(blob_slot);
+        if (cpu.r[0] == 0 && !ld64(blob_slot + 8) &&
+            title_root_access(blob, 8, 0x40000000u, 0)) {
+            u64 table = ld64((const void *)blob);
+            if (!title_root_access(table, 40, 0x40000000u, 0)) return result;
+            cpu.r[1] = blob;
+            title_probe_dispatch(&cpu, frame, ld64((const void *)(table + 24)));
+            u64 bytes = cpu.r[0];
+            cpu.r[1] = blob;
+            title_probe_dispatch(&cpu, frame, ld64((const void *)(table + 32)));
+            int matched = cpu.r[0] == 24 && title_root_access(bytes, 24, 0x40000000u, 0) &&
+                ld32((const void *)bytes) == 2 && ld32((const u8 *)bytes + 8) == 24;
+            cpu.r[1] = blob;
+            title_probe_dispatch(&cpu, frame, ld64((const void *)(table + 16)));
+            if (matched && cpu.r[0] == 0 && !title_root_access(bytes, 24, 0x40000000u, 0))
+                result |= METALCITY_TITLE_PROBE_ROOT_BLOB;
+        }
+    }
+    u64 query_token = host_token(TITLE_IMPORT_XMEM_VIRTUAL_QUERY);
+    if (query_token) {
+        u8 *info = output + 32;
+        cpu.r[1] = UINT64_MAX;
+        cpu.r[2] = (u64)*groupmain_image.unit->img;
+        cpu.r[8] = (u64)info;
+        title_probe_dispatch(&cpu, frame, query_token);
+        if (cpu.r[0] == 1 && ld64(info) == (u64)*groupmain_image.unit->img &&
+            ld64(info + 24) == groupmain_image.headers && ld32(info + 36) == 2)
+            result |= METALCITY_TITLE_PROBE_XMEM_QUERY;
+    }
+    return result;
+}
+
+static u32 title_group_interop_probe(TitleGroupSession *session) {
+    memset(session->stack, 0, 512);
+    rt_thread_init(session->guest->teb, session->stack, session->stack + session->stackBytes);
+    st64(session->guest->teb + 8, (u64)tl_hi);
+    st64(session->guest->teb + 16, (u64)tl_lo);
+    MetalCityBoundaryCase result;
+    int ran = title_boundary_run(title_group_interop_body, session, 4096, &result);
+    title_reset_lifted_thread();
+    rt_thread_init(session->guest->teb, NULL, NULL);
+    return ran && result.outcome == METALCITY_BOUNDARY_RETURNED ? result.status : 0;
+}
 #endif
 
 static int title_group_invoke(TitleGroupSession *session, const TitleImage *image, u32 rva,
@@ -289,6 +366,12 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
         goto cleanup;
     }
     if (processReport) processReport->processContextReady = 1;
+    int hooks = title_process_xmem_table(&groupmain_image, &images[executable]);
+    if (hooks < 0) {
+        status = 9;
+        goto cleanup;
+    }
+    if (hooks && processReport) processReport->reserved |= METALCITY_TITLE_PROBE_XMEM_TABLE;
 #endif
     unsigned tokens = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -342,6 +425,13 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
         title_group_scratch_probe(&session, writable);
         if (!writable->scratchProbePassed) {
             status = 8;
+            goto cleanup;
+        }
+        const u32 interop = METALCITY_TITLE_PROBE_FORMAT | METALCITY_TITLE_PROBE_ROOT_BLOB |
+                            METALCITY_TITLE_PROBE_XMEM_QUERY;
+        processReport->reserved |= title_group_interop_probe(&session);
+        if ((processReport->reserved & interop) != interop) {
+            status = 10;
             goto cleanup;
         }
 #endif

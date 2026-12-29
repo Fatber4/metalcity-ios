@@ -368,7 +368,9 @@ def package(generic, library, output, *, executable_name="MetalCityTest", bundle
         with zipfile.ZipFile(generic) as original:
             entries = zip_entries(original)
             executable = validate_app(original, entries)
-            if required_app_marker and required_app_marker not in executable:
+            markers = ((required_app_marker,) if isinstance(required_app_marker, bytes)
+                       else required_app_marker or ())
+            if any(marker not in executable for marker in markers):
                 raise ValueError("This generic IPA predates the requested diagnostic. Use the IPA from the matching workflow run.")
             reserved = {path.casefold(): path for path in [*additions, framework_path, f"{APP}/Frameworks"]}
             for name, info in entries.items():

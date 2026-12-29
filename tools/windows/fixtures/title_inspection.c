@@ -77,8 +77,8 @@ static u32 title_process_id(void) { return (u32)getpid(); }
 static void *title_host_allocate(u32 bytes) { return malloc(bytes); }
 static void title_host_release(void *pointer) { free(pointer); }
 
-static u8 *title_session_teb;
-static TitleThreadContext *title_session_context;
+static _Thread_local u8 *title_session_teb;
+static _Thread_local TitleThreadContext *title_session_context;
 static _Thread_local const TitleImage *const *title_group_images;
 static _Thread_local unsigned title_group_count;
 static _Thread_local u32 title_group_callable;
@@ -131,6 +131,34 @@ static int in_registered_image(const TitleImage *image, u64 ptr, u32 width, u32 
     if (required == 0x40000000u && !(forbidden & 0x40000000u) &&
         rva < image->headers && width <= image->headers - rva) return 1;
     return in_section(image, rva, width, required, forbidden);
+}
+
+static int title_xmem_image_region(u64 address, TitleXMemInformation *info) {
+    if (tl_lo && tl_hi && address >= (u64)tl_lo && address < (u64)tl_hi) {
+        title_xmem_region(info, (u64)tl_lo, (u64)tl_lo, (u64)tl_hi - (u64)tl_lo, 4);
+        return 1;
+    }
+    for (unsigned i = 0; i < images_n(); ++i) {
+        const TitleImage *image = title_image_at(i);
+        if (!image) continue;
+        u64 base = (u64)*image->unit->img;
+        if (!base || address < base || address - base >= image->size) continue;
+        u64 rva = address - base;
+        if (rva < image->headers) {
+            title_xmem_region(info, base, base, image->headers, 2);
+            return 1;
+        }
+        for (unsigned j = 0; j < image->sectionCount; ++j) {
+            const TitleSection *section = &image->sections[j];
+            if (rva < section->rva || rva - section->rva >= section->size) continue;
+            u32 protection = section->flags & 0x20000000u ?
+                (section->flags & 0x80000000u ? 0x40 : section->flags & 0x40000000u ? 0x20 : 0x10) :
+                (section->flags & 0x80000000u ? 4 : section->flags & 0x40000000u ? 2 : 1);
+            title_xmem_region(info, base + section->rva, base, section->size, protection);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 #ifdef TITLE_CHECKED_RUNTIME
@@ -230,6 +258,8 @@ static _Thread_local TitleTlsThread *title_session_tls;
 #endif
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+    if (title_session_teb && title_session_teb == tl_gs &&
+        title_root_access(ptr, width, required, forbidden)) return 1;
     if (title_process_state && title_session_teb && title_session_teb == tl_gs &&
         !(required & ~0x40000000u) && !(forbidden & 0x40000000u) &&
         (title_in_storage(ptr, width, title_process_state->peb, sizeof title_process_state->peb) ||
@@ -401,7 +431,8 @@ static int register_image(const TitleImage *image, unsigned index, u8 **buffer, 
     int valid = title_dispatch_valid(image->unit, image->functions, image->functionCount, title_code_rva, image);
     if (!valid || *image->unit->img) return 0;
     u64 start = uptime();
-    u8 *backing = *buffer = malloc(image->size);
+    /* PE section gaps and BSS start zero without eagerly dirtying every page. */
+    u8 *backing = *buffer = image->bytes ? malloc(image->size) : calloc(1, image->size);
     if (!backing || (u64)backing > UINT64_MAX - image->size || (u64)backing == image->preferred) return 0;
     if (images_n() != index) return 0;
     for (unsigned i = 0; i < index; ++i) {
@@ -483,6 +514,8 @@ static u64 host_token(u32 kind) {
     return token;
 }
 
+static u64 title_root_token(u32 kind) { return host_token(kind); }
+
 static u64 dependency_address(const RtImg *mapped, const TitleImport *import) {
     u32 rva = import->dependencyRVA;
     if (title_group_images) {
@@ -559,6 +592,7 @@ static void reset_guest_services(void) {
     title_crt_exit_reset();
     title_new_reset();
     title_invalid_parameter_handler = 0;
+    title_root_reset();
     title_exception_filters_reset();
     title_narrow_arguments_reset();
     title_narrow_environment_reset();

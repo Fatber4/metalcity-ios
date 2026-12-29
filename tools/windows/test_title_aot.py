@@ -271,7 +271,7 @@ class PinnedToolchainTests(unittest.TestCase):
                           *(["-C", f"linker={linker}"] if linker else []), source, "-o", executable])
             completed = subprocess.run([executable], capture_output=True, timeout=15)
             self.assertEqual(completed.returncode, 0, completed.stdout.decode(errors="replace"))
-            self.assertIn(b"7 passed", completed.stdout)
+            self.assertIn(b"9 passed", completed.stdout)
 
     @unittest.skipUnless(os.name == "nt", "uses native Win64 RtlVirtualUnwind")
     def test_pinned_unwinder_against_synthetic_metadata(self):
@@ -466,9 +466,12 @@ class PinnedToolchainTests(unittest.TestCase):
                 self.assertEqual(compiled.title_crt_stream_test(), 0)
                 self.assertEqual(compiled.title_new_handler_test(), 0)
                 self.assertEqual(compiled.title_invalid_parameter_test(), 0)
+                self.assertEqual(compiled.title_secure_string_test(), 0)
                 self.assertEqual(compiled.title_onexit_registration_test(), 0)
                 self.assertEqual(compiled.title_crt_writable_test(), 0)
                 self.assertEqual(compiled.title_xmem_heap_test(), 0)
+                self.assertEqual(compiled.title_xmem_query_test(), 0)
+                self.check_root_signature_against_d3d12(compiled)
                 process_test.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
                 process_test.restype = ctypes.c_uint32
                 self.assertEqual(process_test(native_pid(ctypes.c_void_p(-1)), startup[0] & 0xFFFFFFFF), 0)
@@ -521,19 +524,63 @@ class PinnedToolchainTests(unittest.TestCase):
                 self.assertEqual(compiled.title_critical_test_init(), 1)
                 worker = compiled.title_critical_test_worker
                 worker.argtypes, worker.restype = [ctypes.c_uint32], None
+                isolation = compiled.title_crt_thread_isolation_test
+                isolation.argtypes, isolation.restype = [ctypes.c_uint32], ctypes.c_uint32
                 barrier = Barrier(2)
 
                 def run_guest_context(index):
                     barrier.wait()
                     worker(index)
+                    barrier.wait()
+                    return isolation(index)
 
                 with ThreadPoolExecutor(max_workers=2) as pool:
-                    list(pool.map(run_guest_context, range(2)))
+                    self.assertEqual(list(pool.map(run_guest_context, range(2))), [0, 0])
                 self.assertEqual(compiled.title_critical_test_finish(), 16384)
             finally:
                 # Windows holds the DLL file open until the module is released.
                 import _ctypes
                 _ctypes.FreeLibrary(compiled._handle)
+
+    def check_root_signature_against_d3d12(self, compiled):
+        d3d12 = ctypes.WinDLL("d3d12.dll", winmode=0x800)
+        serialize = d3d12.D3D12SerializeVersionedRootSignature
+        out_type = ctypes.POINTER(ctypes.c_void_p)
+        serialize.argtypes = [ctypes.c_void_p, out_type, out_type]
+        serialize.restype = ctypes.c_int32
+        checked = compiled.title_root_signature_test
+        checked.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+        checked.restype = ctypes.c_uint32
+        for version in (1, 2):
+            desc, parameter = ctypes.create_string_buffer(48), ctypes.create_string_buffer(32)
+            struct.pack_into("<I", desc, 0, version)
+            struct.pack_into("<I", desc, 8, 1)
+            struct.pack_into("<Q", desc, 16, ctypes.addressof(parameter))
+            struct.pack_into("<I", parameter, 0, 1)
+            struct.pack_into("<III", parameter, 8, 2, 3, 4)
+            buffer, errors = ctypes.c_void_p(), ctypes.c_void_p()
+            status = serialize(desc, ctypes.byref(buffer), ctypes.byref(errors))
+            try:
+                self.assertEqual(status, 0)
+                self.assertTrue(buffer.value)
+                table = ctypes.cast(buffer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                pointer = ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(table[3])
+                size = ctypes.WINFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p)(table[4])
+                container = ctypes.string_at(pointer(buffer), size(buffer))
+                self.assertEqual(container[:4], b"DXBC")
+                count, = struct.unpack_from("<I", container, 28)
+                offsets = struct.unpack_from(f"<{count}I", container, 32)
+                root, = (offset for offset in offsets if container[offset:offset + 4] == b"RTS0")
+                length, = struct.unpack_from("<I", container, root + 4)
+                native_payload = container[root + 8:root + 8 + length]
+                output = ctypes.create_string_buffer(48)
+                self.assertEqual(checked(output, len(output), version), 0)
+                self.assertEqual(output.raw, native_payload)
+            finally:
+                for blob in (buffer, errors):
+                    if blob.value:
+                        table = ctypes.cast(blob, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                        ctypes.WINFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p)(table[2])(blob)
 
     def test_prepares_typed_and_unresolved_imports_in_same_synthetic_pe(self):
         upstream = Path(os.environ["METALCITY_AOT_UPSTREAM"]).resolve()

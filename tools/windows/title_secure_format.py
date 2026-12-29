@@ -22,11 +22,12 @@ def prepare_printf(upstream: Path, destination: Path):
     body = body.replace("args.u64()", "args.u64()?")
     body = replace_once(body, "args.f64()", "f64::from_bits(args.u64()?)")
     body = replace_once(body, "                    convert(&[unit], arg_wide, wide)",
-                        "                    if arg_wide && unit > 0x7f { return None; }\n"
+                        "                    if !wide && arg_wide && unit > 0x7f { return None; }\n"
                         "                    convert(&[unit], arg_wide, wide)")
     body = replace_once(body,
                         "// SAFETY: the title's string.\n                        let src = unsafe { read_string(p, arg_wide, spec.prec) };",
-                        "let src = args.read_string(p as u64, arg_wide, spec.prec)?;")
+                        "let src = args.read_string(p as u64, arg_wide, spec.prec)?;\n"
+                        "                        if !wide && arg_wide && src.iter().any(|&u| u > 0x7f) { return None; }")
     body = replace_once(body,
                         "                // Disabled in the CRT (an invalid parameter): the argument is skipped.\n                args.u64()?;",
                         "                return None;")

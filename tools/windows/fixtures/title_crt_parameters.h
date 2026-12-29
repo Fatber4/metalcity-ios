@@ -29,13 +29,13 @@ static void title_get_thread_local_invalid_parameter_handler_import(Cpu *cpu) {
     cpu->r[0] = thread ? thread->invalidParameterHandler : 0;
 }
 
-static void title_invalid_parameter(Cpu *cpu, const u64 *arguments, int fatal) {
+static void title_invalid_parameter_error(Cpu *cpu, const u64 *arguments, int fatal, u32 error) {
     TitleThreadContext *thread = title_active_crt_context(cpu);
     if (!thread) {
         title_crt_fast_fail(cpu, 0xc0000409u);
         return;
     }
-    thread->crtErrno = 22;
+    thread->crtErrno = error;
     u64 handler = thread->invalidParameterHandler ? thread->invalidParameterHandler : title_invalid_parameter_handler;
     if (!handler || thread->inInvalidParameter || !title_callback_available(cpu, handler)) {
         title_crt_fast_fail(cpu, 0xc0000409u);
@@ -45,6 +45,10 @@ static void title_invalid_parameter(Cpu *cpu, const u64 *arguments, int fatal) {
     title_call_invalid_parameter(handler, arguments);
     thread->inInvalidParameter = 0;
     if (fatal) title_crt_fast_fail(cpu, 0xc0000409u);
+}
+
+static void title_invalid_parameter(Cpu *cpu, const u64 *arguments, int fatal) {
+    title_invalid_parameter_error(cpu, arguments, fatal, 22);
 }
 
 static void title_invalid_parameter_noinfo_import(Cpu *cpu) {
