@@ -811,7 +811,8 @@ class PinnedToolchainTests(unittest.TestCase):
                 info = zipfile.ZipInfo(f"{ios.APP}/SSDProbe")
                 info.create_system = 3
                 info.external_attr = (stat.S_IFREG | 0o755) << 16
-                archive.writestr(info, sample_macho(library=False) + title_inspection.EXPORTS[0][1:] + b"\0")
+                archive.writestr(info, sample_macho(library=False) + title_inspection.EXPORTS[0][1:] + b"\0"
+                                 + title_inspection.WORKER_APP_MARKER + b"\0")
             generic_hash = aot.digest(generic)
             ipa = parent / "synthetic-binding.ipa"
             packaged = title_inspection.package(generic, output, ipa)
@@ -926,7 +927,8 @@ class PinnedToolchainTests(unittest.TestCase):
                     app.create_system = 3
                     app.external_attr = (stat.S_IFREG | 0o755) << 16
                     marker = title_inspection.PAIR_DETAILS_EXPORT if mode != "original" else title_inspection.EXPORTS[0]
-                    app_bytes = sample_macho(library=False) + marker[1:] + b"\0"
+                    app_bytes = (sample_macho(library=False) + marker[1:] + b"\0"
+                                 + title_inspection.WORKER_APP_MARKER + b"\0")
                     if mode in ("runtime", "initialization", "memory"):
                         app_bytes += title_inspection.RUNTIME_REPORT_MARKER + b"\0"
                     if mode in ("initialization", "memory"):
