@@ -87,6 +87,35 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### Shared events and guarded DLL traces (0.4.34)
+
+The process now owns a bounded table of unnamed Win32 events. The adapter implements manual and auto reset, signal and reset, zero and bounded timeouts, waiter pinning, and closure through the shared handle entry point. Alertable waits, names, and security attributes remain outside this adapter. Windows reference tests exercise shared visibility, a waiter on another host thread, and stale handle rejection. The synthetic guest workers still own their thread handles. Commercial thread creation needs shared CRT, file and heap state, plus loader-serialized notifications and module lifetime management. [Pinned Win32 event and worker implementation](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix.rs)
+
+`_crt_at_quick_exit` registers checked guest callbacks in a separate process list. `quick_exit` drains that list in reverse order, then terminates within the execution boundary. A lifted fixture covers normal drain, isolation from ordinary on-exit handlers, and interrupted drain. Cleanup clears both lists after exhaustion or a guest stop. HTTP's `wcstombs` uses the existing checked C-locale adapter. [Pinned UCRT lifecycle](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/ucrt/runtime.rs)
+
+`__acrt_iob_func` now returns stable, opaque guest stream tokens for standard input, output, and error. The headless input stream returns EOF. Output uses the bounded private scratch backend and opens its host file on the first write flush. The stream tests cover token identity, EOF, buffered output, closure, and handle balance. [Pinned standard streams](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/ucrt/stdio.rs)
+
+The C-locale group adds recursive, guest-thread-owned locking, `setlocale` for the supported C aliases, Win64 `lconv`, and the default character table, category names, and codepage queries. The guest receives read-only access to the returned data. Windows reference tests compare the complete 257-entry classification table and the codepage results with UCRT. The provider keeps the checked C locale for conversion and formatting. Per-thread locale selection and regional locale data remain pending. [Pinned C-locale implementation](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/ucrt/string.rs)
+
+The private executable inspection confirmed that all 256 initial indices for each allocator wrapper point to one descriptor per wrapper. The descriptors lead through executable thunks to the `XMemAllocDefault` and `XMemFreeDefault` IAT slots, which already have checked providers. The wrappers also read mutable heap state and can follow redirected descriptors. The initial table and default provider behavior establish a concrete path for a future guarded ownership test. Wrapper execution, live heap ownership, and cross-module frees remain gated. [Pinned XMem hooks and defaults](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/modules/xmem.rs)
+
+| Reachable module | Windows IAT | Strict startup result |
+| --- | ---: | --- |
+| VCRuntime140 | 41/41 | Attach and detach returned 1 |
+| Bink2Scarlett | 47/60 | Incomplete imports, including `XMemFree` |
+| VCRuntime140_1 | 34/34 | Attach and detach returned 1 |
+| MSVCP140 | 124/187 | Incomplete imports, including `_beginthreadex` |
+| XboxBvhBuilder | 57/57 | Dependency on MSVCP140 |
+| FidelityFX loader | 22/22 | Attach and detach returned 1 |
+| libHttpClient.GDK | 155/198 | Incomplete imports |
+| Main executable | 343/587 | Incomplete imports and partial checked code coverage |
+
+**LOCALLY VALIDATED** — Both strict Windows runs bound 823/1,186 imports, registered 8/8 images, verified 598,282 executable relocations, installed three static TLS blocks, and left zero live runtime allocations or slots. The three eligible DLLs each attached and detached successfully. The executable has 41 checked functions. The Windows sessions took 31.5 ms and 26.6 ms and peaked at 258.7 MiB. All 67 Windows tests passed.
+
+The opt-in Windows trace runs one DLL dependency closure in a fresh host process. It stops before any read or write touches an unresolved IAT slot. Bink's real attach and detach both returned 1, taking 71.4 and 16.7 microseconds. The trace called nine imports during attach and two during detach. MSVCP140 passed the standard stream and locale calls before stopping at `_get_stream_buffer_pointers` after 27 import calls and 401 checkpoints. XboxBvhBuilder and libHttpClient stayed behind that dependency. All four traces cleaned up with zero recorded allocations or slots. Real TLS callbacks and main executable entry ran zero times across both diagnostic modes. The combined iPhone diagnostic retains strict startup gates, including the unresolved Bink imports. [0.4.34 combined test and packaging guide](CONTROLLED_DLL_INITIALIZATION.md#combined-startup-diagnostic-0434)
+
+A Windows UCRT reference returned three distinct field addresses for each standard stream from `_get_stream_buffer_pointers`. The pinned upstream implementation returns null for those fields. A compatible adapter needs to expose checked guest-owned buffer state and share its lifetime and updates with the CRT stream operations. [Pinned stream buffer behavior](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/ucrt/stdio.rs)
+
 ### Worker teardown and module lifetime (0.4.33)
 
 The lifted worker fixture exercises `ResumeThread`, `WaitForSingleObject`, `GetExitCodeThread`, and `CloseHandle` through the same guest ABI used by its startup and exit imports. It checks timeout, rejection of a closed handle, and an image pin that survives closing a parked worker's handle. Normal worker exit calls the synthetic DLL's TLS callback and `DllMain` in attach order and reverses the order on detach. The FLS destructor then runs on the exiting guest thread before completion is published. Cancellation and exhausted guest budgets discard that worker's FLS context and still join the host thread. Commercial thread creation remains gated while shared file, heap and handle services lack a concurrent execution contract and the loader lacks a real worker notification policy. [Pinned thread notices](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-loader/src/native/run.rs) · [Pinned FLS drain](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/system.rs)

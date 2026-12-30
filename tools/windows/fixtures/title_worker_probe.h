@@ -305,6 +305,22 @@ static int title_check_workers(TitleThreadContext *guest) {
     if (title_worker_call(&assert_call, 512, &assertion) &&
         assertion.outcome == METALCITY_BOUNDARY_ABORTED &&
         assertion.status == 3 && assertion.imports == 1) status = 0;
+    if (!status) {
+        TitleMemoryProbe quick = {image + TITLE_CRT_QUICK, {0}, 1};
+        for (u32 interrupted = 0; interrupted <= 1; ++interrupted) {
+            quick.arguments[0] = 2 * interrupted;
+            MetalCityBoundaryCase outcome, order;
+            int ok = title_worker_call(&quick, 512, &outcome) &&
+                     outcome.outcome == METALCITY_BOUNDARY_TERMINATED && outcome.status == 61 + interrupted &&
+                     title_crt_exit.count == 1 && title_crt_quick_exit.count == interrupted &&
+                     title_crt_quick_exit.running == interrupted;
+            quick.arguments[0] = 1;
+            ok = ok && title_worker_call(&quick, 512, &order) &&
+                 order.outcome == METALCITY_BOUNDARY_RETURNED && order.status == (interrupted ? 0u : 2u);
+            title_crt_exit_reset();
+            if (!ok) { status = 7; break; }
+        }
+    }
     rt_thread_init(guest->teb, NULL, NULL);
 done:
     title_workers_finish(&session);

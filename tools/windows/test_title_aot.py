@@ -492,6 +492,7 @@ class PinnedToolchainTests(unittest.TestCase):
                 self.assertEqual(compiled.title_secure_string_test(), 0)
                 self.assertEqual(compiled.title_onexit_registration_test(), 0)
                 self.assertEqual(compiled.title_crt_writable_test(), 0)
+                self.assertEqual(compiled.title_standard_stream_test(), 0)
                 self.assertEqual(compiled.title_xmem_heap_test(), 0)
                 self.assertEqual(compiled.title_xmem_query_test(), 0)
                 self.check_root_signature_against_d3d12(compiled)
@@ -499,6 +500,20 @@ class PinnedToolchainTests(unittest.TestCase):
                 process_test.restype = ctypes.c_uint32
                 self.assertEqual(process_test(native_pid(ctypes.c_void_p(-1)), startup[0] & 0xFFFFFFFF), 0)
                 ucrt = ctypes.CDLL("ucrtbase.dll", winmode=0x800)
+                ctype_table = ucrt.__getattr__("__pctype_func")
+                ctype_table.argtypes, ctype_table.restype = [], ctypes.POINTER(ctypes.c_uint16)
+                locale_values = [ucrt.__getattr__(name) for name in
+                                 ("___mb_cur_max_func", "___lc_codepage_func", "___lc_collate_cp_func")]
+                ucrt.setlocale.argtypes, ucrt.setlocale.restype = [ctypes.c_int, ctypes.c_char_p], ctypes.c_char_p
+                original_locale = ucrt.setlocale(0, None)
+                locale_test = compiled.title_locale_test
+                locale_test.argtypes = [ctypes.POINTER(ctypes.c_uint16)] + [ctypes.c_uint32] * 3
+                locale_test.restype = ctypes.c_uint32
+                try:
+                    self.assertEqual(ucrt.setlocale(0, b"C"), b"C")
+                    self.assertEqual(locale_test(ctype_table(), *(function() for function in locale_values)), 0)
+                finally:
+                    ucrt.setlocale(0, original_locale)
                 ucrt._wfopen.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
                 ucrt._wfopen.restype = ctypes.c_void_p
                 ucrt._fseeki64.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int]
@@ -571,6 +586,13 @@ class PinnedToolchainTests(unittest.TestCase):
                         calls = [pool.submit(sync_test, role, critical) for role in (1, 2)]
                         self.assertEqual([call.result() for call in calls], [0, 0])
                     self.assertEqual(sync_test(3, critical), 0)
+                events = compiled.title_event_test
+                events.argtypes, events.restype = [ctypes.c_uint32], ctypes.c_uint32
+                self.assertEqual(events(0), 0)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    calls = [pool.submit(events, role) for role in (1, 2)]
+                    self.assertEqual([call.result() for call in calls], [0, 0])
+                self.assertEqual(events(3), 0)
             finally:
                 # Windows holds the DLL file open until the module is released.
                 import _ctypes

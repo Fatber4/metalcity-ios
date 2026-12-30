@@ -95,6 +95,11 @@ static _Thread_local const TitleImage *const *title_group_images;
 static _Thread_local unsigned title_group_count;
 static _Thread_local u32 title_group_callable;
 
+#ifdef _WIN32
+static _Thread_local int title_trace_import_access;
+static void title_trace_validate_import_access(u64 address, u32 width);
+#endif
+
 #ifdef TITLE_CHECKED_RUNTIME
 static int title_module_dynamic_available(u64 base) {
     if (!title_group_images) return 1;
@@ -270,6 +275,9 @@ static _Thread_local TitleTlsThread *title_session_tls;
 #endif
 
 static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
+#if defined(_WIN32) && TITLE_PROCESS_ENABLED
+    if (title_trace_import_access && title_boundary_active) title_trace_validate_import_access(ptr, width);
+#endif
     if (title_session_teb && title_session_teb == tl_gs &&
         title_root_access(ptr, width, required, forbidden)) return 1;
     if (title_process_state && title_session_teb && title_session_teb == tl_gs &&
@@ -285,6 +293,9 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
         required == 0x40000000u && !(forbidden & 0x40000000u) &&
         title_in_storage(ptr, width, title_session_context->crtMessage, sizeof title_session_context->crtMessage))
         return 1;
+    if (title_session_teb && title_session_teb == tl_gs &&
+        required == 0x40000000u && !(forbidden & 0x40000000u) &&
+        title_in_storage(ptr, width, &title_locale_values, sizeof title_locale_values)) return 1;
 #ifdef TITLE_CHECKED_RUNTIME
     if (title_session_tls && title_session_teb && title_session_teb == tl_gs &&
         title_tls_access(title_session_tls, ptr, width, required, forbidden)) return 1;
@@ -326,6 +337,29 @@ static u32 title_worker_image_pins[TITLE_MODULE_LIMIT];
 
 #ifdef TITLE_CHECKED_RUNTIME
 #include "title_memory_guard.h"
+#endif
+
+#if defined(_WIN32) && TITLE_PROCESS_ENABLED
+/* The trace can inspect an initializer with unbound imports. Stop before a
+ * lifted load or store can consume any part of an unresolved IAT slot. */
+static void title_trace_validate_import_access(u64 address, u32 width) {
+    if (!width || (u64)(width - 1) > UINT64_MAX - address) return;
+    for (unsigned i = 0; i < title_group_count; ++i) {
+        u64 base = (u64)images[i].base;
+        if (address < base || address - base >= images[i].size) continue;
+        const TitleImage *image = title_group_images[i];
+        u64 first = address - base, last = first + width - 1;
+        for (unsigned j = 0; j < image->importCount; ++j) {
+            const TitleImport *slot = &image->imports[j];
+            if (slot->kind != TITLE_IMPORT_UNSUPPORTED || slot->dependencyRVA ||
+                first > (u64)slot->slot + 7 || last < slot->slot) continue;
+            title_memory.address = slot->slot;
+            title_memory.width = width;
+            title_boundary_stop(METALCITY_BOUNDARY_UNRESOLVED_IMPORT, i + 1);
+        }
+        break;
+    }
+}
 #endif
 
 static const TitleImage *title_image_at(unsigned index) {
@@ -625,12 +659,14 @@ static void reset_guest_services(void) {
     title_invalid_parameter_handler = 0;
     title_root_reset();
     title_sync_reset();
+    title_event_reset();
     title_exception_filters_reset();
     title_narrow_arguments_reset();
     title_narrow_environment_reset();
     memset(title_module_references, 0, sizeof title_module_references);
     title_fls_reset();
     title_critical_reset();
+    title_locale_reset();
     title_heap_clear();
 }
 

@@ -166,6 +166,77 @@ __declspec(dllexport) unsigned title_integer_conversion_test(const u8 *input, u3
 }
 
 static unsigned test_cv_ready;
+static u64 event_wait_handle;
+
+__declspec(dllexport) unsigned title_event_test(unsigned mode) {
+    Cpu cpu = {.gs_base = (u64)critical_tebs[mode == 1]};
+    if (mode == 0) {
+        title_teb_initialize(critical_tebs[0], 1, 23);
+        title_teb_initialize(critical_tebs[1], 1, 24);
+        title_event_reset();
+        test_sync_clock = 1;
+        cpu.r[8] = 1;
+        title_create_event_w_import(&cpu);
+        u64 handle = cpu.r[0];
+        if (!handle) return 1;
+        cpu.r[1] = handle;
+        title_wait_event_import(&cpu);
+        if (cpu.r[0]) return 2;
+        title_wait_event_import(&cpu);
+        if (cpu.r[0] != 258) return 3;
+        title_close_file_import(&cpu);
+        if (cpu.r[0] != 1) return 4;
+        title_set_event_import(&cpu);
+        if (cpu.r[0] || ld32(critical_tebs[0] + TITLE_TEB_ERROR) != 6) return 5;
+
+        cpu.r[1] = 0;
+        cpu.r[2] = 1;
+        title_create_event_w_import(&cpu);
+        handle = cpu.r[0];
+        if (!handle) return 6;
+        cpu.r[1] = handle;
+        cpu.r[2] = 0;
+        title_wait_event_import(&cpu);
+        if (cpu.r[0]) return 7;
+        title_wait_event_import(&cpu);
+        if (cpu.r[0]) return 8;
+        title_reset_event_import(&cpu);
+        if (cpu.r[0] != 1) return 9;
+        title_wait_event_import(&cpu);
+        if (cpu.r[0] != 258) return 10;
+        event_wait_handle = handle;
+        return 0;
+    }
+
+    cpu.r[1] = event_wait_handle;
+    if (mode == 1) {
+        cpu.r[2] = 200;
+        title_wait_event_import(&cpu);
+        return cpu.r[0] != 0;
+    }
+    if (mode == 2) {
+        for (unsigned attempt = 0; attempt < 150; ++attempt) {
+            title_event_acquire();
+            TitleEvent *event = title_event_find(event_wait_handle);
+            int waiting = event && event->waiters;
+            title_event_release();
+            if (waiting) {
+                title_set_event_import(&cpu);
+                return cpu.r[0] != 1;
+            }
+            Sleep(1);
+        }
+        return 11;
+    }
+    title_close_file_import(&cpu);
+    if (cpu.r[0] != 1) return 12;
+    title_wait_event_import(&cpu);
+    int ok = cpu.r[0] == UINT32_MAX && ld32(critical_tebs[0] + TITLE_TEB_ERROR) == 6;
+    for (unsigned i = 0; i < TITLE_EVENT_LIMIT; ++i) ok = ok && !title_events[i].handle;
+    test_sync_clock = 0;
+    return !ok;
+}
+
 __declspec(dllexport) u64 title_c_locale_test(unsigned mode, const u8 *input, u32 bytes,
         u8 *output, u32 capacity, unsigned count, int *error) {
     u8 *guest_out = exception_storage + 128;
@@ -546,7 +617,7 @@ typedef struct {
 
 static u32 scratch_open(void *context, u32 index, const char *path, u32 write, u64 *size) {
     TestScratch *scratch = context;
-    if (scratch->opened || index || strcmp(path, "fixture.bin")) return 5;
+    if (scratch->opened || index || (strcmp(path, "fixture.bin") && strcmp(path, ":stdout"))) return 5;
     if (!write && !scratch->size) return 2;
     scratch->opened = 1;
     scratch->writable = write;
@@ -589,6 +660,111 @@ static u32 scratch_close(void *context, u32 index) {
     if (index || !scratch->opened) return 6;
     scratch->opened = 0;
     return 0;
+}
+
+__declspec(dllexport) unsigned title_standard_stream_test(void) {
+    unsigned live = 0, failure = 0;
+    TestScratch scratch = {0};
+    MetalCityTitleFileHost host = {&live, synthetic_open, synthetic_read, synthetic_close};
+    MetalCityTitleScratchHost writable = {&scratch, scratch_open, scratch_read, scratch_write, scratch_sync, scratch_close};
+    MetalCityTitleStorageReport report = {0};
+    TitleFileSession session = {.host = &host, .scratch = &writable, .report = &report};
+    title_files = &session;
+    test_teb = test_crt.teb;
+    Cpu cpu = {.gs_base = (u64)test_teb};
+    void (*iob)(Cpu *) = title_import_adapters[TITLE_IMPORT_ACRT_IOB].handler;
+    if (!iob) { failure = 11; goto cleanup; }
+
+    cpu.r[1] = 1;
+    iob(&cpu);
+    u64 output = cpu.r[0];
+    iob(&cpu);
+    if (!output || cpu.r[0] != output || scratch.opened) { failure = 1; goto cleanup; }
+    cpu.r[1] = 0;
+    iob(&cpu);
+    u64 input = cpu.r[0];
+    cpu.r[1] = 2;
+    iob(&cpu);
+    if (!input || input == output || !cpu.r[0] || cpu.r[0] == input || cpu.r[0] == output) {
+        failure = 2;
+        goto cleanup;
+    }
+    cpu.r[1] = 3;
+    iob(&cpu);
+    if (cpu.r[0]) { failure = 3; goto cleanup; }
+    cpu.r[1] = input;
+    title_fgetc_import(&cpu);
+    if (cpu.r[0] != UINT32_MAX) { failure = 4; goto cleanup; }
+    title_feof_import(&cpu);
+    if (cpu.r[0] != 1 || live || report.fileReads) { failure = 5; goto cleanup; }
+    cpu.r[1] = 'A';
+    cpu.r[2] = output;
+    title_fputc_import(&cpu);
+    if (cpu.r[0] != 'A' || scratch.opened) { failure = 6; goto cleanup; }
+    cpu.r[1] = output;
+    title_fflush_import(&cpu);
+    if (cpu.r[0] || scratch.size != 1 || scratch.bytes[0] != 'A' || scratch.syncs != 1) {
+        failure = 7;
+        goto cleanup;
+    }
+    title_fclose_import(&cpu);
+    if (cpu.r[0] || scratch.opened || report.filesOpened != 1 || report.filesClosed != 1) {
+        failure = 8;
+        goto cleanup;
+    }
+    cpu.r[1] = 1;
+    iob(&cpu);
+    if (cpu.r[0] != output || title_find_file_kind(output, TITLE_FILE_STREAM)) failure = 9;
+cleanup:
+    title_files_finish();
+    title_files = NULL;
+    test_teb = NULL;
+    if (scratch.opened || live || report.filesOpened != report.filesClosed) return 10;
+    return failure;
+}
+
+__declspec(dllexport) unsigned title_locale_test(const u16 *nativeTable, u32 mbMax, u32 codePage, u32 collatePage) {
+    unsigned failure = 0;
+    test_teb = test_crt.teb;
+    Cpu cpu = {.gs_base = (u64)test_teb};
+    u8 *other = critical_tebs[0];
+    title_locale_lock_import(&cpu);
+    title_locale_lock_import(&cpu);
+    if (title_locale_take(other, 0) || title_locale_drop(other)) { failure = 1; goto cleanup; }
+    title_locale_unlock_import(&cpu);
+    if (title_locale_take(other, 0)) { failure = 2; goto cleanup; }
+    title_locale_unlock_import(&cpu);
+    if (!title_locale_take(other, 0) || !title_locale_drop(other)) { failure = 3; goto cleanup; }
+
+    title_locale_pctype_import(&cpu);
+    if (memcmp((const u16 *)cpu.r[0] - 1, nativeTable - 1, 257 * sizeof(u16))) { failure = 4; goto cleanup; }
+    title_locale_codepage_import(&cpu);
+    if (cpu.r[0] != codePage || cpu.r[0] != collatePage) { failure = 5; goto cleanup; }
+    title_locale_mb_max_import(&cpu);
+    if (cpu.r[0] != mbMax) { failure = 6; goto cleanup; }
+    title_locale_names_import(&cpu);
+    const u64 *names = (const u64 *)cpu.r[0];
+    for (unsigned i = 0; i < 6; ++i)
+        if (names[i]) { failure = 7; goto cleanup; }
+    title_localeconv_import(&cpu);
+    const u8 *conv = (const u8 *)cpu.r[0];
+    if (strcmp((const char *)ld64(conv), ".") || strcmp((const char *)ld64(conv + 8), "") ||
+        conv[80] != 127 || ld16((const void *)ld64(conv + 88)) != '.') { failure = 8; goto cleanup; }
+
+    cpu.r[2] = (u64)exception_storage;
+    memcpy(exception_storage, "POSIX", sizeof "POSIX");
+    title_setlocale_import(&cpu);
+    if (!cpu.r[0] || strcmp((const char *)cpu.r[0], "C")) { failure = 9; goto cleanup; }
+    memcpy(exception_storage, "unsupported", sizeof "unsupported");
+    title_setlocale_import(&cpu);
+    if (cpu.r[0]) { failure = 10; goto cleanup; }
+    title_locale_lock_import(&cpu);
+    title_locale_reset();
+    if (!title_locale_take(other, 0) || !title_locale_drop(other)) failure = 11;
+cleanup:
+    title_locale_reset();
+    test_teb = NULL;
+    return failure;
 }
 
 __declspec(dllexport) unsigned title_crt_writable_test(void) {

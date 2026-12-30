@@ -105,6 +105,15 @@ enum TitleImportKind {
     TITLE_IMPORT_FILE_SEEK,
     TITLE_IMPORT_FILE_SEEK_EX,
     TITLE_IMPORT_FOPEN,
+    TITLE_IMPORT_ACRT_IOB,
+    TITLE_IMPORT_LOCALE_LOCK,
+    TITLE_IMPORT_LOCALE_UNLOCK,
+    TITLE_IMPORT_SETLOCALE,
+    TITLE_IMPORT_LOCALECONV,
+    TITLE_IMPORT_LOCALE_PCTYPE,
+    TITLE_IMPORT_LOCALE_NAMES,
+    TITLE_IMPORT_LOCALE_CODEPAGE,
+    TITLE_IMPORT_LOCALE_MB_MAX,
     TITLE_IMPORT_WFOPEN,
     TITLE_IMPORT_FSOPEN,
     TITLE_IMPORT_WFSOPEN,
@@ -218,6 +227,13 @@ enum TitleImportKind {
     TITLE_IMPORT_WORKER_EXIT_CODE,
     TITLE_IMPORT_WORKER_CLOSE,
     TITLE_IMPORT_MODULE_HANDLE_EX_W,
+    TITLE_IMPORT_CRT_AT_QUICK_EXIT,
+    TITLE_IMPORT_QUICK_EXIT,
+    TITLE_IMPORT_CREATE_EVENT_W,
+    TITLE_IMPORT_SET_EVENT,
+    TITLE_IMPORT_RESET_EVENT,
+    TITLE_IMPORT_WAIT_EVENT,
+    TITLE_IMPORT_WAIT_EVENT_EX,
     TITLE_IMPORT_LIMIT
 };
 
@@ -817,6 +833,7 @@ static void title_processor_feature_import(Cpu *cpu) {
 #include "title_exception_filters.h"
 #include "title_fls_imports.h"
 #include "title_critical_imports.h"
+#include "title_event_imports.h"
 #include "title_file_imports.h"
 #include "title_crt_streams.h"
 #include "title_crt_parameters.h"
@@ -939,6 +956,15 @@ static void title_wassert_import(Cpu *cpu) {
     title_abort_import(cpu);
 }
 
+static void title_quick_exit_import(Cpu *cpu) {
+    if (title_active_teb(cpu) && title_boundary_active) {
+        u32 status = (u32)cpu->r[1];
+        title_crt_drain_exit(cpu, &title_crt_quick_exit);
+        title_boundary_stop(METALCITY_BOUNDARY_TERMINATED, status);
+    }
+    rt_trap("quick_exit requires a supervised guest");
+}
+
 static void title_terminate_import(Cpu *cpu) {
     if (title_active_teb(cpu)) title_boundary_terminate_guest();
     rt_trap("guest terminate outside a supervised execution scope");
@@ -1026,6 +1052,7 @@ static const struct {
     [TITLE_IMPORT_WORKER_BEGIN_CRT] = {"_beginthreadex", title_worker_begin_crt_import},
     [TITLE_IMPORT_WORKER_END_CRT] = {"_endthreadex", title_worker_end_crt_import},
     [TITLE_IMPORT_WASSERT] = {"_wassert", title_wassert_import},
+    [TITLE_IMPORT_QUICK_EXIT] = {"quick_exit", title_quick_exit_import},
     [TITLE_IMPORT_WORKER_RESUME] = {"ResumeThread", title_worker_resume_import},
     [TITLE_IMPORT_WORKER_WAIT] = {"WaitForSingleObject", title_worker_wait_import},
     [TITLE_IMPORT_WORKER_EXIT_CODE] = {"GetExitCodeThread", title_worker_exit_code_import},
@@ -1081,6 +1108,11 @@ static const struct {
     [TITLE_IMPORT_CREATE_FILE_2] = {"CreateFile2", title_create_file_2_import},
     [TITLE_IMPORT_READ_FILE] = {"ReadFile", title_read_file_import},
     [TITLE_IMPORT_CLOSE_FILE] = {"CloseHandle", title_close_file_import},
+    [TITLE_IMPORT_CREATE_EVENT_W] = {"CreateEventW", title_create_event_w_import},
+    [TITLE_IMPORT_SET_EVENT] = {"SetEvent", title_set_event_import},
+    [TITLE_IMPORT_RESET_EVENT] = {"ResetEvent", title_reset_event_import},
+    [TITLE_IMPORT_WAIT_EVENT] = {"WaitForSingleObject", title_wait_event_import},
+    [TITLE_IMPORT_WAIT_EVENT_EX] = {"WaitForSingleObjectEx", title_wait_event_ex_import},
     [TITLE_IMPORT_DEBUG_STRING_A] = {"OutputDebugStringA", title_debug_string_a_import},
     [TITLE_IMPORT_DEBUG_STRING_W] = {"OutputDebugStringW", title_debug_string_w_import},
     [TITLE_IMPORT_DEBUGGER_PRESENT] = {"IsDebuggerPresent", title_debugger_present_import},
@@ -1149,6 +1181,15 @@ static const struct {
     [TITLE_IMPORT_SET_THREAD_PRIORITY] = {"SetThreadPriority", title_set_thread_priority_import},
     [TITLE_IMPORT_GET_THREAD_STACK_LIMITS] = {"GetCurrentThreadStackLimits", title_get_thread_stack_limits_import},
     [TITLE_IMPORT_FOPEN] = {"fopen", title_fopen_import},
+    [TITLE_IMPORT_ACRT_IOB] = {"__acrt_iob_func", title_acrt_iob_import},
+    [TITLE_IMPORT_LOCALE_LOCK] = {"_lock_locales", title_locale_lock_import},
+    [TITLE_IMPORT_LOCALE_UNLOCK] = {"_unlock_locales", title_locale_unlock_import},
+    [TITLE_IMPORT_SETLOCALE] = {"setlocale", title_setlocale_import},
+    [TITLE_IMPORT_LOCALECONV] = {"localeconv", title_localeconv_import},
+    [TITLE_IMPORT_LOCALE_PCTYPE] = {"__pctype_func", title_locale_pctype_import},
+    [TITLE_IMPORT_LOCALE_NAMES] = {"___lc_locale_name_func", title_locale_names_import},
+    [TITLE_IMPORT_LOCALE_CODEPAGE] = {"C-locale codepage", title_locale_codepage_import},
+    [TITLE_IMPORT_LOCALE_MB_MAX] = {"___mb_cur_max_func", title_locale_mb_max_import},
     [TITLE_IMPORT_WFOPEN] = {"_wfopen", title_wfopen_import},
     [TITLE_IMPORT_FSOPEN] = {"_fsopen", title_fsopen_import},
     [TITLE_IMPORT_WFSOPEN] = {"_wfsopen", title_wfsopen_import},
@@ -1211,6 +1252,7 @@ static const struct {
     [TITLE_IMPORT_FLS_SET] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsSetValue", title_fls_set_import},
     [TITLE_IMPORT_EXECUTE_ONEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_execute_onexit_table", title_execute_onexit_import},
     [TITLE_IMPORT_CRT_ATEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_crt_atexit", title_crt_atexit_import},
+    [TITLE_IMPORT_CRT_AT_QUICK_EXIT] = {"_crt_at_quick_exit", title_crt_at_quick_exit_import},
     [TITLE_IMPORT_CEXIT] = {"api-ms-win-crt-runtime-l1-1-0.dll!_cexit", title_cexit_import},
     [TITLE_IMPORT_SET_UNHANDLED_FILTER] = {"api-ms-win-core-errorhandling-l1-1-0.dll!SetUnhandledExceptionFilter", title_set_unhandled_filter_import},
     [TITLE_IMPORT_UNHANDLED_FILTER] = {"api-ms-win-core-errorhandling-l1-1-0.dll!UnhandledExceptionFilter", title_unhandled_exception_filter_import},

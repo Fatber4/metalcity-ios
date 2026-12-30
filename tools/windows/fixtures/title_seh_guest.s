@@ -417,8 +417,62 @@ crt_assert_guest:
         retq
         .seh_endproc
 
+        .globl crt_quick_guest
+        .seh_proc crt_quick_guest
+crt_quick_guest:
+        subq    $56, %rsp
+        .seh_stackalloc 56
+        .seh_endprologue
+        cmpl    $1, %ecx
+        je      crt_quick_result
+        movl    %ecx, 40(%rsp)
+        movl    $0, crt_quick_order(%rip)
+        leaq    crt_quick_forbidden(%rip), %rcx
+        callq   *__imp__crt_atexit(%rip)
+        leaq    crt_quick_last(%rip), %rcx
+        callq   *__imp__crt_at_quick_exit(%rip)
+        leaq    crt_quick_first(%rip), %rcx
+        cmpl    $2, 40(%rsp)
+        jne     crt_quick_register
+        leaq    crt_quick_interrupt(%rip), %rcx
+crt_quick_register:
+        callq   *__imp__crt_at_quick_exit(%rip)
+        movl    $61, %ecx
+        callq   *__imp_quick_exit(%rip)
+        int3
+crt_quick_result:
+        movl    crt_quick_order(%rip), %eax
+        addq    $56, %rsp
+        retq
+        .seh_endproc
+
+crt_quick_first:
+        movl    $1, crt_quick_order(%rip)
+        retq
+crt_quick_last:
+        cmpl    $1, crt_quick_order(%rip)
+        jne     crt_quick_forbidden
+        movl    $2, crt_quick_order(%rip)
+        retq
+crt_quick_forbidden:
+        int3
+        retq
+        .seh_proc crt_quick_interrupt
+crt_quick_interrupt:
+        subq    $40, %rsp
+        .seh_stackalloc 40
+        .seh_endprologue
+        movq    $-1, %rcx
+        movl    $62, %edx
+        callq   *__imp_TerminateProcess(%rip)
+        int3
+        addq    $40, %rsp
+        retq
+        .seh_endproc
+
         .data
 crt_assert_text: .short 65, 0
+crt_quick_order: .long 0
 seh_mode:       .long 0
 seh_cleanups:   .long 0
 memory_dirty:   .long 0

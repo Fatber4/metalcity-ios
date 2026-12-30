@@ -20,6 +20,28 @@ static int title_file_errno(u32 error) {
     }
 }
 
+/* Stable guest FILE tokens for the process standard streams. The headless
+ * input stream is at EOF. Output uses the same bounded private scratch path
+ * as writable streams and opens its host file only on the first write flush. */
+static void title_acrt_iob_import(Cpu *cpu) {
+    u32 index = (u32)cpu->r[1];
+    cpu->r[0] = 0;
+    if (index >= 3 || !title_files || !title_active_crt_context(cpu)) return;
+    u64 *handle = &title_files->standardHandles[index];
+    if (!*handle && title_files->nextHandle < INT32_MAX) {
+        for (unsigned slot = 0; slot < TITLE_FILE_LIMIT; ++slot) {
+            TitleFile *file = &title_files->files[slot];
+            if (file->handle) continue;
+            *handle = ++title_files->nextHandle;
+            *file = (TitleFile){.handle = *handle, .kind = TITLE_FILE_STREAM,
+                                .standard = (int)index + 1, .writable = index != 0};
+            break;
+        }
+    }
+    cpu->r[0] = *handle;
+    if (!*handle) title_stream_errno(cpu, NULL, 24);
+}
+
 static void title_crt_open(Cpu *cpu, unsigned width, unsigned kind, int shared) {
     u64 mode = cpu->r[2], handle = 0;
     int write = 0;
@@ -221,6 +243,10 @@ static void title_fflush_import(Cpu *cpu) {
 }
 
 static int title_crt_seek(Cpu *cpu, TitleFile *file, int64_t delta, u32 origin) {
+    if (file->standard) {
+        title_stream_errno(cpu, NULL, 29);
+        return 0;
+    }
     u64 position;
     u32 error = title_file_offset(file, delta, origin, &position);
     if (error) {

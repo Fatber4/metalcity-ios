@@ -10,7 +10,7 @@ enum { TITLE_SCRATCH_FILE_MAX = 16 * 1024 * 1024, TITLE_SCRATCH_WRITE_BUDGET = 8
 typedef struct {
     u64 handle, size, offset;
     unsigned kind;
-    int eof, error, scratch, writable;
+    int eof, error, scratch, writable, standard;
     u32 pending;
     u8 buffer[TITLE_FILE_BLOCK];
 } TitleFile;
@@ -19,6 +19,7 @@ typedef struct {
     const MetalCityTitleScratchHost *scratch;
     MetalCityTitleStorageReport *report;
     TitleFile files[TITLE_FILE_LIMIT];
+    u64 standardHandles[3];
     u64 nextHandle;
     u32 scratchWritten;
 } TitleFileSession;
@@ -151,6 +152,17 @@ static u32 title_file_flush(TitleFile *file, int sync) {
     if (!file->writable) return 0;
     const MetalCityTitleScratchHost *host = title_files->scratch;
     u32 index = (u32)(file - title_files->files);
+    if (file->standard && !file->scratch) {
+        if (!file->pending) return 0;
+        if (!host) return 50;
+        /* ':' cannot occur in a guest scratch filename. */
+        const char *name = file->standard == 2 ? ":stdout" : ":stderr";
+        u64 size = 0;
+        u32 error = host->open(host->context, index, name, 1, &size);
+        if (error) return error;
+        file->scratch = 1;
+        ++title_files->report->filesOpened;
+    }
     if (file->pending) {
         u32 error = host->write(host->context, index, file->offset - file->pending, file->buffer, file->pending);
         if (error) return error;
@@ -163,14 +175,18 @@ static u32 title_close_file(TitleFile *file) {
     u32 index = (u32)(file - title_files->files);
     u32 error = title_file_flush(file, 0);
     const MetalCityTitleScratchHost *host = title_files->scratch;
-    u32 close = file->scratch ? host->close(host->context, index) :
-        title_files->host->close(title_files->host->context, index);
+    u32 close = 0;
+    if (file->scratch || !file->standard) {
+        close = file->scratch ? host->close(host->context, index) :
+            title_files->host->close(title_files->host->context, index);
+        ++title_files->report->filesClosed;
+    }
     *file = (TitleFile){0};
-    ++title_files->report->filesClosed;
     return error ? error : close;
 }
 
 static void title_close_file_import(Cpu *cpu) {
+    if (title_close_event(cpu)) return;
     TitleFile *file = title_find_file(cpu->r[1]);
     u32 error = file ? title_close_file(file) : 6;
     cpu->r[0] = !error;
@@ -190,6 +206,7 @@ static u32 title_file_read(TitleFile *file, u8 *buffer, u32 length, u32 *actual)
     *actual = 0;
     if (file->writable) return 6;
     if (length > TITLE_FILE_MAX_READ) return 50;
+    if (file->standard) return 0;
     ++title_files->report->fileReads;
     u64 remaining = file->offset < file->size ? file->size - file->offset : 0;
     u32 wanted = length < remaining ? length : (u32)remaining;

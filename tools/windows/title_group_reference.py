@@ -264,27 +264,36 @@ def run_group(path, identity, names):
             raise ValueError("Guarded DLL session failed registration, binding or cleanup")
 
 
-def run_process(path, identity, main_path, expected, plan):
+def run_process(path, identity, main_path, expected, coverage, *, trace=None):
+    plan = coverage["modules"]
     names = [entry["name"] for entry in plan]
     library = ctypes.WinDLL(str(path))
-    run = library.metalcity_attempt_title_process_v3
-    run.argtypes = [ctypes.c_char_p, ctypes.POINTER(WritableReport), ctypes.POINTER(Module), ctypes.c_uint32,
-                    ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(FileHost), ctypes.POINTER(ScratchHost)]
+    run = library.metalcity_trace_title_attach_v1 if trace else library.metalcity_attempt_title_process_v3
+    argtypes = [ctypes.c_char_p, ctypes.POINTER(WritableReport), ctypes.POINTER(Module), ctypes.c_uint32,
+                ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(FileHost), ctypes.POINTER(ScratchHost)]
     run.restype = ctypes.c_int32
+    if trace:
+        target = next((i for i, name in enumerate(names[:-1]) if name.lower() == trace.lower()), None)
+        if target is None:
+            raise ValueError(f"Trace target is outside the reachable DLL graph: {trace}")
+        argtypes.append(ctypes.c_uint32)
+    run.argtypes = argtypes
+    extra = [target] if trace else []
     host, files = file_host(Path(main_path).resolve().parent)
     with open(main_path, "rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_COPY) as data:
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError("Mapped executable identity differs from the native plan")
         input_region = (ctypes.c_ubyte * len(data)).from_buffer(data)
         try:
-            for _ in range(2):
+            for _ in range(1 if trace else 2):
                 writable, modules = WritableReport(), (Module * len(names))()
                 before = memory_snapshot()
                 with TemporaryDirectory() as scratch_root:
                     scratch, scratch_files = scratch_host(Path(scratch_root))
                     try:
                         status = run(identity.encode("ascii"), ctypes.byref(writable), modules, len(names),
-                                     ctypes.addressof(input_region), len(data), ctypes.byref(host), ctypes.byref(scratch))
+                                     ctypes.addressof(input_region), len(data), ctypes.byref(host), ctypes.byref(scratch),
+                                     *extra)
                         if scratch_files:
                             raise ValueError("Scratch handles leaked")
                     finally:
@@ -292,7 +301,20 @@ def run_process(path, identity, main_path, expected, plan):
                             handle.close()
                 storage = writable.storage
                 report = storage.process
-                print(json.dumps({"status": status, **as_dict(report),
+                stops = []
+                if trace:
+                    for name, row in zip(names, modules):
+                        for stage_name in ("attach", "detach"):
+                            stage = getattr(row, stage_name)
+                            if stage.outcome != 12:
+                                continue
+                            owner = names[stage.status - 1]
+                            slot = next(s for s in coverage["slotsByModule"][owner]
+                                        if s["iatRVA"] == stage.faultAddress and s["status"] == "unresolved")
+                            stops.append({"dll": name, "phase": stage_name, "importOwner": owner,
+                                          "provider": slot["provider"], "symbol": slot["symbol"]})
+                print(json.dumps({"status": status, **({"traceTarget": trace, "unresolvedAccess": stops} if trace else {}),
+                                  **as_dict(report),
                                   "storage": {key: getattr(storage, key) for key in
                                               ("filesOpened", "filesClosed", "fileReads", "fileError",
                                                "storageProbePassed", "storageProbeError")},

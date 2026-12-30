@@ -277,8 +277,8 @@ enum TitleInspectionDiagnostic {
                         if manifest.workerCleanupProbe == true {
                             log.append("Worker FLS cleanup and image pinning PASS")
                         }
-                    } else if (41...46).contains(status) {
-                        log.append("Supervised synthetic workers FAIL, case \(status - 40)/6")
+                    } else if (41...47).contains(status) {
+                        log.append("Supervised synthetic runtime FAIL, case \(status - 40)")
                     } else {
                         log.append("Supervised synthetic workers NOT RUN")
                     }

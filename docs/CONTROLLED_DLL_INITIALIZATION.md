@@ -313,6 +313,39 @@ Get-Item $ipa | Select-Object -ExpandProperty FullName
 2. Look for `Supervised synthetic workers PASS` in the paired section. The expected shared-process result is 18/18 SSD PE identities, eight registered images, 790 bindings, three static TLS blocks, three successful DLL attaches and detaches, and zero live allocations or runtime slots. The checked main slice contains 31 functions. Main entry and commercial TLS callbacks remain gated.
 3. Repeat within the same app session. Send both combined logs, including memory samples, the workflow link, app version and build, iOS version, device model and signing method. Keep the IPA and private reports local.
 
+## Combined startup diagnostic (0.4.34)
+
+After the commit is published, manually run **BareMetalVI AOT Subsystem CI** on `feature/controlled-initialization` with its default inputs. Download **windows-ios-toolchain** and extract it under `build/generic-full-title-0.4.34`. Check that `metalcity-build-metadata.json` identifies version 0.4.34 and the same commit as the workflow run.
+
+Use the prepared Windows framework and the existing cached batch and execution-boundary outputs. Run the following in PowerShell.
+
+~~~powershell
+Set-Location 'C:\Users\Fatber\Documents\MetalCity'
+$generic = '.\build\generic-full-title-0.4.34\MetalCity-generic-unsigned.ipa'
+$shared = '.\build\title-inspection\startup-services-0.4.34-locale'
+$boundary = '.\build\title-execution\controlled-trap-pair-0.4.20-final'
+$paired = '.\build\title-inspection\MetalCity-startup-services-0.4.34-unsigned.ipa'
+$audit = '.\build\title-full\startup-audit-0.4.24\startup-audit.json'
+$ipa = '.\build\title-full\MetalCity-combined-startup-services-0.4.34-unsigned.ipa'
+python .\tools\windows\title_boundary.py package $generic $shared $boundary $paired
+if ($LASTEXITCODE -ne 0) { throw 'Startup framework packaging failed' }
+python .\tools\windows\title_batch.py package $paired .\build\title-full\local $ipa --startup-audit $audit
+if ($LASTEXITCODE -ne 0) { throw 'Full-title packaging failed' }
+python -m zipfile -t $ipa
+if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
+Get-Item $ipa | Select-Object -ExpandProperty FullName
+~~~
+
+1. Sign and install the combined IPA, connect the SSD, and open **Diagnostics → CPU and System APIs → Run combined startup diagnostic**. Select the original title folder.
+2. Check for 18/18 SSD PE identities and the supervised synthetic worker pass. That probe also covers both CRT quick-exit cases. Compare the shared process report with the Windows reference of 823/1,186 bindings, three DLLs attached and detached, three static TLS blocks, and zero remaining allocations or runtime slots. Bink and executable startup remain gated in the iPhone diagnostic.
+3. Repeat the same diagnostic in the same app session. Send both full logs with the workflow link, device model, iOS version, app build, signing and launch method, and the reported memory lines. Keep the IPA and private reports local.
+
+### Private Windows DLL traces
+
+In the Windows AOT environment, append `--trace-dll msvcp140.dll --trace-dll XboxBvhBuilder.dll --trace-dll Bink2Scarlett.dll --trace-dll libHttpClient.GDK.dll` to the `title_inspection.py prepare` command for a new output directory. This option requires `--startup-batch` and `--include-executable`. Valid names are reachable DLLs from the prepared batch.
+
+The strict output goes to `windows-shared-startup.log`. Each opt-in run writes `windows-dll-trace-N.log` in target order. Check the `modules` records for actual attach and detach returns and callbacks. `unresolvedAccess` identifies an import if a checked IAT access stopped execution. The top-level `status` describes the diagnostic session and cleanup. The individual module records describe initializer success or failure. Keep the trace logs local.
+
 ## Combined worker teardown diagnostic (0.4.33)
 
 Run **BareMetalVI AOT Subsystem CI** on `feature/controlled-initialization` with its default inputs after publishing the commit. Download **windows-ios-toolchain** into `build/generic-full-title-0.4.33`. Confirm that `metalcity-build-metadata.json` identifies the tested commit and version 0.4.33.

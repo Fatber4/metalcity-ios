@@ -318,7 +318,7 @@ static int title_group_tls(TitleTlsThread *thread, TitleThreadContext *guest,
 }
 
 static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *report,
-                               MetalCityTitleGroupModule *rows, u32 capacity,
+                               MetalCityTitleGroupModule *rows, u32 capacity, u32 traceTarget,
                                MetalCityTitleProcessReport *processReport
 #if TITLE_PROCESS_ENABLED
                                , MetalCityTitleWritableReport *writable
@@ -391,10 +391,21 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
     report->tlsBlocks = tls.count;
     unsigned selected = 0;
     u32 ready = 0;
+    u32 traced = 0;
+#if defined(_WIN32) && TITLE_PROCESS_ENABLED
+    if (traceTarget < executable) {
+        traced = 1u << traceTarget;
+        for (unsigned i = traceTarget + 1; i-- > 0;)
+            if (traced & (1u << i)) traced |= startup_plans[i].dependencies;
+    }
+#else
+    (void)traceTarget;
+#endif
     for (unsigned i = 0; i < count; ++i) {
         const TitleGroupPlan *plan = &startup_plans[i];
         MetalCityTitleGroupModule *row = &rows[i];
-        if (row->inspection.unresolved) row->blocker = TITLE_GROUP_IMPORTS;
+        if (traced && !(traced & (1u << i))) row->blocker = TITLE_GROUP_DEPENDENCY;
+        else if (!traced && row->inspection.unresolved) row->blocker = TITLE_GROUP_IMPORTS;
         else if (!plan->allowed) row->blocker = TITLE_GROUP_METADATA;
         else if (startup_images[i]->hasTLS && !tls_ok) row->blocker = TITLE_GROUP_TLS;
 #if TITLE_PROCESS_ENABLED
@@ -403,6 +414,7 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
 #endif
         else if (plan->dependencies & ~ready) row->blocker = TITLE_GROUP_DEPENDENCY;
         else {
+            if (row->inspection.unresolved) row->blocker = TITLE_GROUP_IMPORTS;
             ready |= 1u << i;
             session.order[selected++] = i;
         }
@@ -437,6 +449,9 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
 #endif
         enum TitleAttachState states[TITLE_MODULE_LIMIT] = {0};
         int transitioning = 0;
+#if defined(_WIN32) && TITLE_PROCESS_ENABLED
+        title_trace_import_access = traced != 0;
+#endif
         int attached = !selected || title_attach_sequence(states, selected, &transitioning, title_group_transition, &session);
         int canDetach = attached;
 #if TITLE_PROCESS_ENABLED
@@ -466,6 +481,9 @@ static int32_t title_run_group(const char *identity, MetalCityTitleGroupReport *
 #endif
         if (selected && canDetach)
             title_detach_sequence(states, selected, &transitioning, title_group_transition, &session);
+#if defined(_WIN32) && TITLE_PROCESS_ENABLED
+        title_trace_import_access = 0;
+#endif
     }
     status = 0;
 cleanup:
@@ -492,11 +510,11 @@ done:
 }
 
 #if TITLE_PROCESS_ENABLED
-int32_t metalcity_attempt_title_process_v3(const char *identity, MetalCityTitleWritableReport *report,
+static int32_t title_attempt_process(const char *identity, MetalCityTitleWritableReport *report,
                                           MetalCityTitleGroupModule *rows, u32 capacity,
                                           const uint8_t *input, size_t length,
                                           const MetalCityTitleFileHost *host,
-                                          const MetalCityTitleScratchHost *scratch) {
+                                          const MetalCityTitleScratchHost *scratch, u32 traceTarget) {
     if (!report || !input || length != TITLE_MAIN_FILE_BYTES || title_process_input || title_files ||
         !host || !host->open || !host->read || !host->close ||
         !scratch || !scratch->open || !scratch->read || !scratch->write || !scratch->sync || !scratch->close) return 1;
@@ -505,16 +523,33 @@ int32_t metalcity_attempt_title_process_v3(const char *identity, MetalCityTitleW
     title_files = &files;
     title_process_input = input;
     title_process_input_size = length;
-    int32_t result = title_run_group(identity, &report->storage.process.group, rows, capacity,
+    int32_t result = title_run_group(identity, &report->storage.process.group, rows, capacity, traceTarget,
                                      &report->storage.process, report);
     title_files = NULL;
     title_process_input = NULL;
     title_process_input_size = 0;
     return result;
 }
+
+int32_t metalcity_attempt_title_process_v3(const char *identity, MetalCityTitleWritableReport *report,
+                                          MetalCityTitleGroupModule *rows, u32 capacity,
+                                          const uint8_t *input, size_t length, const MetalCityTitleFileHost *host,
+                                          const MetalCityTitleScratchHost *scratch) {
+    return title_attempt_process(identity, report, rows, capacity, input, length, host, scratch, UINT32_MAX);
+}
+
+#ifdef _WIN32
+int32_t metalcity_trace_title_attach_v1(const char *identity, MetalCityTitleWritableReport *report,
+                                         MetalCityTitleGroupModule *rows, u32 capacity,
+                                         const uint8_t *input, size_t length, const MetalCityTitleFileHost *host,
+                                         const MetalCityTitleScratchHost *scratch, u32 target) {
+    if (capacity < 2 || target >= capacity - 1) return 1;
+    return title_attempt_process(identity, report, rows, capacity, input, length, host, scratch, target);
+}
+#endif
 #else
 int32_t metalcity_attempt_title_group_v1(const char *identity, MetalCityTitleGroupReport *report,
                                         MetalCityTitleGroupModule *rows, u32 capacity) {
-    return title_run_group(identity, report, rows, capacity, NULL);
+    return title_run_group(identity, report, rows, capacity, UINT32_MAX, NULL);
 }
 #endif

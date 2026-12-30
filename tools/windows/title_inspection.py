@@ -136,12 +136,14 @@ NARROW_ENV_KINDS = {"INIT_NARROW_ENV", "GET_INITIAL_NARROW_ENV", "NARROW_ENV_SLO
 NARROW_ARGV_KINDS = {"CONFIGURE_NARROW_ARGV", "NARROW_ARGC_SLOT", "NARROW_ARGV_SLOT"}
 CRT_KINDS.update(NARROW_ENV_KINDS)
 CRT_KINDS.update(NARROW_ARGV_KINDS)
-CRT_EXIT_KINDS = {"CRT_ATEXIT", "CEXIT"}
+CRT_EXIT_KINDS = {"CRT_ATEXIT", "CEXIT", "CRT_AT_QUICK_EXIT", "QUICK_EXIT"}
 CRT_KINDS.update(CRT_EXIT_KINDS)
 for symbol, kind, handler, signature, evidence in (
     ("_crt_atexit", "CRT_ATEXIT", "crt_atexit", "int (void (*)(void))",
      MS_API + "memory/crtatexit"),
     ("_cexit", "CEXIT", "cexit", "void (void)", CRT_API + "cexit-c-exit"),
+    ("_crt_at_quick_exit", "CRT_AT_QUICK_EXIT", "crt_at_quick_exit", "int (void (*)(void))", CRT_API + "atexit"),
+    ("quick_exit", "QUICK_EXIT", "quick_exit", "void (int)", CRT_API + "exit-exit-exit"),
 ):
     BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", symbol] = (
         kind, f"title_{handler}_import", signature, evidence,
@@ -346,6 +348,19 @@ def binding_for(row):
 
 
 STARTUP_FILE_BINDINGS = {}
+for symbol, kind, handler, signature in (
+    ("CreateEventW", "CREATE_EVENT_W", "create_event_w", "HANDLE (void *, BOOL, BOOL, const wchar_t *)"),
+    ("SetEvent", "SET_EVENT", "set_event", "BOOL (HANDLE)"),
+    ("ResetEvent", "RESET_EVENT", "reset_event", "BOOL (HANDLE)"),
+    ("WaitForSingleObject", "WAIT_EVENT", "wait_event", "DWORD (HANDLE, DWORD)"),
+    ("WaitForSingleObjectEx", "WAIT_EVENT_EX", "wait_event_ex", "DWORD (HANDLE, DWORD, BOOL)"),
+):
+    adapter = (kind, f"title_{handler}_import", signature, MS_API,
+               "process-owned unnamed events and supervised non-alertable waits",
+               f"{POSIX}.rs::{symbol}")
+    for module in ("api-ms-win-core-synch-l1-1-0.dll", "kernel32.dll"):
+        BINDINGS[module, symbol] = adapter
+
 for symbol, kind, handler, contract, signature in (
     ("CreateFileA", "CREATE_FILE_A", "create_file_a", None, "HANDLE (LPCSTR, DWORD, DWORD, void *, DWORD, DWORD, HANDLE)"),
     ("CreateFileW", "CREATE_FILE_W", "create_file_w", "file-l1-1-0", "HANDLE (LPCWSTR, DWORD, DWORD, void *, DWORD, DWORD, HANDLE)"),
@@ -406,6 +421,11 @@ for kind, handler, symbol, signature in (
         "bounded buffered binary writes in session scratch storage",
         f"{POSIX}/ucrt/stdio.rs::{symbol}",
     )
+STARTUP_FILE_BINDINGS["api-ms-win-crt-stdio-l1-1-0.dll", "__acrt_iob_func"] = (
+    "ACRT_IOB", "title_acrt_iob_import", "FILE *(unsigned)", CRT_API,
+    "stable process stream tokens, headless stdin, private bounded stdout and stderr",
+    f"{POSIX}/ucrt/stdio.rs::__acrt_iob_func",
+)
 for kind, handler, symbol, signature in (
     ("CALLNEWH", "callnewh", "_callnewh", "int (size_t)"),
     ("SET_NEW_MODE", "set_new_mode", "_set_new_mode", "int (int)"),
@@ -632,6 +652,23 @@ for kind, handler, symbol, signature in (
         f"{POSIX}/ucrt/convert.rs::parse_int",
     )
     CRT_KINDS.add(kind)
+
+for kind, handler, symbol, signature in (
+    ("LOCALE_LOCK", "locale_lock", "_lock_locales", "void (void)"),
+    ("LOCALE_UNLOCK", "locale_unlock", "_unlock_locales", "void (void)"),
+    ("SETLOCALE", "setlocale", "setlocale", "char *(int, const char *)"),
+    ("LOCALECONV", "localeconv", "localeconv", "struct lconv *(void)"),
+    ("LOCALE_PCTYPE", "locale_pctype", "__pctype_func", "const unsigned short *(void)"),
+    ("LOCALE_NAMES", "locale_names", "___lc_locale_name_func", "const wchar_t *const *(void)"),
+    ("LOCALE_CODEPAGE", "locale_codepage", "___lc_codepage_func", "unsigned (void)"),
+    ("LOCALE_CODEPAGE", "locale_codepage", "___lc_collate_cp_func", "unsigned (void)"),
+    ("LOCALE_MB_MAX", "locale_mb_max", "___mb_cur_max_func", "int (void)"),
+):
+    CHECKED_BINDINGS["api-ms-win-crt-locale-l1-1-0.dll", symbol] = (
+        kind, f"title_{handler}_import", signature, CRT_API,
+        "checked guest C-locale values and bounded recursive locale locking",
+        f"{POSIX}/ucrt/string.rs::{symbol}",
+    )
 
 for kind, handler, symbol, contract, signature, policy in (
     ("WCSTOMBS", "wcstombs", "wcstombs", "convert", "size_t (char *, const wchar_t *, size_t)", "checked C-locale byte conversion"),
@@ -1056,7 +1093,10 @@ def initialization_plan(primary, dependency):
     return dict(order=order if not pending else [], cycle=bool(pending), modules=modules)
 
 
-def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_batch=None, include_executable=False):
+def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_batch=None,
+            include_executable=False, trace_modules=()):
+    if trace_modules and (os.name != "nt" or not include_executable or not startup_batch):
+        raise ValueError("DLL traces require Windows and a private executable startup batch")
     prior, original_digest = previous_build(previous)
     bindings = prior["imports"]
     _, meta = title_aot.check_input(pe_path, {"sha256": prior["inputSHA256"]})
@@ -1194,6 +1234,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         thread_exit = next(row["rva"] for row in seh_meta["exports"] if "thread_exit_guest" in row["names"])
         fls_destructor = next(row["rva"] for row in seh_meta["exports"] if "thread_fls_destructor" in row["names"])
         crt_assert = next(row["rva"] for row in seh_meta["exports"] if "crt_assert_guest" in row["names"])
+        crt_quick = next(row["rva"] for row in seh_meta["exports"] if "crt_quick_guest" in row["names"])
         thread_handle = next(row["rva"] for row in seh_meta["exports"] if "thread_handle_guest" in row["names"])
         thread_dllmain = next(row["rva"] for row in seh_meta["exports"] if "thread_notice_dllmain" in row["names"])
         group_header = ""
@@ -1257,7 +1298,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                 "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
                 "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h",
                 "title_diagnostic_imports.h", "title_srw_imports.h", "title_crt_integer_imports.h",
-                "title_worker_session.h", "title_worker_probe.h",
+                "title_worker_session.h", "title_worker_probe.h", "title_event_imports.h",
                 "title_crt_locale_imports.h", "title_crt_math_imports.h",
             )
         }
@@ -1325,6 +1366,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         header += f"#define TITLE_THREAD_EXIT {thread_exit}u\n"
         header += f"#define TITLE_THREAD_FLS_DESTRUCTOR {fls_destructor}u\n"
         header += f"#define TITLE_CRT_ASSERT {crt_assert}u\n"
+        header += f"#define TITLE_CRT_QUICK {crt_quick}u\n"
         header += f"#define TITLE_THREAD_HANDLE {thread_handle}u\n"
         header += f"#define TITLE_THREAD_DLLMAIN {thread_dllmain}u\n"
         header += f"#define TITLE_ATTACH_ELIGIBLE {int(attach_eligible)}\n"
@@ -1349,7 +1391,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                      "title_process_image.h", "title_process_state.h", "title_file_imports.h", "title_crt_streams.h",
                      "title_crt_parameters.h", "title_crt_secure_strings.h", "title_root_signature.h", "title_xmem_query.h",
                      "title_diagnostic_imports.h", "title_srw_imports.h", "title_crt_integer_imports.h",
-                     "title_worker_session.h", "title_worker_probe.h",
+                     "title_worker_session.h", "title_worker_probe.h", "title_event_imports.h",
                      "title_crt_locale_imports.h", "title_crt_math_imports.h"):
             shutil.copyfile(ios.FIXTURES / name, scratch / name)
         shutil.copyfile(aot.ROOT / "SSDProbe/Sources/TitleBoundaryABI.h", scratch / "TitleBoundaryABI.h")
@@ -1377,7 +1419,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
                            [*sorted(scratch.glob("tu_*.c")), scratch / "table.c", scratch / "rt_unit.c", *sources],
                            instrumented, identity, bool(dependency), attach_eligible,
                            manifest.get("startupModules"),
-                           startup_batch[0] if include_executable else None)
+                           startup_batch[0] if include_executable else None, trace_modules)
         archive = build_runtime_archive(experiment, scratch, upstream)
         archives = (archive,)
         providers = ("_metalcity_secure_format", "_metalcity_buffer_format", "_metalcity_virtual_unwind")
@@ -1477,6 +1519,8 @@ def main():
     builder.add_argument("--dependency", nargs=2, type=Path, metavar=("DLL", "PRIOR_AOT_DIRECTORY"))
     builder.add_argument("--startup-batch", nargs=2, type=Path, metavar=("TITLE_ROOT", "BATCH_DIRECTORY"))
     builder.add_argument("--include-executable", action="store_true")
+    builder.add_argument("--trace-dll", action="append", default=[], metavar="MODULE",
+                         help="privately trace a DLL initializer on Windows, stopping at unresolved IAT access")
     packager = sub.add_parser("package")
     for name in ("generic", "build", "output"):
         packager.add_argument(name, type=Path)
@@ -1498,7 +1542,7 @@ def main():
             prepare(args.pe.resolve(), args.previous.resolve(), args.output.resolve(), args.upstream.resolve(),
                     args.llvm_bin, tuple(path.resolve() for path in args.dependency) if args.dependency else None,
                     tuple(path.resolve() for path in args.startup_batch) if args.startup_batch else None,
-                    include_executable=args.include_executable)
+                    include_executable=args.include_executable, trace_modules=args.trace_dll)
         elif args.command == "package":
             print(json.dumps(package(args.generic, args.build, args.output.resolve(),
                                      require_pair_diagnostics=args.require_pair_diagnostics,

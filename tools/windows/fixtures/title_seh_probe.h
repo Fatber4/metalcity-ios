@@ -80,9 +80,12 @@ static u32 title_memory_probe_call(void *input) {
 }
 
 static unsigned title_guest_slots(void) {
-    unsigned slots = title_crt_exit.count + (title_crt_exit.running != 0);
+    unsigned slots = title_crt_exit.count + (title_crt_exit.running != 0) +
+                     title_crt_quick_exit.count + (title_crt_quick_exit.running != 0);
     for (unsigned i = 0; i < TITLE_FLS_SLOTS; ++i) slots += title_fls_slots[i].used != 0;
     for (unsigned i = 0; i < TITLE_CS_LIMIT; ++i) slots += title_critical[i].address != NULL;
+    for (unsigned i = 0; i < TITLE_EVENT_LIMIT; ++i) slots += title_events[i].handle != 0;
+    slots += __atomic_load_n(&title_locale_owner, __ATOMIC_RELAXED) != 0;
     for (unsigned i = 0; i < TITLE_MODULE_LIMIT; ++i) slots += title_module_references[i] != 0;
     return slots;
 }

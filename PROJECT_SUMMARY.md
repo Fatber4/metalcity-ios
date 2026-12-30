@@ -93,6 +93,8 @@ The 0.4.32 diagnostic starts synthetic Win64 workers with separate guest stacks,
 
 The 0.4.33 diagnostic exercises thread handles from lifted code and verifies thread notifications, FLS destruction, and image retention through worker join. The shared runtime adds prepared-module reference operations and handles a headless CRT assertion within the guest boundary. [0.4.33 runtime results](docs/FULL_TITLE_AOT.md#worker-teardown-and-module-lifetime-0433)
 
+The 0.4.34 runtime adds process-owned unnamed events, standard CRT streams, C-locale data and locking, and checked quick-exit callbacks. The private Windows startup trace records the first unresolved import a selected DLL reaches. Bink's guarded Windows attach and detach both returned 1. The original executable's allocator descriptors point to the existing default heap imports in the initial image. Title heap ownership and redirected hook targets still need runtime verification. [0.4.34 runtime results](docs/FULL_TITLE_AOT.md#shared-events-and-guarded-dll-traces-0434)
+
 Windows runs eight synthetic lifted execution cases that exercise cooperative loop budgets, invalid dispatch and guest-only termination. The corresponding ARM64 framework awaits signed device execution. [Controlled initialization diagnostic](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
 ## Launcher and diagnostics

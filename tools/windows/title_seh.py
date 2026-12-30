@@ -15,7 +15,8 @@ IMPORTS = {
     "api-ms-win-core-errorhandling-l1-1-0.dll": ("RaiseException",),
     "api-ms-win-core-rtlsupport-l1-1-0.dll": ("RtlUnwind", "RtlUnwindEx"),
     "api-ms-win-crt-heap-l1-1-0.dll": ("malloc", "free"),
-    "api-ms-win-crt-runtime-l1-1-0.dll": ("_crt_atexit", "_cexit", "_beginthreadex", "_endthreadex", "_wassert"),
+    "api-ms-win-crt-runtime-l1-1-0.dll": ("_crt_atexit", "_cexit", "_beginthreadex", "_endthreadex", "_wassert",
+                                        "_crt_at_quick_exit", "quick_exit"),
     "api-ms-win-core-fibers-l1-1-0.dll": ("FlsAlloc",),
     "api-ms-win-core-synch-l1-1-0.dll": ("InitializeCriticalSectionEx", "EnterCriticalSection"),
     "api-ms-win-core-processthreads-l1-1-0.dll": ("TerminateProcess", "CreateThread"),
@@ -57,6 +58,7 @@ def build_fixture(experiment, compiler, scratch, llvm):
                   "/export:thread_create_guest", "/export:thread_exit_guest",
                   "/export:thread_fls_destructor", "/export:crt_assert_guest",
                   "/export:thread_handle_guest", "/export:thread_notice_dllmain",
+                  "/export:crt_quick_guest",
                   f"/out:{pe}", obj, *libraries])
     # A separate process contains a failed native exception test.
     experiment.command("lift", "native-seh-reference", [sys.executable, __file__, pe])
@@ -96,7 +98,7 @@ def prepare_resume_points(sources, table, image_base):
 
 
 def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, identity, dependency, attach,
-                   group=None, process_root=None):
+                   group=None, process_root=None, trace_modules=()):
     """Run the same C adapter and lifted fixture with Windows platform shims."""
     clang, linker = (ios.find_tool(name, llvm) for name in ("clang", "lld-link"))
     host = scratch / "rt_host.c"
@@ -138,6 +140,8 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
     group_symbol = "metalcity_attempt_title_process_v3" if process_root is not None else "metalcity_attempt_title_group_v1"
     if group:
         attach_export.append(f"/export:{group_symbol}")
+    if trace_modules:
+        attach_export.append("/export:metalcity_trace_title_attach_v1")
     experiment.command("link", "win-seh-link", [
         linker, "/dll", "/noentry", "/nodefaultlib:clang_rt.ubsan_standalone.lib",
         f"/export:{export}", *attach_export, f"/out:{dll}", *objects, library, "kernel32.lib", "msvcrt.lib",
@@ -157,6 +161,10 @@ def windows_lifted(experiment, scratch, upstream, llvm, sources, instrumented, i
         experiment.command("inspect", "windows-shared-startup", [
             sys.executable, __file__, dll, identity, group_symbol, *arguments,
         ])
+        for index, name in enumerate(trace_modules, 1):
+            experiment.command("inspect", f"windows-dll-trace-{index}", [
+                sys.executable, __file__, dll, identity, "metalcity_trace_title_attach_v1", *arguments, name,
+            ])
 
 
 def windows_lifted_reference(path, identity, export, *module_names):
@@ -164,13 +172,14 @@ def windows_lifted_reference(path, identity, export, *module_names):
         from title_group_reference import run_group
         run_group(path, identity, module_names)
         return
-    if export == "metalcity_attempt_title_process_v3":
+    if export in {"metalcity_attempt_title_process_v3", "metalcity_trace_title_attach_v1"}:
         import json
         from pathlib import Path
 
         from title_group_reference import run_process
-        plan = json.loads(Path(module_names[2]).read_text(encoding="utf-8"))["modules"]
-        run_process(path, identity, *module_names[:2], plan)
+        plan = json.loads(Path(module_names[2]).read_text(encoding="utf-8"))
+        trace = module_names[3] if export == "metalcity_trace_title_attach_v1" else None
+        run_process(path, identity, *module_names[:2], plan, trace=trace)
         return
     if export == "metalcity_attempt_title_attach_v1":
         windows_attach_reference(path, identity)
