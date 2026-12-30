@@ -20,7 +20,7 @@ import aot_fixture as aot
 import aot_multimodule as multi
 import ios_toolchain as ios
 from title_aot import Experiment, MAX_IMAGE, run, select_module
-from title_executable import allocation_hook_slice, function_at, image_layout
+from title_executable import HOOK_SLICE_LIMIT, allocation_hook_slice, function_at, image_layout
 from title_import_resolver import ImportResolver
 from title_unwind_metadata import audit_unwind_metadata
 import title_inspection
@@ -42,7 +42,7 @@ class AnalysisTests(unittest.TestCase):
         bodies = {
             0x1000: "f_1001(c);", 0x2000: "rt_dispatch(c, target);",
             0x1001: "f_1002(c);", 0x1002: "f_1003(c);",
-            0x1003: "".join(f"f_{value:x}(c);" for value in range(0x1010, 0x1030)),
+            0x1003: "".join(f"f_{value:x}(c);" for value in range(0x1010, 0x1010 + HOOK_SLICE_LIMIT)),
         }
         with patch("title_executable.entry_sources",
                    side_effect=lambda _, roots: {root: bodies[root] for root in roots}):
@@ -50,7 +50,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(selected, bodies)
         self.assertEqual(plan["checkedTargets"], 2)
         self.assertEqual(plan["checkedDirectCallees"], 3)
-        self.assertEqual(plan["directTargetsOutsideSlice"], 32)
+        self.assertEqual(plan["directTargetsOutsideSlice"], HOOK_SLICE_LIMIT)
         self.assertEqual(plan["targetsWithDynamicDispatch"], 1)
         self.assertEqual(plan["directCoverageBlocker"], "next complete frontier exceeds the checked slice limit")
 

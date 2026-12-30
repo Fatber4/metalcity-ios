@@ -320,6 +320,9 @@ static int title_guest_range(u64 ptr, u32 width, u32 required, u32 forbidden) {
 }
 
 static u32 title_module_references[TITLE_MODULE_LIMIT];
+/* The supervisor reserves these before starting a host worker and releases
+ * them only after a join. Guest loader references are independent. */
+static u32 title_worker_image_pins[TITLE_MODULE_LIMIT];
 
 #ifdef TITLE_CHECKED_RUNTIME
 #include "title_memory_guard.h"
@@ -345,6 +348,17 @@ static int title_module_retain(unsigned index, u64 base) {
         if (count == UINT32_MAX) return 0;
     } while (!__atomic_compare_exchange_n(&title_module_references[index], &count,
                                           count + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return 1;
+}
+
+static int title_module_release(unsigned index, u64 base) {
+    TitleModule module;
+    if (index >= TITLE_MODULE_LIMIT || !title_module_at(index, &module) || module.base != base) return 0;
+    u32 count = __atomic_load_n(&title_module_references[index], __ATOMIC_RELAXED);
+    do {
+        if (!count) return 0;
+    } while (!__atomic_compare_exchange_n(&title_module_references[index], &count,
+                                          count - 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
     return 1;
 }
 

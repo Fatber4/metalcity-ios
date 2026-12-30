@@ -312,3 +312,30 @@ Get-Item $ipa | Select-Object -ExpandProperty FullName
 1. Sign and install the final IPA, connect the SSD, and select the original title folder from **Diagnostics → CPU and System APIs → Run combined startup diagnostic**.
 2. Look for `Supervised synthetic workers PASS` in the paired section. The expected shared-process result is 18/18 SSD PE identities, eight registered images, 790 bindings, three static TLS blocks, three successful DLL attaches and detaches, and zero live allocations or runtime slots. The checked main slice contains 31 functions. Main entry and commercial TLS callbacks remain gated.
 3. Repeat within the same app session. Send both combined logs, including memory samples, the workflow link, app version and build, iOS version, device model and signing method. Keep the IPA and private reports local.
+
+## Combined worker teardown diagnostic (0.4.33)
+
+Run **BareMetalVI AOT Subsystem CI** on `feature/controlled-initialization` with its default inputs after publishing the commit. Download **windows-ios-toolchain** into `build/generic-full-title-0.4.33`. Confirm that `metalcity-build-metadata.json` identifies the tested commit and version 0.4.33.
+
+The private framework is prepared under `build/title-inspection/startup-services-0.4.33-release`. To regenerate it, use the Windows AOT environment and the cached lifts for the exact original FidelityFX loader and VCRuntime DLL. The preparation command takes the SSD folder as its batch root and verifies the executable against the saved private inventory.
+
+~~~powershell
+Set-Location 'C:\Users\Fatber\Documents\MetalCity'
+$generic = '.\build\generic-full-title-0.4.33\MetalCity-generic-unsigned.ipa'
+$shared = '.\build\title-inspection\startup-services-0.4.33-release'
+$boundary = '.\build\title-execution\controlled-trap-pair-0.4.20-final'
+$paired = '.\build\title-inspection\MetalCity-startup-services-0.4.33-unsigned.ipa'
+$audit = '.\build\title-full\startup-audit-0.4.24\startup-audit.json'
+$ipa = '.\build\title-full\MetalCity-combined-startup-services-0.4.33-unsigned.ipa'
+python .\tools\windows\title_boundary.py package $generic $shared $boundary $paired
+if ($LASTEXITCODE -ne 0) { throw 'Startup framework packaging failed' }
+python .\tools\windows\title_batch.py package $paired .\build\title-full\local $ipa --startup-audit $audit
+if ($LASTEXITCODE -ne 0) { throw 'Full-title packaging failed' }
+python -m zipfile -t $ipa
+if ($LASTEXITCODE -ne 0) { throw 'IPA integrity check failed' }
+Get-Item $ipa | Select-Object -ExpandProperty FullName
+~~~
+
+1. Sign and install the final IPA, connect the SSD, and open **Diagnostics → CPU and System APIs → Run combined startup diagnostic**. Select the original title folder.
+2. Check for `Supervised synthetic workers PASS`, `Worker FLS cleanup and image pinning PASS`, and 18/18 SSD PE identities. The shared process should report 800 bindings, the three existing DLL lifecycles, and zero live allocations or runtime slots. XboxBvhBuilder and the executable entry remain gated.
+3. Run the same diagnostic again in the same app session. Send both combined logs with the workflow link, device model, iOS version, app build, signing method, and sampled memory. Keep the IPA and private reports local.

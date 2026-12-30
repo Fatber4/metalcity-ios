@@ -338,7 +338,87 @@ thread_exit_guest:
         retq
         .seh_endproc
 
+        .globl thread_fls_destructor
+thread_fls_destructor:
+        movq    %gs:0x58, %rax
+        movq    (%rax), %rax
+        cmpl    $3, 4(%rax)
+        jne     thread_fls_return
+        addl    $65536, %ecx
+        movl    %ecx, 4(%rax)
+thread_fls_return:
+        retq
+
+        .globl thread_notice_dllmain
+thread_notice_dllmain:
+        movq    %gs:0x58, %rax
+        movq    (%rax), %rax
+        cmpl    $2, %edx
+        jne     thread_notice_detach
+        cmpl    $2, 4(%rax)
+        jne     thread_notice_return
+        movl    $12, 4(%rax)
+        jmp     thread_notice_return
+thread_notice_detach:
+        cmpl    $3, %edx
+        jne     thread_notice_return
+        movl    $13, 4(%rax)
+thread_notice_return:
+        movl    $1, %eax
+        retq
+
+        .globl thread_handle_guest
+        .seh_proc thread_handle_guest
+thread_handle_guest:
+        subq    $56, %rsp
+        .seh_stackalloc 56
+        .seh_endprologue
+        cmpl    $0, %edx
+        je      thread_handle_resume
+        cmpl    $1, %edx
+        je      thread_handle_wait
+        cmpl    $2, %edx
+        je      thread_handle_exit_code
+        callq   *__imp_CloseHandle(%rip)
+        jmp     thread_handle_return
+thread_handle_resume:
+        callq   *__imp_ResumeThread(%rip)
+        jmp     thread_handle_return
+thread_handle_wait:
+        movl    %r8d, %edx
+        callq   *__imp_WaitForSingleObject(%rip)
+        jmp     thread_handle_return
+thread_handle_exit_code:
+        leaq    40(%rsp), %rdx
+        callq   *__imp_GetExitCodeThread(%rip)
+        testl   %eax, %eax
+        je      thread_handle_error
+        movl    40(%rsp), %eax
+        jmp     thread_handle_return
+thread_handle_error:
+        movl    $-1, %eax
+thread_handle_return:
+        addq    $56, %rsp
+        retq
+        .seh_endproc
+
+        .globl crt_assert_guest
+        .seh_proc crt_assert_guest
+crt_assert_guest:
+        subq    $40, %rsp
+        .seh_stackalloc 40
+        .seh_endprologue
+        leaq    crt_assert_text(%rip), %rcx
+        movq    %rcx, %rdx
+        movl    $17, %r8d
+        callq   *__imp__wassert(%rip)
+        int3
+        addq    $40, %rsp
+        retq
+        .seh_endproc
+
         .data
+crt_assert_text: .short 65, 0
 seh_mode:       .long 0
 seh_cleanups:   .long 0
 memory_dirty:   .long 0

@@ -20,6 +20,7 @@ typedef struct {
 static int title_module_at(unsigned index, TitleModule *module);
 static u64 title_export_address(const TitleModule *module, u32 rva);
 static int title_module_retain(unsigned index, u64 base);
+static int title_module_release(unsigned index, u64 base);
 static u8 title_thread_calls_disabled[TITLE_MODULE_LIMIT];
 
 static void title_thread_notices_reset(void) {
@@ -99,34 +100,41 @@ static int title_module_by_handle(u64 handle, TitleModule *module) {
     return 0;
 }
 
-static void title_module_handle(Cpu *cpu, unsigned width, int retain) {
+static unsigned title_module_find_name(u64 source, unsigned width, TitleModule *module) {
     char name[TITLE_NAME_CAP];
+    if (!title_read_name(source, width, name)) return TITLE_MODULE_LIMIT;
+    unsigned len = 0;
+    int hasExtension = 0;
+    for (; name[len]; ++len) if (name[len] == '.') hasExtension = 1;
+    if (!hasExtension && len <= sizeof name - sizeof ".dll")
+        memcpy(name + len, ".dll", sizeof ".dll");
+    for (unsigned i = 0; i < TITLE_MODULE_LIMIT && title_module_at(i, module); ++i) {
+        if (!title_module_name_equal(name, module->name)) continue;
+#ifdef TITLE_CHECKED_RUNTIME
+        if (!title_module_dynamic_available(module->base)) break;
+#endif
+        return i;
+    }
+    return TITLE_MODULE_LIMIT;
+}
+
+static void title_module_handle(Cpu *cpu, unsigned width, int retain) {
     cpu->r[0] = 0;
     if (!retain && !cpu->r[1] && title_active_teb(cpu) && title_main_base()) {
         cpu->r[0] = title_main_base();
         return;
     }
-    if (title_read_name(cpu->r[1], width, name)) {
-        unsigned len = 0;
-        int hasExtension = 0;
-        for (; name[len]; ++len) if (name[len] == '.') hasExtension = 1;
-        if (!hasExtension && len <= sizeof name - sizeof ".dll")
-            memcpy(name + len, ".dll", sizeof ".dll");
-        TitleModule module;
-        for (unsigned i = 0; title_module_at(i, &module); ++i) {
-            if (!title_module_name_equal(name, module.name)) continue;
-#ifdef TITLE_CHECKED_RUNTIME
-            if (!title_module_dynamic_available(module.base)) break;
-#endif
-            if (retain && !title_module_retain(i, module.base)) {
-                title_error(cpu, 8); /* ERROR_NOT_ENOUGH_MEMORY */
-                return;
-            }
-            cpu->r[0] = module.base;
-            return;
-        }
+    TitleModule module;
+    unsigned index = title_module_find_name(cpu->r[1], width, &module);
+    if (index == TITLE_MODULE_LIMIT) {
+        title_error(cpu, 126); /* ERROR_MOD_NOT_FOUND */
+        return;
     }
-    title_error(cpu, 126); /* ERROR_MOD_NOT_FOUND */
+    if (retain && !title_module_retain(index, module.base)) {
+        title_error(cpu, 8); /* ERROR_NOT_ENOUGH_MEMORY */
+        return;
+    }
+    cpu->r[0] = module.base;
 }
 
 static void title_module_handle_a_import(Cpu *cpu) { title_module_handle(cpu, 1, 0); }
@@ -135,14 +143,74 @@ static void title_module_handle_w_import(Cpu *cpu) { title_module_handle(cpu, 2,
 /* Adapt the pinned modules/kernel.rs lookup-first loader branch.
  * The diagnostic can retain a prepared image but has no load or attach phase. */
 static void title_load_library_a_import(Cpu *cpu) { title_module_handle(cpu, 1, 1); }
+static void title_load_library_w_import(Cpu *cpu) { title_module_handle(cpu, 2, 1); }
 
-static void title_load_library_ex_w_import(Cpu *cpu) {
+static void title_load_library_ex(Cpu *cpu, unsigned width) {
     if (cpu->r[2] || (u32)cpu->r[8]) {
         cpu->r[0] = 0;
         title_error(cpu, cpu->r[2] ? 87 : 50); /* INVALID_PARAMETER or NOT_SUPPORTED */
         return;
     }
-    title_module_handle(cpu, 2, 1);
+    title_module_handle(cpu, width, 1);
+}
+
+static void title_load_library_ex_a_import(Cpu *cpu) { title_load_library_ex(cpu, 1); }
+static void title_load_library_ex_w_import(Cpu *cpu) { title_load_library_ex(cpu, 2); }
+
+/* Prepared images carry a process reference until supervised teardown.
+ * FreeLibrary releases only an explicit reference acquired by this bridge. */
+static void title_free_library_import(Cpu *cpu) {
+    cpu->r[0] = 0;
+    if (!title_active_teb(cpu)) return;
+    TitleModule module;
+    for (unsigned i = 0; title_module_at(i, &module); ++i) {
+        if (cpu->r[1] != module.base) continue;
+        if (title_module_release(i, module.base)) {
+            cpu->r[0] = 1;
+            return;
+        }
+        break;
+    }
+    title_error(cpu, 6);
+}
+
+static void title_module_handle_ex_w_import(Cpu *cpu) {
+    const u32 flags = (u32)cpu->r[1];
+    enum { PIN = 1, UNCHANGED_REFCOUNT = 2, FROM_ADDRESS = 4 };
+    cpu->r[0] = 0;
+    if (!title_active_teb(cpu)) return;
+    u8 *out = title_guest_output(cpu->r[8], 8, 8);
+    if (!out || (flags & ~(PIN | UNCHANGED_REFCOUNT | FROM_ADDRESS)) ||
+        (flags & (PIN | UNCHANGED_REFCOUNT)) == (PIN | UNCHANGED_REFCOUNT)) {
+        title_error(cpu, 87);
+        return;
+    }
+    TitleModule module;
+    unsigned index = TITLE_MODULE_LIMIT;
+    if ((flags & FROM_ADDRESS) || !cpu->r[2]) {
+        u64 base = flags & FROM_ADDRESS ? title_registered_pc_base(cpu->r[2]) : title_main_base();
+        for (unsigned i = 0; base && i < TITLE_MODULE_LIMIT && title_module_at(i, &module); ++i)
+            if (module.base == base) { index = i; break; }
+#ifdef TITLE_CHECKED_RUNTIME
+        if (index < TITLE_MODULE_LIMIT && !title_module_dynamic_available(module.base))
+            index = TITLE_MODULE_LIMIT;
+#endif
+    } else {
+        index = title_module_find_name(cpu->r[2], 2, &module);
+    }
+    if (index == TITLE_MODULE_LIMIT) {
+        st64(out, 0);
+        title_error(cpu, 126);
+        return;
+    }
+    /* A prepared mapping already stays pinned until process teardown. */
+    if (!(flags & UNCHANGED_REFCOUNT) && !title_module_retain(index, module.base)) {
+        st64(out, 0);
+        title_error(cpu, 8);
+        return;
+    }
+    st64(out, module.base);
+    cpu->r[0] = 1;
 }
 
 static void title_proc_address_import(Cpu *cpu) {

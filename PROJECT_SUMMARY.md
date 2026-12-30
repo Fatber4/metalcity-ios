@@ -91,6 +91,8 @@ The 0.4.31 runtime adds bounded exclusive locks and condition waits, checked deb
 
 The 0.4.32 diagnostic starts synthetic Win64 workers with separate guest stacks, TEBs, TLS and execution scopes, then cancels or joins them before clearing the image registry. The runtime also expands the checked allocator-wrapper slice and adds C-locale conversion and math. The commercial startup gates still require verified allocator targets and integration of the worker lifecycle with process-owned services. [0.4.32 runtime results](docs/FULL_TITLE_AOT.md#supervised-workers-and-crt-services-0432)
 
+The 0.4.33 diagnostic exercises thread handles from lifted code and verifies thread notifications, FLS destruction, and image retention through worker join. The shared runtime adds prepared-module reference operations and handles a headless CRT assertion within the guest boundary. [0.4.33 runtime results](docs/FULL_TITLE_AOT.md#worker-teardown-and-module-lifetime-0433)
+
 Windows runs eight synthetic lifted execution cases that exercise cooperative loop budgets, invalid dispatch and guest-only termination. The corresponding ARM64 framework awaits signed device execution. [Controlled initialization diagnostic](docs/CONTROLLED_DLL_INITIALIZATION.md)
 
 ## Launcher and diagnostics

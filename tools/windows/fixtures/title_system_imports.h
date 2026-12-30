@@ -209,6 +209,15 @@ enum TitleImportKind {
     TITLE_IMPORT_WORKER_CREATE,
     TITLE_IMPORT_WORKER_BEGIN_CRT,
     TITLE_IMPORT_WORKER_END_CRT,
+    TITLE_IMPORT_LOAD_LIBRARY_W,
+    TITLE_IMPORT_LOAD_LIBRARY_EX_A,
+    TITLE_IMPORT_FREE_LIBRARY,
+    TITLE_IMPORT_WASSERT,
+    TITLE_IMPORT_WORKER_RESUME,
+    TITLE_IMPORT_WORKER_WAIT,
+    TITLE_IMPORT_WORKER_EXIT_CODE,
+    TITLE_IMPORT_WORKER_CLOSE,
+    TITLE_IMPORT_MODULE_HANDLE_EX_W,
     TITLE_IMPORT_LIMIT
 };
 
@@ -900,6 +909,10 @@ static void title_rtl_unwind_ex_import(Cpu *cpu);
 static void title_worker_create_import(Cpu *cpu);
 static void title_worker_begin_crt_import(Cpu *cpu);
 static void title_worker_end_crt_import(Cpu *cpu);
+static void title_worker_resume_import(Cpu *cpu);
+static void title_worker_wait_import(Cpu *cpu);
+static void title_worker_exit_code_import(Cpu *cpu);
+static void title_worker_close_import(Cpu *cpu);
 #include "title_checked_runtime.h"
 
 /* Matches upstream _seh_filter_dll for the default DLL CRT policy.
@@ -918,6 +931,12 @@ static void title_terminate_process_import(Cpu *cpu) {
 static void title_abort_import(Cpu *cpu) {
     if (title_active_teb(cpu)) title_boundary_abort_guest();
     rt_trap("guest abort outside a supervised execution scope");
+}
+
+/* The headless guest follows the pinned UCRT default assertion stop. */
+static void title_wassert_import(Cpu *cpu) {
+    if (title_active_teb(cpu)) title_debug_emit("Guest CRT assertion failed");
+    title_abort_import(cpu);
 }
 
 static void title_terminate_import(Cpu *cpu) {
@@ -1006,6 +1025,11 @@ static const struct {
     [TITLE_IMPORT_WORKER_CREATE] = {"CreateThread", title_worker_create_import},
     [TITLE_IMPORT_WORKER_BEGIN_CRT] = {"_beginthreadex", title_worker_begin_crt_import},
     [TITLE_IMPORT_WORKER_END_CRT] = {"_endthreadex", title_worker_end_crt_import},
+    [TITLE_IMPORT_WASSERT] = {"_wassert", title_wassert_import},
+    [TITLE_IMPORT_WORKER_RESUME] = {"ResumeThread", title_worker_resume_import},
+    [TITLE_IMPORT_WORKER_WAIT] = {"WaitForSingleObject", title_worker_wait_import},
+    [TITLE_IMPORT_WORKER_EXIT_CODE] = {"GetExitCodeThread", title_worker_exit_code_import},
+    [TITLE_IMPORT_WORKER_CLOSE] = {"CloseHandle", title_worker_close_import},
 #endif
     [TITLE_IMPORT_COPY] = {"vcruntime140.dll!memcpy", title_copy_import},
     [TITLE_IMPORT_COUNTER] = {"api-ms-win-core-profile-l1-1-0.dll!QueryPerformanceCounter", title_counter_import},
@@ -1176,6 +1200,10 @@ static const struct {
     [TITLE_IMPORT_INITTERM_E] = {"api-ms-win-crt-runtime-l1-1-0.dll!_initterm_e", title_initterm_e_import},
     [TITLE_IMPORT_LOAD_LIBRARY_A] = {"api-ms-win-core-libraryloader-l1-2-1.dll!LoadLibraryA", title_load_library_a_import},
     [TITLE_IMPORT_LOAD_LIBRARY_EX_W] = {"api-ms-win-core-libraryloader-l1-2-0.dll!LoadLibraryExW", title_load_library_ex_w_import},
+    [TITLE_IMPORT_LOAD_LIBRARY_W] = {"LoadLibraryW", title_load_library_w_import},
+    [TITLE_IMPORT_LOAD_LIBRARY_EX_A] = {"LoadLibraryExA", title_load_library_ex_a_import},
+    [TITLE_IMPORT_FREE_LIBRARY] = {"FreeLibrary", title_free_library_import},
+    [TITLE_IMPORT_MODULE_HANDLE_EX_W] = {"GetModuleHandleExW", title_module_handle_ex_w_import},
     [TITLE_IMPORT_DISABLE_THREAD_CALLS] = {"api-ms-win-core-libraryloader-l1-2-0.dll!DisableThreadLibraryCalls", title_disable_thread_calls_import},
     [TITLE_IMPORT_FLS_ALLOC] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsAlloc", title_fls_alloc_import},
     [TITLE_IMPORT_FLS_FREE] = {"api-ms-win-core-fibers-l1-1-0.dll!FlsFree", title_fls_free_import},

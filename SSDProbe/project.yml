@@ -16,8 +16,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.metalcity.ssdprobe
         PRODUCT_NAME: SSDProbe
-        MARKETING_VERSION: "0.4.32"
-        CURRENT_PROJECT_VERSION: "38"
+        MARKETING_VERSION: "0.4.33"
+        CURRENT_PROJECT_VERSION: "39"
         SWIFT_VERSION: "5.0"
         CLANG_ENABLE_OBJC_ARC: YES
         TARGETED_DEVICE_FAMILY: "1,2"

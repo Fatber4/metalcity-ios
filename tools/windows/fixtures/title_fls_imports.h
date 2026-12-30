@@ -21,6 +21,49 @@ static void title_fls_reset(void) {
     title_fls_release();
 }
 
+static unsigned title_fls_context(const u8 *teb) {
+    for (unsigned i = 0; i < TITLE_FLS_CONTEXTS; ++i)
+        if (title_fls_contexts[i].teb == teb) return i;
+    return TITLE_FLS_CONTEXTS;
+}
+
+/* Match the pinned FLS exit order: take one value under the registry lock,
+ * then let the owner call its destructor on the exiting guest thread. */
+static u64 title_fls_take_exit(u8 *teb, unsigned index, u64 *value) {
+    u64 callback = 0;
+    title_fls_acquire();
+    unsigned context = title_fls_context(teb);
+    if (context < TITLE_FLS_CONTEXTS) {
+        *value = title_fls_contexts[context].values[index];
+        title_fls_contexts[context].values[index] = 0;
+        if (*value && title_fls_slots[index].used) callback = title_fls_slots[index].callback;
+    }
+    title_fls_release();
+    return callback;
+}
+
+static void title_fls_discard_thread(u8 *teb) {
+    title_fls_acquire();
+    unsigned context = title_fls_context(teb);
+    if (context < TITLE_FLS_CONTEXTS)
+        memset(&title_fls_contexts[context], 0, sizeof title_fls_contexts[context]);
+    title_fls_release();
+}
+
+static u32 title_fls_reserve(u64 callback) {
+    u32 index = UINT32_MAX;
+    title_fls_acquire();
+    for (unsigned i = 0; i < TITLE_FLS_SLOTS; ++i) {
+        if (title_fls_slots[i].used) continue;
+        title_fls_slots[i].used = 1;
+        title_fls_slots[i].callback = callback;
+        index = i;
+        break;
+    }
+    title_fls_release();
+    return index;
+}
+
 static void title_fls_alloc_import(Cpu *cpu) {
     u64 callback = cpu->r[1];
     cpu->r[0] = UINT32_MAX;
@@ -28,15 +71,7 @@ static void title_fls_alloc_import(Cpu *cpu) {
         title_error(cpu, 87);
         return;
     }
-    title_fls_acquire();
-    for (unsigned i = 0; i < TITLE_FLS_SLOTS; ++i) {
-        if (title_fls_slots[i].used) continue;
-        title_fls_slots[i].used = 1;
-        title_fls_slots[i].callback = callback;
-        cpu->r[0] = i;
-        break;
-    }
-    title_fls_release();
+    cpu->r[0] = title_fls_reserve(callback);
     if (cpu->r[0] == UINT32_MAX) title_error(cpu, 8);
 }
 

@@ -79,6 +79,7 @@ enum TitleInspectionDiagnostic {
         let memoryRollbackChecks, controlledAttachVersion: UInt32?
         let staticTLSFixtureVersion: UInt32?
         let supervisedWorkerProbe: Bool?
+        let workerCleanupProbe: Bool?
         let attachModuleNames: [String: String]?
         let startupModules: [StartupModule]?
         let libraryBytes: UInt64?
@@ -273,6 +274,9 @@ enum TitleInspectionDiagnostic {
                 if manifest.supervisedWorkerProbe == true {
                     if status == 0 {
                         log.append("Supervised synthetic workers PASS (TLS, wait/resume, exit, budget, cancellation and join)")
+                        if manifest.workerCleanupProbe == true {
+                            log.append("Worker FLS cleanup and image pinning PASS")
+                        }
                     } else if (41...46).contains(status) {
                         log.append("Supervised synthetic workers FAIL, case \(status - 40)/6")
                     } else {

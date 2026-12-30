@@ -12,7 +12,7 @@ from title_startup_audit import contained, source_file_receipts
 
 DIRECT = re.compile(r"\bf_([0-9a-f]+)\(c\)")
 TOKEN = re.compile(rb'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*|[{}]', re.S)
-HOOK_SLICE_LIMIT = 32
+HOOK_SLICE_LIMIT = 48
 
 
 def function_at(data, start):

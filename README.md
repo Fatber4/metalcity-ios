@@ -29,6 +29,7 @@ MetalCity iOS is an experimental Xbox Series X|S compatibility runtime for iPhon
 | Checked runtime services | The 0.4.30 Windows diagnostic verifies bounded CRT formatting, a guest-callable root-signature blob, XMem region queries and the rebased allocator hook table |
 | Shared synchronization and CRT | The 0.4.31 Windows runtime adds bounded exclusive synchronization, secure tokenization and integer conversion. XboxBvhBuilder binds 57/57 imports and waits on MSVCP140 initialization |
 | Supervised workers and expanded CRT | The 0.4.32 Windows diagnostic runs lifted synthetic workers and adds checked C-locale conversions and math. Commercial thread creation and the remaining DLL lifecycles are gated |
+| Worker teardown and module lifetime | The 0.4.33 Windows diagnostic verifies lifted thread handle calls, TLS and DLL notification order, FLS destruction, and image pins through worker join |
 | Commercial title startup | Unverified |
 | Full D3D12.X rendering | Research |
 | Xbox One and Apple Silicon macOS support | Future research |

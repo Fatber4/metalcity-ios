@@ -87,6 +87,29 @@ For a combined run with the existing paired and synthetic boundary diagnostics, 
 
 ## Remaining runtime integration
 
+### Worker teardown and module lifetime (0.4.33)
+
+The lifted worker fixture exercises `ResumeThread`, `WaitForSingleObject`, `GetExitCodeThread`, and `CloseHandle` through the same guest ABI used by its startup and exit imports. It checks timeout, rejection of a closed handle, and an image pin that survives closing a parked worker's handle. Normal worker exit calls the synthetic DLL's TLS callback and `DllMain` in attach order and reverses the order on detach. The FLS destructor then runs on the exiting guest thread before completion is published. Cancellation and exhausted guest budgets discard that worker's FLS context and still join the host thread. Commercial thread creation remains gated while shared file, heap and handle services lack a concurrent execution contract and the loader lacks a real worker notification policy. [Pinned thread notices](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-loader/src/native/run.rs) · [Pinned FLS drain](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/system.rs)
+
+The prepared-module bridge adds `LoadLibraryW`, `LoadLibraryExA`, `GetModuleHandleExW`, and `FreeLibrary`. It validates module names or registered addresses and balances explicit loader references while the session retains its mappings. The headless `_wassert` adapter uses the existing checked CRT abort path. A lifted test verifies it returns status 3 to the supervisor. The HTTP library's runtime API-set import for `strerror` uses the existing thread-local C-locale adapter. [Pinned module bridge](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/modules/kernel.rs) · [Pinned UCRT assertion](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/host_posix/ucrt/runtime.rs)
+
+The original executable confirms that both XMem wrappers use an allocation-attribute field to select a descriptor before loading the first indirect target from the guest stack. The checked slice covers both wrappers and all 37 of their direct callees. Sixteen functions in this set use dynamic dispatch. General XMem allocation and release remain gated until a checked trace establishes the initialized targets and title heap ownership. The default allocator's alignment and invalid-pointer checks run in the synthetic tests. XboxBvhBuilder still depends on MSVCP140 and both VCRuntime DLLs. Its TLS and attach can run after that dependency chain is ready. [Pinned XMem allocator](https://github.com/Zapre/BareMetalVI-iOS/blob/e704259a1e9da89fb20d0daf8e182c8268bab8b3/crates/baremetal-hle/src/modules/xmem.rs)
+
+| Reachable module | Windows IAT | Lifecycle or first startup gate |
+| --- | ---: | --- |
+| VCRuntime140 | 41/41 | Attach and detach returned 1 |
+| Bink2Scarlett | 46/60 | `XMemFree` |
+| VCRuntime140_1 | 34/34 | Attach and detach returned 1 |
+| MSVCP140 | 113/187 | `_beginthreadex` |
+| XboxBvhBuilder | 57/57 | Dependency on MSVCP140 |
+| FidelityFX loader | 22/22 | Attach and detach returned 1 |
+| libHttpClient.GDK | 151/198 | `_crt_at_quick_exit` |
+| Main executable | 336/587 | `CreateThread` and partial checked code coverage |
+
+**LOCALLY VALIDATED** — Both Windows runs bound 800/1,186 slots, registered eight images, verified 598,282 executable relocations, installed three static TLS blocks, and left zero live allocations or slots. The three eligible DLLs each returned 1 for attach and detach. Real TLS callbacks and executable entry ran zero times. The final slice contains 41 checked executable functions. The Windows sessions took 31.6 ms and 28.2 ms and peaked at 258.5 MiB. All 67 Windows tests passed.
+
+[Combined diagnostic guide](CONTROLLED_DLL_INITIALIZATION.md#combined-worker-teardown-diagnostic-0433)
+
 ### Supervised workers and CRT services (0.4.32)
 
 The first 0.4.32 CI run failed in two synthetic packaging tests because their mock generic apps omitted the required worker marker. The fixtures now include that marker. Packaging tests continue to reject an app without it. The earlier 67-test local result preceded the final marker requirement and did not verify those fixtures against that requirement.

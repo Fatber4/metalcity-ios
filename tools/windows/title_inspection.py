@@ -208,14 +208,15 @@ for symbol, kind, handler, signature in (
         kind, f"title_slist_{handler}_import", signature, MS_API + f"interlockedapi/nf-interlockedapi-{symbol.lower()}",
         "16-byte aligned guest list header and entries, shared lock", f"{POSIX}/system.rs::{symbol}",
     )
-MODULE_KINDS = {"MODULE_HANDLE_A", "MODULE_HANDLE_W", "MODULE_FILENAME", "PROC_ADDRESS"}
+MODULE_KINDS = {"MODULE_HANDLE_A", "MODULE_HANDLE_W", "MODULE_HANDLE_EX_W", "MODULE_FILENAME", "PROC_ADDRESS"}
 BINDINGS["api-ms-win-core-libraryloader-l1-2-0.dll", "DisableThreadLibraryCalls"] = (
     "DISABLE_THREAD_CALLS", "title_disable_thread_calls_import", "BOOL (HMODULE)",
     MS_API + "libloaderapi/nf-libloaderapi-disablethreadlibrarycalls",
     "registered guest DLL and per-module thread notification policy",
     "crates/baremetal-loader/src/native/run.rs::disable_thread_calls",
 )
-LIFETIME_KINDS = {"LOAD_LIBRARY_A", "LOAD_LIBRARY_EX_W", "FLS_ALLOC", "FLS_FREE", "FLS_GET", "FLS_SET"}
+LIFETIME_KINDS = {"LOAD_LIBRARY_A", "LOAD_LIBRARY_W", "LOAD_LIBRARY_EX_A", "LOAD_LIBRARY_EX_W",
+                  "FREE_LIBRARY", "FLS_ALLOC", "FLS_FREE", "FLS_GET", "FLS_SET"}
 CRITICAL_KINDS = {"CRITICAL_INIT", "CRITICAL_ENTER", "CRITICAL_LEAVE", "CRITICAL_DELETE"}
 for symbol, kind, handler, signature in (
     ("InitializeCriticalSectionEx", "CRITICAL_INIT", "init", "BOOL (LPCRITICAL_SECTION, DWORD, DWORD)"),
@@ -229,7 +230,10 @@ for symbol, kind, handler, signature in (
     )
 for contract, symbol, kind, handler, signature, api in (
     ("libraryloader-l1-2-1", "LoadLibraryA", "LOAD_LIBRARY_A", "load_library_a", "HMODULE (LPCSTR)", "libloaderapi"),
+    ("libraryloader-l1-2-1", "LoadLibraryW", "LOAD_LIBRARY_W", "load_library_w", "HMODULE (LPCWSTR)", "libloaderapi"),
+    ("libraryloader-l1-2-0", "LoadLibraryExA", "LOAD_LIBRARY_EX_A", "load_library_ex_a", "HMODULE (LPCSTR, HANDLE, DWORD)", "libloaderapi"),
     ("libraryloader-l1-2-0", "LoadLibraryExW", "LOAD_LIBRARY_EX_W", "load_library_ex_w", "HMODULE (LPCWSTR, HANDLE, DWORD)", "libloaderapi"),
+    ("libraryloader-l1-2-0", "FreeLibrary", "FREE_LIBRARY", "free_library", "BOOL (HMODULE)", "libloaderapi"),
     ("fibers-l1-1-0", "FlsAlloc", "FLS_ALLOC", "fls_alloc", "DWORD (PFLS_CALLBACK_FUNCTION)", "fibersapi"),
     ("fibers-l1-1-0", "FlsFree", "FLS_FREE", "fls_free", "BOOL (DWORD)", "fibersapi"),
     ("fibers-l1-1-0", "FlsGetValue", "FLS_GET", "fls_get", "PVOID (DWORD)", "fibersapi"),
@@ -241,9 +245,19 @@ for contract, symbol, kind, handler, signature, api in (
         kind, f"title_{handler}_import", signature, MS_API + f"{api}/nf-{api}-{symbol.lower()}",
         memory, f"{source}::{symbol}",
     )
+    if kind in {"LOAD_LIBRARY_W", "LOAD_LIBRARY_EX_A", "FREE_LIBRARY"}:
+        BINDINGS["kernel32.dll", symbol] = BINDINGS[f"api-ms-win-core-{contract}.dll", symbol]
+
+BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", "_wassert"] = (
+    "WASSERT", "title_wassert_import", "void (const wchar_t *, const wchar_t *, unsigned)",
+    CRT_API, "headless guest assertion stops the current supervised scope",
+    f"{POSIX}/ucrt/runtime.rs::_wassert",
+)
+CRT_KINDS.add("WASSERT")
 for symbol, kind, handler, signature in (
     ("GetModuleHandleA", "MODULE_HANDLE_A", "module_handle_a", "HMODULE (LPCSTR)"),
     ("GetModuleHandleW", "MODULE_HANDLE_W", "module_handle_w", "HMODULE (LPCWSTR)"),
+    ("GetModuleHandleExW", "MODULE_HANDLE_EX_W", "module_handle_ex_w", "BOOL (DWORD, LPCWSTR, HMODULE *)"),
     ("GetModuleFileNameW", "MODULE_FILENAME", "module_filename", "DWORD (HMODULE, LPWSTR, DWORD)"),
     ("GetProcAddress", "PROC_ADDRESS", "proc_address", "FARPROC (HMODULE, LPCSTR)"),
 ):
@@ -638,6 +652,11 @@ for kind, handler, symbol, contract, signature, policy in (
         f"{POSIX}/ucrt/{contract}.rs::{symbol}",
     )
     CRT_KINDS.add(kind)
+
+# The runtime API-set export also forwards to the UCRT strerror implementation.
+CHECKED_BINDINGS["api-ms-win-crt-runtime-l1-1-0.dll", "strerror"] = (
+    CHECKED_BINDINGS["api-ms-win-crt-string-l1-1-0.dll", "strerror"]
+)
 
 # The direct Kernel32 name and its public API-set contract share the same
 # Win64 signature. Only explicit aliases reuse the existing guest policy.
@@ -1143,6 +1162,10 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
             ("api-ms-win-core-processthreads-l1-1-0.dll", "CreateThread"): "WORKER_CREATE",
             ("api-ms-win-crt-runtime-l1-1-0.dll", "_beginthreadex"): "WORKER_BEGIN_CRT",
             ("api-ms-win-crt-runtime-l1-1-0.dll", "_endthreadex"): "WORKER_END_CRT",
+            ("kernel32.dll", "ResumeThread"): "WORKER_RESUME",
+            ("kernel32.dll", "WaitForSingleObject"): "WORKER_WAIT",
+            ("kernel32.dll", "GetExitCodeThread"): "WORKER_EXIT_CODE",
+            ("kernel32.dll", "CloseHandle"): "WORKER_CLOSE",
         }
         seh_bindings = []
         for row in seh_meta["imports"]:
@@ -1169,6 +1192,10 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         thread_loop = next(row["rva"] for row in seh_meta["exports"] if "thread_loop" in row["names"])
         thread_create = next(row["rva"] for row in seh_meta["exports"] if "thread_create_guest" in row["names"])
         thread_exit = next(row["rva"] for row in seh_meta["exports"] if "thread_exit_guest" in row["names"])
+        fls_destructor = next(row["rva"] for row in seh_meta["exports"] if "thread_fls_destructor" in row["names"])
+        crt_assert = next(row["rva"] for row in seh_meta["exports"] if "crt_assert_guest" in row["names"])
+        thread_handle = next(row["rva"] for row in seh_meta["exports"] if "thread_handle_guest" in row["names"])
+        thread_dllmain = next(row["rva"] for row in seh_meta["exports"] if "thread_notice_dllmain" in row["names"])
         group_header = ""
         if startup_batch:
             from title_group_plan import build_group
@@ -1216,6 +1243,7 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         manifest["memoryRollbackChecks"] = 9
         manifest["staticTLSFixtureVersion"] = 1
         manifest["supervisedWorkerProbe"] = True
+        manifest["workerCleanupProbe"] = True
         manifest["exceptionFixtureSHA256"] = sha256(seh_data).hexdigest()
         manifest["runtimeAdapterSourcesSHA256"] = {
             name: aot.digest(ios.FIXTURES / name) for name in (
@@ -1295,6 +1323,10 @@ def prepare(pe_path, previous, output, upstream, llvm, dependency=None, startup_
         header += f"#define TITLE_THREAD_LOOP {thread_loop}u\n"
         header += f"#define TITLE_THREAD_CREATE {thread_create}u\n"
         header += f"#define TITLE_THREAD_EXIT {thread_exit}u\n"
+        header += f"#define TITLE_THREAD_FLS_DESTRUCTOR {fls_destructor}u\n"
+        header += f"#define TITLE_CRT_ASSERT {crt_assert}u\n"
+        header += f"#define TITLE_THREAD_HANDLE {thread_handle}u\n"
+        header += f"#define TITLE_THREAD_DLLMAIN {thread_dllmain}u\n"
         header += f"#define TITLE_ATTACH_ELIGIBLE {int(attach_eligible)}\n"
         header += group_header
         # Upstream emits primary names unprefixed.

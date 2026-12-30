@@ -15,10 +15,11 @@ IMPORTS = {
     "api-ms-win-core-errorhandling-l1-1-0.dll": ("RaiseException",),
     "api-ms-win-core-rtlsupport-l1-1-0.dll": ("RtlUnwind", "RtlUnwindEx"),
     "api-ms-win-crt-heap-l1-1-0.dll": ("malloc", "free"),
-    "api-ms-win-crt-runtime-l1-1-0.dll": ("_crt_atexit", "_cexit", "_beginthreadex", "_endthreadex"),
+    "api-ms-win-crt-runtime-l1-1-0.dll": ("_crt_atexit", "_cexit", "_beginthreadex", "_endthreadex", "_wassert"),
     "api-ms-win-core-fibers-l1-1-0.dll": ("FlsAlloc",),
     "api-ms-win-core-synch-l1-1-0.dll": ("InitializeCriticalSectionEx", "EnterCriticalSection"),
     "api-ms-win-core-processthreads-l1-1-0.dll": ("TerminateProcess", "CreateThread"),
+    "kernel32.dll": ("ResumeThread", "WaitForSingleObject", "GetExitCodeThread", "CloseHandle"),
 }
 
 
@@ -54,6 +55,8 @@ def build_fixture(experiment, compiler, scratch, llvm):
     ios.run_tool([linker, "/dll", "/noentry", "/nodefaultlib", "/timestamp:0", "/export:seh_guest", "/export:memory_guest",
                   "/export:tls_probe", "/export:tls_fixture_callback", "/export:thread_loop",
                   "/export:thread_create_guest", "/export:thread_exit_guest",
+                  "/export:thread_fls_destructor", "/export:crt_assert_guest",
+                  "/export:thread_handle_guest", "/export:thread_notice_dllmain",
                   f"/out:{pe}", obj, *libraries])
     # A separate process contains a failed native exception test.
     experiment.command("lift", "native-seh-reference", [sys.executable, __file__, pe])

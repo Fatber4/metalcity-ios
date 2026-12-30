@@ -4,6 +4,7 @@ typedef struct {
     TitleTlsTemplate tls;
     u64 fixtureBase, normalEntry, loopEntry, exitEntry;
     u32 startGate;
+    u32 flsSlot;
 } TitleWorkerProbe;
 
 typedef struct {
@@ -17,6 +18,39 @@ static int title_worker_call(TitleMemoryProbe *call, u32 checks, MetalCityBounda
     int ok = title_boundary_run(title_memory_probe_call, call, checks, result);
     title_reset_lifted_thread();
     return ok;
+}
+
+static int title_worker_drain_fls(u8 *teb) {
+    /* A destructor may set another value. Follow the upstream bounded
+     * pass model while supervising each call separately. */
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        int ran = 0;
+        for (unsigned slot = 0; slot < TITLE_FLS_SLOTS; ++slot) {
+            u64 value = 0, target = title_fls_take_exit(teb, slot, &value);
+            if (!target) continue;
+            TitleMemoryProbe call = {target, {value}, 1};
+            MetalCityBoundaryCase result;
+            if (!title_worker_call(&call, 512, &result) ||
+                result.outcome != METALCITY_BOUNDARY_RETURNED) return 0;
+            ran = 1;
+        }
+        if (!ran) return 1;
+    }
+    return 0;
+}
+
+static int title_worker_notify(u64 image, u32 reason, u32 tlsRVA, u32 dllMainRVA, const u8 *state) {
+    /* As in native/run.rs, attach calls TLS before DllMain and detach
+     * reverses the order. The test's TLS block records each transition. */
+    const u32 targets[] = {reason == 2 ? tlsRVA : dllMainRVA, reason == 2 ? dllMainRVA : tlsRVA};
+    const u32 expected[] = {reason == 2 ? 2 : 13, reason == 2 ? 12 : 3};
+    for (unsigned i = 0; i < 2; ++i) {
+        TitleMemoryProbe call = {image + targets[i], {image, reason, 0}, 3};
+        MetalCityBoundaryCase result;
+        if (!title_worker_call(&call, 512, &result) ||
+            result.outcome != METALCITY_BOUNDARY_RETURNED || ld32(state) != expected[i]) return 0;
+    }
+    return 1;
 }
 
 static void title_worker_probe_body(TitleWorker *worker) {
@@ -40,15 +74,16 @@ static void title_worker_probe_body(TitleWorker *worker) {
     title_session_tls = &tls;
     title_boundary_cancel = &worker->cancel;
     if (!title_tls_install(&tls, guest.teb, &probe->tls, 1)) goto cleanup;
+    Cpu fls = {.gs_base = (u64)guest.teb};
+    fls.r[1] = probe->flsSlot;
+    fls.r[2] = worker->threadId;
+    title_fls_set_import(&fls);
+    if (fls.r[0] != 1) goto cleanup;
 
     MetalCityBoundaryCase result = {0};
-    TitleMemoryProbe notify = {probe->fixtureBase + TITLE_TLS_FIXTURE_CALLBACK,
-        {probe->fixtureBase, 2, 0}, 3};
-    if (!title_worker_call(&notify, 512, &result) ||
-        result.outcome != METALCITY_BOUNDARY_RETURNED || ld32((const u8 *)tls.vector[0] + 4) != 2) {
-        worker->outcome = result.outcome;
-        goto cleanup;
-    }
+    const u8 *noticeState = (const u8 *)tls.vector[0] + 4;
+    if (!title_worker_notify(probe->fixtureBase, 2, TITLE_TLS_FIXTURE_CALLBACK,
+                             TITLE_THREAD_DLLMAIN, noticeState)) goto cleanup;
     worker->notices = 1;
     guest.crtErrno = worker->threadId;
     __atomic_store_n(&worker->started, 1, __ATOMIC_RELEASE);
@@ -60,19 +95,21 @@ static void title_worker_probe_body(TitleWorker *worker) {
     worker->outcome = result.outcome;
     worker->exitCode = result.status;
     if (result.outcome == METALCITY_BOUNDARY_RETURNED || result.outcome == METALCITY_BOUNDARY_THREAD_EXIT) {
-        u32 expected = result.outcome == METALCITY_BOUNDARY_THREAD_EXIT ? 2 : (u32)worker->argument;
-        if (guest.crtErrno != worker->threadId || ld32((const u8 *)tls.vector[0] + 4) != expected) {
+        u32 expected = result.outcome == METALCITY_BOUNDARY_THREAD_EXIT ? 12 : (u32)worker->argument;
+        if (guest.crtErrno != worker->threadId || ld32(noticeState) != expected) {
             worker->outcome = METALCITY_BOUNDARY_RUNTIME_TRAP;
             goto cleanup;
         }
-        notify.arguments[1] = 3;
-        if (title_worker_call(&notify, 512, &result) &&
-            result.outcome == METALCITY_BOUNDARY_RETURNED && ld32((const u8 *)tls.vector[0] + 4) == 3)
-            worker->notices |= 2;
-        else worker->outcome = METALCITY_BOUNDARY_RUNTIME_TRAP;
+        if (!title_worker_notify(probe->fixtureBase, 3, TITLE_TLS_FIXTURE_CALLBACK,
+                                 TITLE_THREAD_DLLMAIN, noticeState) ||
+            !title_worker_drain_fls(guest.teb) ||
+            ld32(noticeState) != 65536 + worker->threadId)
+            worker->outcome = METALCITY_BOUNDARY_RUNTIME_TRAP;
+        else worker->notices |= 2;
     }
 
 cleanup:
+    title_fls_discard_thread(guest.teb);
     title_boundary_cancel = NULL;
     title_tls_release(&tls, guest.teb);
     title_session_tls = NULL;
@@ -120,20 +157,70 @@ static void title_worker_end_crt_import(Cpu *cpu) {
     rt_trap("_endthreadex requires a supervised guest worker");
 }
 
-static TitleWorker *title_worker_from_lifted(TitleThreadContext *guest, TitleWorkerLaunch *launch,
-                                           u8 *stack, u64 entry, u64 argument, u32 flags) {
+static TitleWorker *title_worker_lookup(Cpu *cpu) {
+    TitleWorker *worker = title_worker_launch && title_active_teb(cpu) ?
+        title_worker_handle(title_worker_launch->session, cpu->r[1]) : NULL;
+    if (!worker) title_error(cpu, 6);
+    return worker;
+}
+
+static void title_worker_resume_import(Cpu *cpu) {
+    TitleWorker *worker = title_worker_lookup(cpu);
+    cpu->r[0] = worker ? title_worker_resume(worker) : UINT32_MAX;
+}
+
+static void title_worker_wait_import(Cpu *cpu) {
+    TitleWorker *worker = title_worker_lookup(cpu);
+    u32 milliseconds = (u32)cpu->r[2];
+    cpu->r[0] = UINT32_MAX;
+    if (!worker) return;
+    if (milliseconds > 1000) { title_error(cpu, 50); return; }
+    cpu->r[0] = title_worker_wait(worker, milliseconds);
+}
+
+static void title_worker_exit_code_import(Cpu *cpu) {
+    TitleWorker *worker = title_worker_lookup(cpu);
+    cpu->r[0] = 0;
+    if (!worker) return;
+    u8 *out = title_guest_output(cpu->r[2], 4, 4);
+    if (!out) { title_error(cpu, 87); return; }
+    st32(out, title_worker_exit_code(worker));
+    cpu->r[0] = 1;
+}
+
+static void title_worker_close_import(Cpu *cpu) {
+    TitleWorker *worker = title_worker_lookup(cpu);
+    cpu->r[0] = worker != NULL;
+    if (worker) title_worker_close(worker);
+}
+
+static u32 title_worker_parent_call(TitleThreadContext *guest, TitleWorkerLaunch *launch,
+                                    u8 *stack, TitleMemoryProbe *call) {
     memset(stack, 0, TITLE_DIAGNOSTIC_STACK_BYTES);
     rt_thread_init(guest->teb, stack, stack + TITLE_DIAGNOSTIC_STACK_BYTES);
-    TitleMemoryProbe call = {launch->probe->fixtureBase + TITLE_THREAD_CREATE, {entry, argument, flags}, 3};
     MetalCityBoundaryCase result;
     title_worker_launch = launch;
-    int ok = title_worker_call(&call, 512, &result);
+    int ok = title_worker_call(call, 512, &result);
     title_worker_launch = NULL;
     rt_thread_init(guest->teb, NULL, NULL);
     return ok && result.outcome == METALCITY_BOUNDARY_RETURNED && result.imports == 1 ?
-        title_worker_handle(launch->session, result.status) : NULL;
+        result.status : UINT32_MAX;
 }
 
+static TitleWorker *title_worker_from_lifted(TitleThreadContext *guest, TitleWorkerLaunch *launch,
+                                           u8 *stack, u64 entry, u64 argument, u32 flags) {
+    TitleMemoryProbe call = {launch->probe->fixtureBase + TITLE_THREAD_CREATE, {entry, argument, flags}, 3};
+    u32 handle = title_worker_parent_call(guest, launch, stack, &call);
+    return title_worker_handle(launch->session, handle);
+}
+
+enum { WORKER_OP_RESUME, WORKER_OP_WAIT, WORKER_OP_EXIT_CODE, WORKER_OP_CLOSE };
+
+static u32 title_worker_handle_from_lifted(TitleThreadContext *guest, TitleWorkerLaunch *launch,
+                                           u8 *stack, u64 handle, u32 operation, u32 arg) {
+    TitleMemoryProbe call = {launch->probe->fixtureBase + TITLE_THREAD_HANDLE, {handle, operation, arg}, 3};
+    return title_worker_parent_call(guest, launch, stack, &call);
+}
 static int title_worker_started(const TitleWorker *worker) {
     u64 deadline = title_sync_deadline(1000);
     while (!__atomic_load_n(&worker->started, __ATOMIC_ACQUIRE)) {
@@ -149,28 +236,37 @@ static int title_check_workers(TitleThreadContext *guest) {
         image + TITLE_TLS_FIXTURE_ENTRY, image + TITLE_THREAD_LOOP, image + TITLE_THREAD_EXIT};
     TitleWorkers session = {0};
     TitleWorkerLaunch launch = {&session, &probe};
-    u32 expected = ld32(probe.tls.initial) + 2, saved_errno = guest->crtErrno;
+    u32 expected = ld32(probe.tls.initial) + 12, saved_errno = guest->crtErrno;
     int status = 1;
     u8 *stack = malloc(TITLE_DIAGNOSTIC_STACK_BYTES);
     if (!stack) return status;
+    probe.flsSlot = title_fls_reserve(image + TITLE_THREAD_FLS_DESTRUCTOR);
+    if (probe.flsSlot == UINT32_MAX) { free(stack); return status; }
     if (title_worker_from_lifted(guest, &launch, stack, 1, 0, 0) || ld32(guest->teb + TITLE_TEB_ERROR) != 87)
         goto done;
     TitleWorker *first = title_worker_from_lifted(guest, &launch, stack, probe.normalEntry, 19, 0);
     TitleWorker *second = title_worker_from_lifted(guest, &launch, stack, probe.normalEntry, 23, 0x80000004u);
     if (!first || !second || !title_worker_started(first) ||
         title_worker_handle(&session, second->handle) != second ||
-        title_worker_wait(second, 0) != TITLE_WORKER_WAIT_TIMEOUT ||
-        title_worker_exit_code(second) != TITLE_WORKER_ACTIVE ||
-        title_worker_resume(second) != 1 || title_worker_resume(second) != 0 ||
-        !title_worker_started(second) || first->threadId == second->threadId) goto done;
+        title_worker_handle_from_lifted(guest, &launch, stack, second->handle,
+            WORKER_OP_WAIT, 0) != TITLE_WORKER_WAIT_TIMEOUT ||
+        title_worker_handle_from_lifted(guest, &launch, stack, second->handle,
+            WORKER_OP_EXIT_CODE, 0) != TITLE_WORKER_ACTIVE ||
+        title_worker_handle_from_lifted(guest, &launch, stack, second->handle, WORKER_OP_RESUME, 0) != 1 ||
+        title_worker_handle_from_lifted(guest, &launch, stack, second->handle, WORKER_OP_RESUME, 0) != 0 ||
+        !title_worker_started(second) || first->threadId == second->threadId ||
+        first->imageIndex != second->imageIndex || title_worker_image_pins[first->imageIndex] != 2) goto done;
     __atomic_store_n(&probe.startGate, 1, __ATOMIC_RELEASE);
     status = 2;
-    if (title_worker_wait(first, 1000) || title_worker_wait(second, 1000) ||
+    if (title_worker_handle_from_lifted(guest, &launch, stack, first->handle, WORKER_OP_WAIT, 1000) ||
+        title_worker_handle_from_lifted(guest, &launch, stack, second->handle, WORKER_OP_WAIT, 1000) ||
         first->outcome != METALCITY_BOUNDARY_RETURNED || second->outcome != METALCITY_BOUNDARY_RETURNED ||
         title_worker_exit_code(first) != expected || title_worker_exit_code(second) != expected ||
         first->notices != 3 || second->notices != 3 || guest->crtErrno != saved_errno) goto done;
     u64 stale = first->handle;
-    title_worker_close(first);
+    if (title_worker_handle_from_lifted(guest, &launch, stack, stale, WORKER_OP_CLOSE, 0) != 1 ||
+        title_worker_handle_from_lifted(guest, &launch, stack, stale, WORKER_OP_WAIT, 0) != UINT32_MAX ||
+        ld32(guest->teb + TITLE_TEB_ERROR) != 6) goto done;
     title_worker_close(second);
     if (title_worker_handle(&session, stale) || first->handle || second->handle) goto done;
     TitleWorker *exit = title_worker_from_lifted(guest, &launch, stack, probe.exitEntry, 73, 0x80000000u);
@@ -200,12 +296,23 @@ static int title_check_workers(TitleThreadContext *guest) {
     if (!parked) goto done;
     stale = parked->handle;
     title_worker_close(parked);
-    if (title_worker_handle(&session, stale) || parked->handle != stale) goto done;
-    status = 0;
+    if (title_worker_handle(&session, stale) || parked->handle != stale ||
+        title_worker_image_pins[parked->imageIndex] != 1) goto done;
+    status = 6;
+    rt_thread_init(guest->teb, stack, stack + TITLE_DIAGNOSTIC_STACK_BYTES);
+    TitleMemoryProbe assert_call = {image + TITLE_CRT_ASSERT, {0}, 0};
+    MetalCityBoundaryCase assertion;
+    if (title_worker_call(&assert_call, 512, &assertion) &&
+        assertion.outcome == METALCITY_BOUNDARY_ABORTED &&
+        assertion.status == 3 && assertion.imports == 1) status = 0;
+    rt_thread_init(guest->teb, NULL, NULL);
 done:
     title_workers_finish(&session);
     free(stack);
-    for (unsigned i = 0; i < TITLE_WORKER_LIMIT; ++i)
-        if (session.workers[i].handle) return 6;
+    memset(&title_fls_slots[probe.flsSlot], 0, sizeof title_fls_slots[probe.flsSlot]);
+    for (unsigned i = 0; i < TITLE_FLS_CONTEXTS; ++i)
+        if (title_fls_contexts[i].teb) return 6;
+    for (unsigned i = 0; i < TITLE_MODULE_LIMIT; ++i)
+        if (title_worker_image_pins[i]) return 6;
     return status;
 }

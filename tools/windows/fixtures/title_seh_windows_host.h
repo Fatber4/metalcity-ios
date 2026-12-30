@@ -1,6 +1,6 @@
 /* Test-only platform operations for running the pinned RT_MULTI dispatch
  * and MetalCity's exception adapters over lifted x64 C on Windows. The
- * oracle never installs a host signal handler or creates guest threads. */
+ * oracle uses the checked guest worker fixture without installing host signal handlers. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <process.h>

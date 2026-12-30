@@ -971,6 +971,12 @@ static int title_module_retain(unsigned index, u64 base) {
     return 1;
 }
 
+static int title_module_release(unsigned index, u64 base) {
+    if (index || !test_image || base != (u64)test_image || !test_module_references) return 0;
+    --test_module_references;
+    return 1;
+}
+
 static u64 title_export_address(const TitleModule *module, u32 rva) {
     return test_image && module->base == (u64)test_image && (rva == 32 || rva == 64) ? module->base + rva : 0;
 }
@@ -1564,7 +1570,29 @@ __declspec(dllexport) unsigned title_system_imports_test(u64 native_filetime, u3
     cpu.r[8] = 2;
     title_load_library_ex_w_import(&cpu);
     if (cpu.r[0] || test_module_references != 2 || ld32(first + TITLE_TEB_ERROR) != 50) return 66;
+    cpu.r[1] = base;
+    title_free_library_import(&cpu);
+    if (cpu.r[0] != 1 || test_module_references != 1) return 82;
+    title_free_library_import(&cpu);
+    if (cpu.r[0] != 1 || test_module_references) return 83;
+    title_free_library_import(&cpu);
+    if (cpu.r[0] || ld32(first + TITLE_TEB_ERROR) != 6) return 84;
+    cpu.r[1] = 4;
+    cpu.r[2] = base + 32;
+    cpu.r[8] = base;
+    title_module_handle_ex_w_import(&cpu);
+    if (cpu.r[0] != 1 || ld64(title_image) != base || test_module_references != 1) return 85;
+    cpu.r[1] = 2;
+    cpu.r[2] = base + 64;
+    title_module_handle_ex_w_import(&cpu);
+    if (cpu.r[0] != 1 || ld64(title_image) != base || test_module_references != 1) return 86;
+    cpu.r[1] = 4;
+    cpu.r[2] = base + sizeof title_image;
+    title_module_handle_ex_w_import(&cpu);
+    if (cpu.r[0] || ld64(title_image) || ld32(first + TITLE_TEB_ERROR) != 126) return 87;
     test_module_references = UINT32_MAX;
+    cpu.r[1] = base + 64;
+    cpu.r[2] = cpu.r[8] = 0;
     cpu.r[8] = 0;
     title_load_library_ex_w_import(&cpu);
     if (cpu.r[0] || test_module_references != UINT32_MAX || ld32(first + TITLE_TEB_ERROR) != 8) return 67;
